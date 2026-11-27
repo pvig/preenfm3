@@ -419,8 +419,8 @@ void Timbre::noteOff(char note) {
                 cptTimbreBus[timbreNumber_].reconcileDebounceBlocks = 0;
                 reconcileCounterpointDirectNotes();
             } else {
-                // ~22 ms (33 blocks at 1500 Hz) release window so lifting a full chord never snaps back to remaining notes
-                cptTimbreBus[timbreNumber_].reconcileDebounceBlocks = 33;
+                // ~16 ms (24 blocks at 1500 Hz) release window so lifting a full chord never snaps back to remaining notes
+                cptTimbreBus[timbreNumber_].reconcileDebounceBlocks = 24;
             }
         } else {
             preenNoteOff(note, held_note_stack_.size() != previousSize);
