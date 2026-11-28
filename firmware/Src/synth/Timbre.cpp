@@ -39,6 +39,7 @@ struct CounterpointTimbreState {
     uint8_t stepTriggeredThisTick;
     uint8_t curPatternStep;
     uint8_t reconcileDebounceBlocks;
+    uint8_t aboveAnchorTop;
 };
 
 static CounterpointTimbreState cptTimbreBus[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d1")));
@@ -361,6 +362,7 @@ void Timbre::init(SynthState *synthState, int timbreNumber) {
     cpt.stepTriggeredThisTick = 0;
     cpt.curPatternStep = 0;
     cpt.reconcileDebounceBlocks = 0;
+    cpt.aboveAnchorTop = 0;
 
 }
 
@@ -386,12 +388,23 @@ void Timbre::noteOn(char note, char velocity) {
         }
         uint8_t effPart = getEffectiveCptPart();
         if (effPart != CPT_PART_ALL) {
-            if (effPart == CPT_PART_LAST) {
-                cptTimbreBus[timbreNumber_].reconcileDebounceBlocks = 0;
-                reconcileCounterpointDirectNotes();
+            if (effPart == CPT_PART_ABOVE) {
+                CounterpointTimbreState &myCpt = cptTimbreBus[timbreNumber_];
+                uint8_t uMidi = (uint8_t) note & 0x7f;
+                if (myCpt.aboveAnchorTop > 0 && uMidi > myCpt.aboveAnchorTop) {
+                    // Instant 0 ms solo response above the held chord anchor
+                    myCpt.reconcileDebounceBlocks = 0;
+                    reconcileCounterpointDirectNotes();
+                } else {
+                    // ~8 ms (12 blocks at 1500 Hz) capture window for the left-hand chord anchor
+                    myCpt.reconcileDebounceBlocks = 12;
+                }
             } else {
-                // ~8 ms (12 blocks at 1500 Hz) capture window to align staggered chord finger landings
-                cptTimbreBus[timbreNumber_].reconcileDebounceBlocks = 12;
+                // Ensemble micro-humanization: ~8 ms capture + subtle +2 ms (3 blocks) per channel rank
+                int rank = 0, total = 1, master = timbreNumber_;
+                getChannelStackInfo(&rank, &total, &master);
+                int jitter = (total > 1) ? ((int) (fabsf(noise[0]) * 1.99f)) : 0;
+                cptTimbreBus[timbreNumber_].reconcileDebounceBlocks = (uint8_t) (12 + rank * 3 + jitter);
             }
         } else {
             preenNoteOn(note, velocity);
@@ -417,6 +430,7 @@ void Timbre::noteOff(char note) {
             }
             if (held_note_stack_.size() == 0) {
                 cptTimbreBus[timbreNumber_].reconcileDebounceBlocks = 0;
+                cptTimbreBus[timbreNumber_].aboveAnchorTop = 0;
                 reconcileCounterpointDirectNotes();
             } else {
                 // ~16 ms (24 blocks at 1500 Hz) release window so lifting a full chord never snaps back to remaining notes
@@ -2131,17 +2145,38 @@ int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) c
             outIndices[count++] = (uint8_t) i;
         }
         break;
-    case CPT_PART_LAST: {
-        uint8_t recentNote = stack.most_recent_note().note;
-        uint8_t foundIdx = (uint8_t) (n - 1);
-        for (int i = 0; i < n; ++i) {
-            if (stack.sorted_note(i).note == recentNote) {
-                foundIdx = (uint8_t) i;
-                break;
+    case CPT_PART_ABOVE: {
+        uint8_t anchor = cptTimbreBus[timbreNumber_].aboveAnchorTop;
+        if (anchor == 0) {
+            int rank = 0, total = 1, master = timbreNumber_;
+            getChannelStackInfo(&rank, &total, &master);
+            if (total == 1 && n == 1) {
+                outIndices[count++] = 0;
+                return count;
+            }
+            return 0;
+        }
+        if (arpOn) {
+            for (int i = 0; i < n && count < 16; ++i) {
+                if (stack.sorted_note(i).note > anchor) {
+                    outIndices[count++] = (uint8_t) i;
+                }
+            }
+            return count;
+        }
+        // Direct play: pick most recently pressed note strictly above the held chord anchor
+        for (int r = 0; r < n; ++r) {
+            uint8_t candidate = stack.recent_note(r).note;
+            if (candidate > anchor) {
+                for (int i = 0; i < n; ++i) {
+                    if (stack.sorted_note(i).note == candidate) {
+                        outIndices[count++] = (uint8_t) i;
+                        return count;
+                    }
+                }
             }
         }
-        outIndices[count++] = foundIdx;
-        break;
+        return 0;
     }
     default:
         for (int i = 0; i < n && count < 16; ++i) {
@@ -2157,6 +2192,15 @@ void Timbre::reconcileCounterpointDirectNotes() {
         return;
     }
     int heldCount = (int) held_note_stack_.size();
+    if (heldCount == 0) {
+        cptTimbreBus[timbreNumber_].aboveAnchorTop = 0;
+    } else if (getEffectiveCptPart() == CPT_PART_ABOVE && cptTimbreBus[timbreNumber_].aboveAnchorTop == 0) {
+        int rank = 0, total = 1, master = timbreNumber_;
+        getChannelStackInfo(&rank, &total, &master);
+        if (total > 1 || heldCount >= 2) {
+            cptTimbreBus[timbreNumber_].aboveAnchorTop = held_note_stack_.sorted_note(heldCount - 1).note;
+        }
+    }
     uint8_t poolIndices[16];
     int poolSize = (heldCount > 0) ? buildCounterpointPool(held_note_stack_, poolIndices) : 0;
     if (poolSize <= 0) {
@@ -2168,6 +2212,19 @@ void Timbre::reconcileCounterpointDirectNotes() {
         }
         return;
     }
+
+    int rank = 0, total = 1, master = timbreNumber_;
+    getChannelStackInfo(&rank, &total, &master);
+    auto humanizeVel = [&](uint8_t rawVel, int voiceSlot) -> uint8_t {
+        if (total <= 1) {
+            return rawVel;
+        }
+        int delta = (int) roundf(noise[(timbreNumber_ * 5 + voiceSlot) & 31] * 3.0f);
+        int v = (int) rawVel + delta;
+        if (v < 1) v = 1;
+        else if (v > 127) v = 127;
+        return (uint8_t) v;
+    };
 
     if (params_.engine1.playMode != PLAY_MODE_POLY || numberOfVoices_ == 1) {
         uint8_t prio = getVoicePriorityMode();
@@ -2181,7 +2238,7 @@ void Timbre::reconcileCounterpointDirectNotes() {
                 && ((uint8_t) voices_[v0]->getNote() & 0x7f) == targetNote) {
             return;
         }
-        preenNoteOn((char) targetNote, (char) entry.velocity, true);
+        preenNoteOn((char) targetNote, (char) humanizeVel(entry.velocity, 0), true);
         return;
     }
 
@@ -2190,7 +2247,7 @@ void Timbre::reconcileCounterpointDirectNotes() {
     for (int i = 0; i < poolSize; ++i) {
         const NoteEntry &e = held_note_stack_.sorted_note(poolIndices[i]);
         targetNotes[i] = e.note;
-        targetVels[i] = e.velocity;
+        targetVels[i] = humanizeVel(e.velocity, i);
     }
 
     for (int k = 0; k < numberOfVoices_; k++) {
@@ -2220,6 +2277,7 @@ void Timbre::reconcileCounterpointDirectNotes() {
 
 void Timbre::updateCounterpointMode() {
     cptTimbreBus[timbreNumber_].reconcileDebounceBlocks = 0;
+    cptTimbreBus[timbreNumber_].aboveAnchorTop = 0;
     if (params_.engineArp1.clock == 0.0f && held_note_stack_.size() > 0) {
         reconcileCounterpointDirectNotes();
     }

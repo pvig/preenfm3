@@ -110,7 +110,7 @@ const struct Pfm3MixerButtonState voiceButtonState = {
 
 const char* cptPartDisplay[] = {
     "All", "Bass", "Tenor", "Alto", "Soprano", "Inner", "Outer",
-    "Upper", "Lower", "Even", "Odd", "Last", "Divisi"
+    "Upper", "Lower", "Even", "Odd", "Above", "Divisi"
 };
 
 const struct Pfm3MixerButtonState cptPartButtonState = {
