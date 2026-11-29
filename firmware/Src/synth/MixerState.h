@@ -55,6 +55,7 @@ struct MixerInstrumentState {
     float *scaleFrequencies;
     int8_t pan;
     uint8_t cptPart;
+    uint8_t cptRule;
     float send;
 };
 

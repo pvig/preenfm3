@@ -185,6 +185,14 @@ public:
         return (mode < CPT_PART_COUNT) ? mode : CPT_PART_ALL;
     }
 
+    uint8_t getCptRuleMode() const {
+        if (unlikely(mixerState_ == 0)) {
+            return CPT_RULE_ALL;
+        }
+        uint8_t mode = mixerState_->instrumentState_[timbreNumber_].cptRule;
+        return (mode < CPT_RULE_COUNT) ? mode : CPT_RULE_ALL;
+    }
+
     void updateCounterpointMode();
 
     void lfoValueChange(int currentRow, int encoder, float newValue);
@@ -277,6 +285,9 @@ private:
     uint8_t getEffectiveCptPart() const;
     int buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) const;
     void reconcileCounterpointDirectNotes();
+    void pushCptRuleHistory(uint8_t note, uint8_t velocity);
+    bool applyCptRuleDirect(uint8_t rule, uint8_t *inOutNote, uint8_t *inOutVel);
+    bool applyCptRuleArp(uint8_t rule, int poolStep, int poolSize, uint8_t *inOutNote, uint8_t *inOutVel);
 
     // MiniPal Arpegiator
     void SendLater(uint8_t note, uint8_t velocity, uint8_t when, uint8_t tag);

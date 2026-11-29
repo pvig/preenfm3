@@ -29,20 +29,133 @@ float Timbre::unisonPhase[14] = { .37f, .11f, .495f, .53f, .03f, .19f, .89f, 0.2
 float Timbre::delayBuffer[NUMBER_OF_TIMBRES][delayBufferSize] __attribute__ ((section(".ram_d2b")));
 
 struct CounterpointTimbreState {
-    float   ticksEveryNCalls;
-    float   arpegiatorStep;
-    uint8_t activeNote;
-    uint8_t prevNote;
-    uint8_t clockMode;
-    uint8_t running;
-    uint8_t tickedThisBlock;
-    uint8_t stepTriggeredThisTick;
-    uint8_t curPatternStep;
-    uint8_t reconcileDebounceBlocks;
-    uint8_t aboveAnchorTop;
+    float    ticksEveryNCalls;
+    float    arpegiatorStep;
+    uint16_t chanPitchClassMask;
+    uint16_t idleBlocks;
+    uint8_t  chanRawNotes[12];
+    uint8_t  chanRawHead;
+    uint8_t  chanRawCount;
+    uint8_t  chanLastNote;
+    uint8_t  activeNote;
+    uint8_t  prevNote;
+    uint8_t  clockMode;
+    uint8_t  running;
+    uint8_t  tickedThisBlock;
+    uint8_t  stepTriggeredThisTick;
+    uint8_t  curPatternStep;
+    uint8_t  reconcileDebounceBlocks;
+    uint8_t  reconcileIsAttack;
+    uint8_t  aboveAnchorTop;
+    uint8_t  histNotes[8];
+    uint8_t  histVels[8];
+    uint8_t  histHead;
+    uint8_t  histCount;
+    uint8_t  lastInputNote;
+    uint8_t  prevInputNote;
+    uint8_t  lastOutputNote;
+    uint8_t  mirrorAxis;
+    uint8_t  retroIndex;
 };
 
 static CounterpointTimbreState cptTimbreBus[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d1")));
+
+// 12 major/natural-minor diatonic key masks (pitch classes 0..11, bit p = 1 if in key)
+static const uint16_t kDiatonicKeyMasks[12] = {
+    0x0AB5, // C  / Am (0 sharps/flats)
+    0x056B, // Db / Bbm
+    0x0AD6, // D  / Bm
+    0x05AD, // Eb / Cm
+    0x0B5A, // E  / C#m
+    0x06B5, // F  / Dm
+    0x0D6A, // F# / D#m
+    0x0AD5, // G  / Em
+    0x05AB, // Ab / Fm
+    0x0B56, // A  / F#m
+    0x06AD, // Bb / Gm
+    0x0D5A  // B  / G#m
+};
+
+static inline int popcount16(uint16_t x) {
+    int c = 0;
+    while (x) {
+        x &= (uint16_t) (x - 1u);
+        c++;
+    }
+    return c;
+}
+
+static void pushChannelRawNote(CounterpointTimbreState &masterCpt, uint8_t note) {
+    masterCpt.chanLastNote = note;
+    masterCpt.chanRawNotes[masterCpt.chanRawHead] = note;
+    masterCpt.chanRawHead = (uint8_t) ((masterCpt.chanRawHead + 1u) % 12u);
+    if (masterCpt.chanRawCount < 12) {
+        masterCpt.chanRawCount++;
+    }
+    uint16_t mask = 0;
+    for (uint8_t k = 0; k < masterCpt.chanRawCount; ++k) {
+        uint8_t idx = (uint8_t) ((masterCpt.chanRawHead + 12u - 1u - k) % 12u);
+        mask |= (uint16_t) (1u << (masterCpt.chanRawNotes[idx] % 12u));
+    }
+    masterCpt.chanPitchClassMask = mask;
+}
+
+static uint16_t buildStackPitchClassMask(const NoteStack &stack) {
+    uint16_t mask = 0;
+    uint8_t n = stack.size();
+    for (uint8_t i = 0; i < n; ++i) {
+        mask |= (uint16_t) (1u << (stack.sorted_note(i).note % 12u));
+    }
+    return mask;
+}
+
+static uint8_t computeDiatonicMirrorNote(
+        CounterpointTimbreState &cpt,
+        const CounterpointTimbreState &masterCpt,
+        uint16_t heldMask,
+        int rawN) {
+    if (cpt.mirrorAxis == 0 || rawN > (int) cpt.mirrorAxis + 11 || rawN < (int) cpt.mirrorAxis - 11) {
+        int oct = (rawN + 3) / 12;
+        cpt.mirrorAxis = (uint8_t) (oct * 12 + 2);
+    }
+    int inv = 2 * (int) cpt.mirrorAxis - rawN;
+    while (inv < 12) inv += 12;
+    while (inv > 115) inv -= 12;
+
+    uint16_t playedMask = (uint16_t) (masterCpt.chanPitchClassMask | heldMask);
+    if (playedMask != 0) {
+        int bestKey = 0;
+        int bestScore = -1;
+        int lastPc = (int) ((masterCpt.chanLastNote > 0 ? masterCpt.chanLastNote : (uint8_t) rawN) % 12u);
+        for (int k = 0; k < 12; ++k) {
+            uint16_t km = kDiatonicKeyMasks[k];
+            // Channel-wide raw note history + extra weight for currently held chord notes (fast modulation response)
+            int score = popcount16(playedMask & km) * 4 + popcount16(heldMask & km) * 4;
+            // Tie-breaker: favor the key whose major tonic (k) or relative minor tonic ((k + 9) % 12) matches last raw note
+            if (k == lastPc || ((k + 9) % 12) == lastPc) {
+                score += 1;
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                bestKey = k;
+            }
+        }
+        uint16_t keyMask = kDiatonicKeyMasks[bestKey];
+        int pc = inv % 12;
+        if ((keyMask & (1u << pc)) == 0) {
+            // Snap chromatic reflection to the nearest in-key diatonic degree (+-1 semitone)
+            int dir = (inv >= rawN) ? -1 : 1;
+            int cand1 = inv + dir;
+            int cand2 = inv - dir;
+            if (cand1 >= 12 && cand1 <= 115 && (keyMask & (1u << (cand1 % 12))) != 0) {
+                inv = cand1;
+            } else if (cand2 >= 12 && cand2 <= 115 && (keyMask & (1u << (cand2 % 12))) != 0) {
+                inv = cand2;
+            }
+        }
+    }
+    return (uint8_t) inv;
+}
 
 #define CALLED_PER_SECOND (PREENFM_FREQUENCY / 32.0f)
 
@@ -354,6 +467,14 @@ void Timbre::init(SynthState *synthState, int timbreNumber) {
     CounterpointTimbreState &cpt = cptTimbreBus[timbreNumber_];
     cpt.ticksEveryNCalls = 31.25f;
     cpt.arpegiatorStep = 0.0f;
+    cpt.chanPitchClassMask = 0;
+    cpt.idleBlocks = 0;
+    for (int k = 0; k < 12; k++) {
+        cpt.chanRawNotes[k] = 0;
+    }
+    cpt.chanRawHead = 0;
+    cpt.chanRawCount = 0;
+    cpt.chanLastNote = 0;
     cpt.activeNote = 0;
     cpt.prevNote = 0;
     cpt.clockMode = 0;
@@ -362,7 +483,19 @@ void Timbre::init(SynthState *synthState, int timbreNumber) {
     cpt.stepTriggeredThisTick = 0;
     cpt.curPatternStep = 0;
     cpt.reconcileDebounceBlocks = 0;
+    cpt.reconcileIsAttack = 0;
     cpt.aboveAnchorTop = 0;
+    for (int k = 0; k < 8; k++) {
+        cpt.histNotes[k] = 0;
+        cpt.histVels[k] = 0;
+    }
+    cpt.histHead = 0;
+    cpt.histCount = 0;
+    cpt.lastInputNote = 0;
+    cpt.prevInputNote = 0;
+    cpt.lastOutputNote = 0;
+    cpt.mirrorAxis = 0;
+    cpt.retroIndex = 0;
 
 }
 
@@ -378,6 +511,16 @@ void Timbre::initVoicePointer(int n, Voice *voice) {
 }
 
 void Timbre::noteOn(char note, char velocity) {
+    uint8_t rawMidiNote = (uint8_t) note;
+    if (velocity > 0 && rawMidiNote < 128 && numberOfVoices_ > 0) {
+        cptTimbreBus[timbreNumber_].idleBlocks = 0;
+        int rank = 0, total = 1, master = timbreNumber_;
+        getChannelStackInfo(&rank, &total, &master);
+        if (timbreNumber_ == master) {
+            cptTimbreBus[master].idleBlocks = 0;
+            pushChannelRawNote(cptTimbreBus[master], rawMidiNote);
+        }
+    }
     if (params_.engineArp1.clock) {
         arpeggiatorNoteOn(note, velocity);
     } else {
@@ -387,10 +530,18 @@ void Timbre::noteOn(char note, char velocity) {
             held_note_stack_.NoteOn(midiNote, (uint8_t) velocity);
         }
         uint8_t effPart = getEffectiveCptPart();
-        if (effPart != CPT_PART_ALL) {
+        uint8_t cptRule = getCptRuleMode();
+        CounterpointTimbreState &myCpt = cptTimbreBus[timbreNumber_];
+        if (effPart != CPT_PART_ALL || cptRule != CPT_RULE_ALL) {
+            uint8_t uVel = (uint8_t) velocity & 0x7f;
+            if ((cptRule == CPT_RULE_SOFT && uVel >= 64)
+                    || (cptRule == CPT_RULE_ACCENT && uVel < 80)) {
+                // Non-qualifying velocity for Soft / Acnt: do not disturb currently active voices
+                return;
+            }
+            myCpt.reconcileIsAttack = 1;
             if (effPart == CPT_PART_ABOVE) {
-                CounterpointTimbreState &myCpt = cptTimbreBus[timbreNumber_];
-                uint8_t uMidi = (uint8_t) note & 0x7f;
+                uint8_t uMidi = midiNote & 0x7f;
                 if (myCpt.aboveAnchorTop > 0 && uMidi > myCpt.aboveAnchorTop) {
                     // Instant 0 ms solo response above the held chord anchor
                     myCpt.reconcileDebounceBlocks = 0;
@@ -404,9 +555,13 @@ void Timbre::noteOn(char note, char velocity) {
                 int rank = 0, total = 1, master = timbreNumber_;
                 getChannelStackInfo(&rank, &total, &master);
                 int jitter = (total > 1) ? ((int) (fabsf(noise[0]) * 1.99f)) : 0;
-                cptTimbreBus[timbreNumber_].reconcileDebounceBlocks = (uint8_t) (12 + rank * 3 + jitter);
+                myCpt.reconcileDebounceBlocks = (uint8_t) (12 + rank * 3 + jitter);
             }
         } else {
+            if (velocity > 0 && midiNote < 128) {
+                pushCptRuleHistory(midiNote & 0x7f, (uint8_t) velocity);
+                myCpt.lastOutputNote = midiNote & 0x7f;
+            }
             preenNoteOn(note, velocity);
         }
     }
@@ -418,23 +573,35 @@ void Timbre::noteOff(char note) {
     } else {
         uint8_t previousSize = held_note_stack_.size();
         held_note_stack_.NoteOff((uint8_t) note);
-        if (getEffectiveCptPart() != CPT_PART_ALL) {
-            // Immediately release the lifted key if currently sounding on this timbre
-            uint8_t midiNote = (uint8_t) note & 0x7f;
-            for (int k = 0; k < numberOfVoices_; k++) {
-                int v = voiceNumber_[k];
-                if (v >= 0 && voices_[v]->isPlaying() && !voices_[v]->isReleased() && !voices_[v]->isHoldedByPedal()
-                        && ((uint8_t) voices_[v]->getNote() & 0x7f) == midiNote) {
-                    preenNoteOff((char) midiNote, false);
+        uint8_t effPart = getEffectiveCptPart();
+        uint8_t cptRule = getCptRuleMode();
+        if (effPart != CPT_PART_ALL || cptRule != CPT_RULE_ALL) {
+            CounterpointTimbreState &myCpt = cptTimbreBus[timbreNumber_];
+            bool ruleRemapsPitch = (cptRule >= CPT_RULE_CASCADE && cptRule <= CPT_RULE_SMOOTH);
+            if (!ruleRemapsPitch) {
+                // Immediately release the lifted key if currently sounding on this timbre
+                uint8_t midiNote = (uint8_t) note & 0x7f;
+                for (int k = 0; k < numberOfVoices_; k++) {
+                    int v = voiceNumber_[k];
+                    if (v >= 0 && voices_[v]->isPlaying() && !voices_[v]->isReleased() && !voices_[v]->isHoldedByPedal()
+                            && ((uint8_t) voices_[v]->getNote() & 0x7f) == midiNote) {
+                        preenNoteOff((char) midiNote, false);
+                    }
                 }
             }
             if (held_note_stack_.size() == 0) {
-                cptTimbreBus[timbreNumber_].reconcileDebounceBlocks = 0;
-                cptTimbreBus[timbreNumber_].aboveAnchorTop = 0;
+                if (myCpt.reconcileIsAttack != 0 && myCpt.reconcileDebounceBlocks > 0) {
+                    // Short staccato tap (< 8 ms): fire the pending attack before releasing
+                    myCpt.reconcileDebounceBlocks = 0;
+                    reconcileCounterpointDirectNotes();
+                }
+                myCpt.reconcileDebounceBlocks = 0;
+                myCpt.reconcileIsAttack = 0;
+                myCpt.aboveAnchorTop = 0;
                 reconcileCounterpointDirectNotes();
-            } else {
+            } else if ((!ruleRemapsPitch || effPart == CPT_PART_ABOVE) && myCpt.reconcileIsAttack == 0) {
                 // ~16 ms (24 blocks at 1500 Hz) release window so lifting a full chord never snaps back to remaining notes
-                cptTimbreBus[timbreNumber_].reconcileDebounceBlocks = 24;
+                myCpt.reconcileDebounceBlocks = 24;
             }
         } else {
             preenNoteOff(note, held_note_stack_.size() != previousSize);
@@ -772,7 +939,7 @@ void Timbre::updateArpegiatorInternalClock() {
     // Arpeggiator clock : internal
     if (params_.engineArp1.clock == CLOCK_INTERNAL) {
         int rank = 0, total = 1, masterTimbre = timbreNumber_;
-        bool syncToChannelMaster = (getCptPartMode() != CPT_PART_ALL);
+        bool syncToChannelMaster = (getCptPartMode() != CPT_PART_ALL || getCptRuleMode() != CPT_RULE_ALL);
         if (syncToChannelMaster) {
             getChannelStackInfo(&rank, &total, &masterTimbre);
         }
@@ -819,6 +986,26 @@ void Timbre::updateArpegiatorInternalClock() {
         if (myCpt.reconcileDebounceBlocks == 0 && params_.engineArp1.clock == 0.0f) {
             reconcileCounterpointDirectNotes();
         }
+    }
+    if (held_note_stack_.size() == 0 && note_stack_.size() == 0 && !holdPedal_) {
+        if (myCpt.idleBlocks < 9000) {
+            myCpt.idleBlocks++;
+            if (myCpt.idleBlocks == 4500) {
+                // ~3 s of complete silence: clear phrase memory for a clean next phrase (preserves staccato play < 3 s)
+                myCpt.histHead = 0;
+                myCpt.histCount = 0;
+                myCpt.retroIndex = 0;
+                myCpt.mirrorAxis = 0;
+            } else if (myCpt.idleBlocks == 9000) {
+                // ~6 s of complete silence: clear channel key detector for a fresh tonality on next piece
+                myCpt.chanPitchClassMask = 0;
+                myCpt.chanRawHead = 0;
+                myCpt.chanRawCount = 0;
+                myCpt.chanLastNote = 0;
+            }
+        }
+    } else {
+        myCpt.idleBlocks = 0;
     }
 }
 
@@ -1704,6 +1891,71 @@ void Timbre::Tick() {
                 }
                 note = (uint8_t) rawPitch;
 
+                uint8_t arpRule = getCptRuleMode();
+                pushCptRuleHistory(note, velocity);
+                if (arpRule != CPT_RULE_ALL) {
+                    if (arpRule == CPT_RULE_MIRROR) {
+                        int maxOct = (int) params_.engineArp1.octave - 1;
+                        if (maxOct < 0) maxOct = 0;
+                        int mirOct = maxOct - (int) current_octave_;
+                        if (mirOct < 0) mirOct = 0;
+                        int mirTranspose = 12 * mirOct;
+                        if (__canTranspose(direction)) {
+                            mirTranspose -= transpose;
+                        }
+                        if (stepMode == ARP_STEP_MODE_OCT_UP) {
+                            mirTranspose += 12;
+                        } else if (stepMode == ARP_STEP_MODE_OCT_DOWN) {
+                            mirTranspose -= 12;
+                        }
+                        int basePitch = 0;
+                        if (num_notes >= 2) {
+                            int mStep = (num_notes - 1) - step;
+                            basePitch = (int) note_stack_.sorted_note(poolIndices[mStep]).note;
+                        } else {
+                            // Diatonic register-adaptive mirror reflection (snaps to channel-wide detected key)
+                            CounterpointTimbreState &mCpt = cptTimbreBus[timbreNumber_];
+                            int rank = 0, total = 1, master = timbreNumber_;
+                            getChannelStackInfo(&rank, &total, &master);
+                            uint16_t heldMask = buildStackPitchClassMask(note_stack_);
+                            basePitch = (int) computeDiatonicMirrorNote(mCpt, cptTimbreBus[master], heldMask, (int) noteEntry.note);
+                        }
+                        int mPitch = basePitch + mirTranspose;
+                        while (mPitch > 115) mPitch -= 12;
+                        while (mPitch < 12) mPitch += 12;
+                        note = (uint8_t) mPitch;
+                    }
+                    if (arpRule == CPT_RULE_ACCENT) {
+                        if (!has_accent && noteEntry.velocity < 80) {
+                            if (bitmask_ >= endMask) {
+                                bitmask_ = 1;
+                            } else {
+                                bitmask_ <<= 1;
+                            }
+                            return;
+                        }
+                        int boost = (int) velocity + 24;
+                        velocity = (uint8_t) ((boost > 127) ? 127 : boost);
+                    } else if (arpRule == CPT_RULE_SOFT) {
+                        if (has_accent || noteEntry.velocity >= 64) {
+                            if (bitmask_ >= endMask) {
+                                bitmask_ = 1;
+                            } else {
+                                bitmask_ <<= 1;
+                            }
+                            return;
+                        }
+                    } else if (!applyCptRuleArp(arpRule, step, num_notes, &note, &velocity)) {
+                        if (bitmask_ >= endMask) {
+                            bitmask_ = 1;
+                        } else {
+                            bitmask_ <<= 1;
+                        }
+                        return;
+                    }
+                }
+                cptTimbreBus[timbreNumber_].lastOutputNote = note;
+
                 uint8_t compNote = 0;
                 bool hasDyad = false;
                 if (stepMode == ARP_STEP_MODE_DYAD) {
@@ -1752,6 +2004,25 @@ void Timbre::Tick() {
                     }
                 }
             } else {
+                uint8_t arpRule = getCptRuleMode();
+                if (arpRule == CPT_RULE_ACCENT && !has_accent) {
+                    bool anyAcc = false;
+                    for (int idx = 0; idx < num_notes; ++idx) {
+                        if (note_stack_.sorted_note(poolIndices[idx]).velocity >= 80) {
+                            anyAcc = true;
+                            break;
+                        }
+                    }
+                    if (!anyAcc) {
+                        if (bitmask_ >= endMask) bitmask_ = 1;
+                        else bitmask_ <<= 1;
+                        return;
+                    }
+                } else if (arpRule == CPT_RULE_SOFT && has_accent) {
+                    if (bitmask_ >= endMask) bitmask_ = 1;
+                    else bitmask_ <<= 1;
+                    return;
+                }
                 uint32_t seed = (uint32_t) chord_cycle_ * 2654435761u;
                 bool strumDown = has_accent
                     ? (((seed >> 8) % 5u) == 0u)
@@ -1945,6 +2216,8 @@ void Timbre::resetArpPatternState() {
     arpPendingStepMode_ = ARP_STEP_MODE_NORM;
     arpSwingStepScale_ = 1.0f;
     cptTimbreBus[timbreNumber_].curPatternStep = 0;
+    cptTimbreBus[timbreNumber_].lastOutputNote = 0;
+    cptTimbreBus[timbreNumber_].mirrorAxis = 0;
     for (int k = 0; k < numberOfVoices_; k++) {
         if (voiceNumber_[k] >= 0) {
             voices_[voiceNumber_[k]]->arpStartStepSeq();
@@ -2014,12 +2287,30 @@ uint8_t Timbre::getEffectiveCptPart() const {
 }
 
 int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) const {
-    int n = (int) stack.size();
-    if (n <= 0) {
+    int rawN = (int) stack.size();
+    if (rawN <= 0) {
         return 0;
     }
     uint8_t rawPart = getCptPartMode();
+    uint8_t cptRule = getCptRuleMode();
     bool arpOn = params_.engineArp1.clock > 0.0f;
+    uint8_t validIndices[16];
+    int n = 0;
+    for (int i = 0; i < rawN && n < 16; ++i) {
+        if (!arpOn) {
+            uint8_t v = stack.sorted_note(i).velocity;
+            if (cptRule == CPT_RULE_SOFT && v >= 64) {
+                continue;
+            }
+            if (cptRule == CPT_RULE_ACCENT && v < 80) {
+                continue;
+            }
+        }
+        validIndices[n++] = (uint8_t) i;
+    }
+    if (n <= 0) {
+        return 0;
+    }
     int count = 0;
 
     if (rawPart == CPT_PART_DIVISI) {
@@ -2027,7 +2318,7 @@ int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) c
         getChannelStackInfo(&rank, &total, &master);
         if (total <= 1) {
             for (int i = 0; i < n && count < 16; ++i) {
-                outIndices[count++] = (uint8_t) i;
+                outIndices[count++] = validIndices[i];
             }
             return count;
         }
@@ -2036,10 +2327,10 @@ int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) c
             return 0;
         }
         if (rank < total - 1) {
-            outIndices[count++] = (uint8_t) rank;
+            outIndices[count++] = validIndices[rank];
         } else {
             for (int i = rank; i < n && count < 16; ++i) {
-                outIndices[count++] = (uint8_t) i;
+                outIndices[count++] = validIndices[i];
             }
         }
         return count;
@@ -2047,7 +2338,7 @@ int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) c
 
     switch (rawPart) {
     case CPT_PART_BASS:
-        outIndices[count++] = 0;
+        outIndices[count++] = validIndices[0];
         break;
     case CPT_PART_CANTUS:
         // Strict Divisi: Tenor enters from the 2nd held note.
@@ -2055,23 +2346,23 @@ int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) c
             return 0;
         }
         if (n <= 3) {
-            outIndices[count++] = 1;
+            outIndices[count++] = validIndices[1];
         } else if (arpOn) {
-            outIndices[count++] = 1;
-            outIndices[count++] = 2;
+            outIndices[count++] = validIndices[1];
+            outIndices[count++] = validIndices[2];
         } else {
             uint8_t prev = cptTimbreBus[timbreNumber_].activeNote;
             if (prev == 0) {
                 prev = cptTimbreBus[timbreNumber_].prevNote;
             }
             if (prev > 0) {
-                int d1 = (int) stack.sorted_note(1).note - (int) prev;
-                int d2 = (int) stack.sorted_note(2).note - (int) prev;
+                int d1 = (int) stack.sorted_note(validIndices[1]).note - (int) prev;
+                int d2 = (int) stack.sorted_note(validIndices[2]).note - (int) prev;
                 if (d1 < 0) d1 = -d1;
                 if (d2 < 0) d2 = -d2;
-                outIndices[count++] = (d2 < d1) ? 2 : 1;
+                outIndices[count++] = (d2 < d1) ? validIndices[2] : validIndices[1];
             } else {
-                outIndices[count++] = 1;
+                outIndices[count++] = validIndices[1];
             }
         }
         break;
@@ -2081,10 +2372,10 @@ int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) c
             return 0;
         }
         if (n == 3 || !arpOn) {
-            outIndices[count++] = (uint8_t) (n - 2);
+            outIndices[count++] = validIndices[n - 2];
         } else {
-            outIndices[count++] = (uint8_t) (n - 3);
-            outIndices[count++] = (uint8_t) (n - 2);
+            outIndices[count++] = validIndices[n - 3];
+            outIndices[count++] = validIndices[n - 2];
         }
         break;
     case CPT_PART_SOPRANO: {
@@ -2094,7 +2385,7 @@ int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) c
         if (total > 1 && n < 2) {
             return 0;
         }
-        outIndices[count++] = (uint8_t) (n - 1);
+        outIndices[count++] = validIndices[n - 1];
         break;
     }
     case CPT_PART_INNER:
@@ -2103,13 +2394,13 @@ int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) c
             return 0;
         }
         for (int i = 1; i <= n - 2 && count < 16; ++i) {
-            outIndices[count++] = (uint8_t) i;
+            outIndices[count++] = validIndices[i];
         }
         break;
     case CPT_PART_OUTER:
-        outIndices[count++] = 0;
+        outIndices[count++] = validIndices[0];
         if (n >= 2) {
-            outIndices[count++] = (uint8_t) (n - 1);
+            outIndices[count++] = validIndices[n - 1];
         }
         break;
     case CPT_PART_UPPER:
@@ -2118,22 +2409,22 @@ int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) c
             return 0;
         }
         for (int i = 1; i < n && count < 16; ++i) {
-            outIndices[count++] = (uint8_t) i;
+            outIndices[count++] = validIndices[i];
         }
         break;
     case CPT_PART_LOWER:
         // Everything except the highest note (Soprano) when >= 2 notes are held.
         if (n == 1) {
-            outIndices[count++] = 0;
+            outIndices[count++] = validIndices[0];
         } else {
             for (int i = 0; i <= n - 2 && count < 16; ++i) {
-                outIndices[count++] = (uint8_t) i;
+                outIndices[count++] = validIndices[i];
             }
         }
         break;
     case CPT_PART_EVEN:
         for (int i = 0; i < n && count < 16; i += 2) {
-            outIndices[count++] = (uint8_t) i;
+            outIndices[count++] = validIndices[i];
         }
         break;
     case CPT_PART_ODD:
@@ -2142,7 +2433,7 @@ int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) c
             return 0;
         }
         for (int i = 1; i < n && count < 16; i += 2) {
-            outIndices[count++] = (uint8_t) i;
+            outIndices[count++] = validIndices[i];
         }
         break;
     case CPT_PART_ABOVE: {
@@ -2151,26 +2442,26 @@ int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) c
             int rank = 0, total = 1, master = timbreNumber_;
             getChannelStackInfo(&rank, &total, &master);
             if (total == 1 && n == 1) {
-                outIndices[count++] = 0;
+                outIndices[count++] = validIndices[0];
                 return count;
             }
             return 0;
         }
         if (arpOn) {
             for (int i = 0; i < n && count < 16; ++i) {
-                if (stack.sorted_note(i).note > anchor) {
-                    outIndices[count++] = (uint8_t) i;
+                if (stack.sorted_note(validIndices[i]).note > anchor) {
+                    outIndices[count++] = validIndices[i];
                 }
             }
             return count;
         }
         // Direct play: pick most recently pressed note strictly above the held chord anchor
-        for (int r = 0; r < n; ++r) {
+        for (int r = 0; r < rawN; ++r) {
             uint8_t candidate = stack.recent_note(r).note;
             if (candidate > anchor) {
                 for (int i = 0; i < n; ++i) {
-                    if (stack.sorted_note(i).note == candidate) {
-                        outIndices[count++] = (uint8_t) i;
+                    if (stack.sorted_note(validIndices[i]).note == candidate) {
+                        outIndices[count++] = validIndices[i];
                         return count;
                     }
                 }
@@ -2180,25 +2471,219 @@ int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) c
     }
     default:
         for (int i = 0; i < n && count < 16; ++i) {
-            outIndices[count++] = (uint8_t) i;
+            outIndices[count++] = validIndices[i];
         }
         break;
     }
     return count;
 }
 
+void Timbre::pushCptRuleHistory(uint8_t note, uint8_t velocity) {
+    CounterpointTimbreState &myCpt = cptTimbreBus[timbreNumber_];
+    if (myCpt.lastInputNote > 0) {
+        myCpt.prevInputNote = myCpt.lastInputNote;
+    }
+    myCpt.lastInputNote = note;
+
+    myCpt.histNotes[myCpt.histHead] = note;
+    myCpt.histVels[myCpt.histHead] = velocity;
+    myCpt.histHead = (uint8_t) ((myCpt.histHead + 1u) & 7u);
+    if (myCpt.histCount < 8) {
+        myCpt.histCount++;
+    }
+}
+
+bool Timbre::applyCptRuleDirect(uint8_t rule, uint8_t *inOutNote, uint8_t *inOutVel) {
+    CounterpointTimbreState &myCpt = cptTimbreBus[timbreNumber_];
+    int rank = 0, total = 1, master = timbreNumber_;
+    getChannelStackInfo(&rank, &total, &master);
+
+    switch (rule) {
+    case CPT_RULE_CASCADE: {
+        // CPT_RULE_CASCADE ("Cascd"): Harmonic Shift Register.
+        // In a multi-timbre channel stack (total > 1), timbre of rank r plays the note from r attacks ago.
+        // (Single-timbre polyphonic cascade is handled in reconcileCounterpointDirectNotes by layering the last N notes.)
+        uint8_t lag = (total > 1) ? (uint8_t) (rank & 7) : 1u;
+        if (myCpt.histCount <= lag) {
+            return false;
+        }
+        uint8_t idx = (uint8_t) ((myCpt.histHead - 1u - lag) & 7u);
+        *inOutNote = myCpt.histNotes[idx];
+        if (myCpt.histVels[idx] > 0) {
+            *inOutVel = myCpt.histVels[idx];
+        }
+        return (*inOutNote > 0);
+    }
+    case CPT_RULE_CANON1:
+    case CPT_RULE_CANON2: {
+        // CPT_RULE_CANON1 ("Canon1") / CPT_RULE_CANON2 ("Canon2"): Imitative Canon.
+        // Replays the note recorded 1 or 2 attacks ago in histNotes[] (combine with Mixer Note Shift for fifth/octave fugue answers).
+        uint8_t lag = (rule == CPT_RULE_CANON1) ? 1u : 2u;
+        if (myCpt.histCount <= lag) {
+            return false;
+        }
+        uint8_t idx = (uint8_t) ((myCpt.histHead - 1u - lag) & 7u);
+        *inOutNote = myCpt.histNotes[idx];
+        if (myCpt.histVels[idx] > 0) {
+            *inOutVel = myCpt.histVels[idx];
+        }
+        return (*inOutNote > 0);
+    }
+    case CPT_RULE_MIRROR: {
+        // CPT_RULE_MIRROR ("Mirror"): Diatonic Contrapuntal Contrary Motion.
+        // Reflects pitch around the register's D axis and quantizes any out-of-key chromatic note
+        // to the closest degree of the channel-wide detected diatonic key (from raw MIDI NoteOn history + held chord).
+        uint16_t heldMask = buildStackPitchClassMask(held_note_stack_);
+        *inOutNote = computeDiatonicMirrorNote(myCpt, cptTimbreBus[master], heldMask, (int) *inOutNote);
+        return true;
+    }
+    case CPT_RULE_RETRO: {
+        // CPT_RULE_RETRO ("Retro"): Retrograde Memory Reader.
+        // Walks backwards through the circular history buffer (histNotes[0..histCount-1]) on each new attack.
+        if (myCpt.histCount == 0) {
+            return false;
+        }
+        myCpt.retroIndex = (myCpt.retroIndex == 0 || myCpt.retroIndex >= myCpt.histCount)
+            ? (uint8_t) (myCpt.histCount - 1u)
+            : (uint8_t) (myCpt.retroIndex - 1u);
+        uint8_t idx = myCpt.retroIndex & 7u;
+        *inOutNote = myCpt.histNotes[idx];
+        if (myCpt.histVels[idx] > 0) {
+            *inOutVel = myCpt.histVels[idx];
+        }
+        return (*inOutNote > 0);
+    }
+    case CPT_RULE_SMOOTH: {
+        // CPT_RULE_SMOOTH ("Smooth"): Minimal Voice-Leading.
+        // Folds octave leaps so the note stays within +-6 semitones of lastOutputNote (closest inversion).
+        if (myCpt.lastOutputNote > 0) {
+            int last = (int) myCpt.lastOutputNote;
+            int cand = (int) *inOutNote;
+            while (cand - last > 6 && cand >= 24) cand -= 12;
+            while (last - cand > 6 && cand <= 103) cand += 12;
+            *inOutNote = (uint8_t) cand;
+        }
+        return true;
+    }
+    case CPT_RULE_SOFT:
+        // CPT_RULE_SOFT ("Soft"): Piano Dynamic Layer (only triggers when velocity < 64).
+        return (*inOutVel < 64);
+    case CPT_RULE_ACCENT: {
+        // CPT_RULE_ACCENT ("Acnt"): Forte / Accent Dynamic Layer.
+        // Deterministic threshold: triggers when velocity >= 80 and boosts velocity by +24 (up to 127).
+        if (*inOutVel < 80) {
+            return false;
+        }
+        int boosted = (int) *inOutVel + 24;
+        *inOutVel = (uint8_t) ((boosted > 127) ? 127 : boosted);
+        return true;
+    }
+    default:
+        // CPT_RULE_ALL ("All"): Standard pass-through.
+        return true;
+    }
+}
+
+bool Timbre::applyCptRuleArp(uint8_t rule, int poolStep, int poolSize, uint8_t *inOutNote, uint8_t *inOutVel) {
+    (void) poolStep;
+    (void) poolSize;
+    CounterpointTimbreState &myCpt = cptTimbreBus[timbreNumber_];
+    int rank = 0, total = 1, master = timbreNumber_;
+    getChannelStackInfo(&rank, &total, &master);
+
+    switch (rule) {
+    case CPT_RULE_CASCADE: {
+        // CPT_RULE_CASCADE ("Cascd"): Arpeggiator Shift Register (delays by channel rank r, or 1 step if solo).
+        uint8_t lag = (total > 1) ? (uint8_t) (rank & 7) : 1u;
+        if (myCpt.histCount <= lag) {
+            return false;
+        }
+        uint8_t idx = (uint8_t) ((myCpt.histHead - 1u - lag) & 7u);
+        *inOutNote = myCpt.histNotes[idx];
+        if (myCpt.histVels[idx] > 0) {
+            *inOutVel = myCpt.histVels[idx];
+        }
+        return (*inOutNote > 0);
+    }
+    case CPT_RULE_CANON1:
+    case CPT_RULE_CANON2: {
+        // CPT_RULE_CANON1 ("Canon1") / CPT_RULE_CANON2 ("Canon2"): Arpeggiator Canon (1 or 2 steps behind).
+        uint8_t lag = (rule == CPT_RULE_CANON1) ? 1u : 2u;
+        if (myCpt.histCount <= lag) {
+            return false;
+        }
+        uint8_t idx = (uint8_t) ((myCpt.histHead - 1u - lag) & 7u);
+        *inOutNote = myCpt.histNotes[idx];
+        if (myCpt.histVels[idx] > 0) {
+            *inOutVel = myCpt.histVels[idx];
+        }
+        return (*inOutNote > 0);
+    }
+    case CPT_RULE_MIRROR:
+        // CPT_RULE_MIRROR ("Mirror"): Pool index & octave inversion already applied in Tick().
+        return true;
+    case CPT_RULE_RETRO: {
+        // CPT_RULE_RETRO ("Retro"): Steps backwards through the last recorded arpeggiator notes.
+        if (myCpt.histCount == 0) {
+            return false;
+        }
+        myCpt.retroIndex = (myCpt.retroIndex == 0 || myCpt.retroIndex >= myCpt.histCount)
+            ? (uint8_t) (myCpt.histCount - 1u)
+            : (uint8_t) (myCpt.retroIndex - 1u);
+        uint8_t idx = myCpt.retroIndex & 7u;
+        *inOutNote = myCpt.histNotes[idx];
+        if (myCpt.histVels[idx] > 0) {
+            *inOutVel = myCpt.histVels[idx];
+        }
+        return (*inOutNote > 0);
+    }
+    case CPT_RULE_SOFT:
+        // CPT_RULE_SOFT ("Soft"): Non-accented / soft step filter (also checked with has_accent in Tick()).
+        return (*inOutVel < 64);
+    case CPT_RULE_ACCENT: {
+        // CPT_RULE_ACCENT ("Acnt"): Accented step filter & +24 velocity boost (also checked with has_accent in Tick()).
+        if (*inOutVel < 80) {
+            return false;
+        }
+        int boosted = (int) *inOutVel + 24;
+        *inOutVel = (uint8_t) ((boosted > 127) ? 127 : boosted);
+        return true;
+    }
+    case CPT_RULE_SMOOTH: {
+        // CPT_RULE_SMOOTH ("Smooth"): Folds octave leaps so the arpeggiator step stays within +-6 semitones of lastOutputNote.
+        if (myCpt.lastOutputNote > 0) {
+            int last = (int) myCpt.lastOutputNote;
+            int cand = (int) *inOutNote;
+            while (cand - last > 6 && cand >= 24) cand -= 12;
+            while (last - cand > 6 && cand <= 103) cand += 12;
+            *inOutNote = (uint8_t) cand;
+        }
+        return true;
+    }
+    default:
+        // CPT_RULE_ALL ("All"): Standard pass-through.
+        return true;
+    }
+}
+
 void Timbre::reconcileCounterpointDirectNotes() {
     if (unlikely(numberOfVoices_ == 0)) {
         return;
     }
+    CounterpointTimbreState &myCpt = cptTimbreBus[timbreNumber_];
+    bool isAttack = (myCpt.reconcileIsAttack != 0);
+    myCpt.reconcileIsAttack = 0;
+
     int heldCount = (int) held_note_stack_.size();
+    uint8_t cptRule = getCptRuleMode();
     if (heldCount == 0) {
-        cptTimbreBus[timbreNumber_].aboveAnchorTop = 0;
-    } else if (getEffectiveCptPart() == CPT_PART_ABOVE && cptTimbreBus[timbreNumber_].aboveAnchorTop == 0) {
+        myCpt.aboveAnchorTop = 0;
+        myCpt.mirrorAxis = 0;
+    } else if (getEffectiveCptPart() == CPT_PART_ABOVE && myCpt.aboveAnchorTop == 0) {
         int rank = 0, total = 1, master = timbreNumber_;
         getChannelStackInfo(&rank, &total, &master);
         if (total > 1 || heldCount >= 2) {
-            cptTimbreBus[timbreNumber_].aboveAnchorTop = held_note_stack_.sorted_note(heldCount - 1).note;
+            myCpt.aboveAnchorTop = held_note_stack_.sorted_note(heldCount - 1).note;
         }
     }
     uint8_t poolIndices[16];
@@ -2210,6 +2695,14 @@ void Timbre::reconcileCounterpointDirectNotes() {
                 preenNoteOff(voices_[v]->getNote(), false);
             }
         }
+        return;
+    }
+
+    bool forceSingleLineRule = (cptRule == CPT_RULE_CASCADE || cptRule == CPT_RULE_CANON1
+        || cptRule == CPT_RULE_CANON2 || cptRule == CPT_RULE_RETRO
+        || (cptRule == CPT_RULE_SMOOTH && poolSize == 1)
+        || (cptRule == CPT_RULE_MIRROR && poolSize == 1));
+    if (!isAttack && forceSingleLineRule) {
         return;
     }
 
@@ -2226,29 +2719,168 @@ void Timbre::reconcileCounterpointDirectNotes() {
         return (uint8_t) v;
     };
 
-    if (params_.engine1.playMode != PLAY_MODE_POLY || numberOfVoices_ == 1) {
-        uint8_t prio = getVoicePriorityMode();
-        int chosenPoolIdx = (prio == VOICE_PRIORITY_HIGH_KEY || prio == VOICE_PRIORITY_BASS_PROTECT)
-            ? (poolSize - 1)
-            : 0;
+    if (params_.engine1.playMode != PLAY_MODE_POLY || numberOfVoices_ == 1 || forceSingleLineRule) {
+        int chosenPoolIdx = 0;
+        if (cptRule == CPT_RULE_SMOOTH && poolSize >= 2 && myCpt.lastOutputNote > 0) {
+            uint8_t last = myCpt.lastOutputNote;
+            int bestDist = 999;
+            for (int p = 0; p < poolSize; ++p) {
+                uint8_t cand = held_note_stack_.sorted_note(poolIndices[p]).note;
+                int d = (cand > last) ? (cand - last) : (last - cand);
+                if (d < bestDist) {
+                    bestDist = d;
+                    chosenPoolIdx = p;
+                }
+            }
+        } else if (poolSize >= 2) {
+            // Pick the most recently struck note inside this timbre's active pool
+            chosenPoolIdx = poolSize - 1;
+            bool foundRecent = false;
+            for (int r = 0; r < heldCount && !foundRecent; ++r) {
+                uint8_t recNote = held_note_stack_.recent_note(r).note;
+                for (int p = 0; p < poolSize; ++p) {
+                    if (held_note_stack_.sorted_note(poolIndices[p]).note == recNote) {
+                        chosenPoolIdx = p;
+                        foundRecent = true;
+                        break;
+                    }
+                }
+            }
+        }
         const NoteEntry &entry = held_note_stack_.sorted_note(poolIndices[chosenPoolIdx]);
-        uint8_t targetNote = entry.note;
-        int v0 = voiceNumber_[0];
-        if (v0 >= 0 && voices_[v0]->isPlaying() && !voices_[v0]->isReleased()
-                && ((uint8_t) voices_[v0]->getNote() & 0x7f) == targetNote) {
+        uint8_t rawNote = entry.note;
+        uint8_t rawVel = entry.velocity;
+        if (isAttack) {
+            pushCptRuleHistory(rawNote, rawVel);
+        }
+        if (cptRule == CPT_RULE_MIRROR && poolSize >= 2) {
+            // When >= 2 chord notes are held in Mono/Unison, pick the mirror degree inside the held chord pool
+            const NoteEntry &mirEntry = held_note_stack_.sorted_note(poolIndices[poolSize - 1 - chosenPoolIdx]);
+            uint8_t targetNote = mirEntry.note;
+            uint8_t targetVel = mirEntry.velocity;
+            myCpt.lastOutputNote = targetNote;
+            int v0 = voiceNumber_[0];
+            if (v0 >= 0 && voices_[v0]->isPlaying() && !voices_[v0]->isReleased()
+                    && ((uint8_t) voices_[v0]->getNote() & 0x7f) == targetNote) {
+                return;
+            }
+            preenNoteOn((char) targetNote, (char) humanizeVel(targetVel, 0), true);
             return;
         }
-        preenNoteOn((char) targetNote, (char) humanizeVel(entry.velocity, 0), true);
+
+        // Single-timbre polyphonic Cascade (total == 1, Poly, >= 2 voices):
+        // layers the last N played notes from histNotes[] as a shifting polyphonic chord.
+        if (total == 1 && params_.engine1.playMode == PLAY_MODE_POLY && numberOfVoices_ >= 2
+                && cptRule == CPT_RULE_CASCADE) {
+            uint8_t polyNotes[4];
+            uint8_t polyVels[4];
+            int polyCount = 0;
+            int maxV = (numberOfVoices_ < 4) ? (int) numberOfVoices_ : 4;
+            for (int lag = 0; lag < (int) myCpt.histCount && polyCount < maxV; ++lag) {
+                uint8_t idx = (uint8_t) ((myCpt.histHead - 1u - (uint8_t) lag) & 7u);
+                uint8_t n = myCpt.histNotes[idx];
+                bool dup = false;
+                for (int j = 0; j < polyCount; ++j) {
+                    if (polyNotes[j] == n) { dup = true; break; }
+                }
+                if (!dup && n > 0) {
+                    polyNotes[polyCount] = n;
+                    polyVels[polyCount] = (myCpt.histVels[idx] > 0) ? myCpt.histVels[idx] : rawVel;
+                    polyCount++;
+                }
+            }
+            for (int k = 0; k < numberOfVoices_; k++) {
+                int v = voiceNumber_[k];
+                if (v < 0 || !voices_[v]->isPlaying() || voices_[v]->isReleased() || voices_[v]->isHoldedByPedal()) {
+                    continue;
+                }
+                uint8_t playingNote = (uint8_t) voices_[v]->getNote() & 0x7f;
+                bool keep = false;
+                for (int i = 0; i < polyCount; ++i) {
+                    if (polyNotes[i] == playingNote) { keep = true; break; }
+                }
+                if (!keep) {
+                    preenNoteOff((char) playingNote, false);
+                }
+            }
+            for (int i = 0; i < polyCount; ++i) {
+                if (voice_allocator_.FindActive(polyNotes[i]) == 0xff) {
+                    preenNoteOn((char) polyNotes[i], (char) polyVels[i], true);
+                }
+            }
+            myCpt.lastOutputNote = rawNote;
+            return;
+        }
+
+        if (!isAttack && (cptRule == CPT_RULE_SOFT || cptRule == CPT_RULE_ACCENT)) {
+            return;
+        }
+        uint8_t targetNote = rawNote;
+        uint8_t targetVel = rawVel;
+        if (!applyCptRuleDirect(cptRule, &targetNote, &targetVel)) {
+            for (int k = 0; k < numberOfVoices_; k++) {
+                int v = voiceNumber_[k];
+                if (v >= 0 && voices_[v]->isPlaying() && !voices_[v]->isReleased() && !voices_[v]->isHoldedByPedal()) {
+                    preenNoteOff(voices_[v]->getNote(), false);
+                }
+            }
+            return;
+        }
+        myCpt.lastOutputNote = targetNote;
+        if (params_.engine1.playMode != PLAY_MODE_POLY || numberOfVoices_ == 1) {
+            int v0 = voiceNumber_[0];
+            if (v0 >= 0 && voices_[v0]->isPlaying() && !voices_[v0]->isReleased()
+                    && ((uint8_t) voices_[v0]->getNote() & 0x7f) == targetNote) {
+                return;
+            }
+            preenNoteOn((char) targetNote, (char) humanizeVel(targetVel, 0), true);
+            return;
+        }
+        for (int k = 0; k < numberOfVoices_; k++) {
+            int v = voiceNumber_[k];
+            if (v >= 0 && voices_[v]->isPlaying() && !voices_[v]->isReleased() && !voices_[v]->isHoldedByPedal()
+                    && ((uint8_t) voices_[v]->getNote() & 0x7f) != targetNote) {
+                preenNoteOff(voices_[v]->getNote(), false);
+            }
+        }
+        if (voice_allocator_.FindActive(targetNote) == 0xff) {
+            preenNoteOn((char) targetNote, (char) humanizeVel(targetVel, 0), true);
+        }
         return;
     }
 
     uint8_t targetNotes[16];
     uint8_t targetVels[16];
+    int outCount = 0;
+    if (isAttack && poolSize > 0) {
+        const NoteEntry &latest = held_note_stack_.most_recent_note();
+        pushCptRuleHistory(latest.note, latest.velocity);
+    }
     for (int i = 0; i < poolSize; ++i) {
         const NoteEntry &e = held_note_stack_.sorted_note(poolIndices[i]);
-        targetNotes[i] = e.note;
-        targetVels[i] = humanizeVel(e.velocity, i);
+        uint8_t n = e.note;
+        uint8_t v = e.velocity;
+        if (cptRule == CPT_RULE_SOFT && v >= 64) continue;
+        if (cptRule == CPT_RULE_ACCENT) {
+            if (v < 80) continue;
+            int boosted = (int) v + 24;
+            v = (uint8_t) ((boosted > 127) ? 127 : boosted);
+        }
+        if (cptRule == CPT_RULE_MIRROR && poolSize >= 2) {
+            // Chord permutation inversion: swap chord degrees (Bass <-> Soprano, Tenor <-> Alto)
+            // so all sounding pitches remain 100% inside the played chord's tonality!
+            n = held_note_stack_.sorted_note(poolIndices[poolSize - 1 - i]).note;
+        } else if (cptRule == CPT_RULE_MIRROR || cptRule == CPT_RULE_SMOOTH) {
+            applyCptRuleDirect(cptRule, &n, &v);
+        }
+        targetNotes[outCount] = n;
+        targetVels[outCount] = humanizeVel(v, outCount);
+        outCount++;
     }
+    if (outCount > 0 && cptRule == CPT_RULE_SMOOTH) {
+        myCpt.lastOutputNote = targetNotes[outCount >> 1];
+    }
+    poolSize = outCount;
 
     for (int k = 0; k < numberOfVoices_; k++) {
         int v = voiceNumber_[k];
@@ -2268,6 +2900,10 @@ void Timbre::reconcileCounterpointDirectNotes() {
         }
     }
 
+    if (!isAttack && (cptRule == CPT_RULE_SOFT || cptRule == CPT_RULE_ACCENT)) {
+        return;
+    }
+
     for (int i = 0; i < poolSize; ++i) {
         if (voice_allocator_.FindActive(targetNotes[i]) == 0xff) {
             preenNoteOn((char) targetNotes[i], (char) targetVels[i], true);
@@ -2276,9 +2912,14 @@ void Timbre::reconcileCounterpointDirectNotes() {
 }
 
 void Timbre::updateCounterpointMode() {
-    cptTimbreBus[timbreNumber_].reconcileDebounceBlocks = 0;
-    cptTimbreBus[timbreNumber_].aboveAnchorTop = 0;
+    CounterpointTimbreState &cpt = cptTimbreBus[timbreNumber_];
+    cpt.reconcileDebounceBlocks = 0;
+    cpt.reconcileIsAttack = 0;
+    cpt.aboveAnchorTop = 0;
+    cpt.mirrorAxis = 0;
+    cpt.retroIndex = 0;
     if (params_.engineArp1.clock == 0.0f && held_note_stack_.size() > 0) {
+        cpt.reconcileIsAttack = 1;
         reconcileCounterpointDirectNotes();
     }
 }

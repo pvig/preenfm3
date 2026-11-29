@@ -382,6 +382,20 @@ enum CounterpointPartMode {
     CPT_PART_COUNT
 };
 
+// Orthogonal counterpoint & dynamic rules (Mixer > Voices > Voice rule, stored in upper nibble of cptPart)
+enum CounterpointRule {
+    CPT_RULE_ALL = 0, // Standard behavior: triggers every note/step without pitch or dynamic transformation
+    CPT_RULE_CASCADE, // Harmonic Shift Register: shifts notes along the channel stack (rank r plays lag r; single poly timbre layers last N notes)
+    CPT_RULE_CANON1,  // Canon at 1-note/step delay (lag = 1 from histNotes[])
+    CPT_RULE_CANON2,  // Canon at 2-notes/steps delay (lag = 2 from histNotes[])
+    CPT_RULE_MIRROR,  // Diatonic contrary motion: register-adaptive D reflection snapped to inferred diatonic key; reverses chord pool & octave in arp
+    CPT_RULE_RETRO,   // Retrograde: steps backwards through the 8-note circular history buffer (histNotes[])
+    CPT_RULE_SMOOTH,  // Minimal voice-leading: picks the pool note closest to lastOutputNote (and folds octave leaps within +-6 semitones)
+    CPT_RULE_SOFT,    // Piano dynamic filter: only triggers on soft notes (velocity < 64, and non-accented pattern steps in arp)
+    CPT_RULE_ACCENT,  // Forte accent filter & boost: triggers on firm notes (velocity >= 80, or arp accent steps) with +24 velocity boost
+    CPT_RULE_COUNT
+};
+
 struct EngineDecimationParams {
     float decimation;
     float unused1;
@@ -1277,7 +1291,8 @@ enum MixerValueType {
     MIXER_VALUE_GLOBAL_SETTINGS_3,
     MIXER_VALUE_GLOBAL_SETTINGS_4,
     MIXER_VALUE_GLOBAL_SETTINGS_5,
-    MIXER_VALUE_CPT_PART
+    MIXER_VALUE_CPT_PART,
+    MIXER_VALUE_CPT_RULE
 };
 
 enum SeqValueType {

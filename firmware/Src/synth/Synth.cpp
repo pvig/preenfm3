@@ -768,6 +768,7 @@ void Synth::newMixerValue(uint8_t valueType, uint8_t timbre, float oldValue, flo
             allNoteOff(timbre);
             break;
         case MIXER_VALUE_CPT_PART:
+        case MIXER_VALUE_CPT_RULE:
             timbres_[timbre].updateCounterpointMode();
             break;
         case MIXER_VALUE_NUMBER_OF_VOICES:
@@ -967,6 +968,18 @@ void Synth::setNewMixerValueFromMidi(int timbre, int mixerValue, float newValue)
             float oldValue = (float) this->synthState_->mixerState.instrumentState_[timbre].cptPart;
             this->synthState_->mixerState.instrumentState_[timbre].cptPart = (uint8_t) v;
             newMixerValue(MIXER_VALUE_CPT_PART, timbre, oldValue, (float) v);
+            if (oldValue != (float) v) {
+                this->synthState_->propagateNewMixerValueFromExternal(timbre, mixerValue, oldValue, (float) v);
+            }
+            break;
+        }
+        case MIXER_VALUE_CPT_RULE: {
+            int v = (int) (newValue + 0.5f);
+            if (v < 0) v = 0;
+            else if (v >= CPT_RULE_COUNT) v = CPT_RULE_COUNT - 1;
+            float oldValue = (float) this->synthState_->mixerState.instrumentState_[timbre].cptRule;
+            this->synthState_->mixerState.instrumentState_[timbre].cptRule = (uint8_t) v;
+            newMixerValue(MIXER_VALUE_CPT_RULE, timbre, oldValue, (float) v);
             if (oldValue != (float) v) {
                 this->synthState_->propagateNewMixerValueFromExternal(timbre, mixerValue, oldValue, (float) v);
             }
