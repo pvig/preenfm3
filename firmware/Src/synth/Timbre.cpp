@@ -578,14 +578,18 @@ void Timbre::noteOff(char note) {
         if (effPart != CPT_PART_ALL || cptRule != CPT_RULE_ALL) {
             CounterpointTimbreState &myCpt = cptTimbreBus[timbreNumber_];
             bool ruleRemapsPitch = (cptRule >= CPT_RULE_CASCADE && cptRule <= CPT_RULE_SMOOTH);
-            if (!ruleRemapsPitch) {
+            if (!ruleRemapsPitch || cptRule == CPT_RULE_SMOOTH) {
                 // Immediately release the lifted key if currently sounding on this timbre
+                // (for Smooth, match by pitch class since notes may be octave-folded)
                 uint8_t midiNote = (uint8_t) note & 0x7f;
+                uint8_t midiPc = (uint8_t) (midiNote % 12u);
                 for (int k = 0; k < numberOfVoices_; k++) {
                     int v = voiceNumber_[k];
-                    if (v >= 0 && voices_[v]->isPlaying() && !voices_[v]->isReleased() && !voices_[v]->isHoldedByPedal()
-                            && ((uint8_t) voices_[v]->getNote() & 0x7f) == midiNote) {
-                        preenNoteOff((char) midiNote, false);
+                    if (v >= 0 && voices_[v]->isPlaying() && !voices_[v]->isReleased() && !voices_[v]->isHoldedByPedal()) {
+                        uint8_t soundingNote = (uint8_t) voices_[v]->getNote() & 0x7f;
+                        if (soundingNote == midiNote || (cptRule == CPT_RULE_SMOOTH && (soundingNote % 12u) == midiPc)) {
+                            preenNoteOff((char) soundingNote, false);
+                        }
                     }
                 }
             }
@@ -599,7 +603,8 @@ void Timbre::noteOff(char note) {
                 myCpt.reconcileIsAttack = 0;
                 myCpt.aboveAnchorTop = 0;
                 reconcileCounterpointDirectNotes();
-            } else if ((!ruleRemapsPitch || effPart == CPT_PART_ABOVE) && myCpt.reconcileIsAttack == 0) {
+            } else if ((!ruleRemapsPitch || cptRule == CPT_RULE_SMOOTH || cptRule == CPT_RULE_MIRROR || effPart == CPT_PART_ABOVE)
+                    && myCpt.reconcileIsAttack == 0) {
                 // ~16 ms (24 blocks at 1500 Hz) release window so lifting a full chord never snaps back to remaining notes
                 myCpt.reconcileDebounceBlocks = 24;
             }
@@ -996,6 +1001,7 @@ void Timbre::updateArpegiatorInternalClock() {
                 myCpt.histCount = 0;
                 myCpt.retroIndex = 0;
                 myCpt.mirrorAxis = 0;
+                myCpt.lastOutputNote = 0;
             } else if (myCpt.idleBlocks == 9000) {
                 // ~6 s of complete silence: clear channel key detector for a fresh tonality on next piece
                 myCpt.chanPitchClassMask = 0;
@@ -2577,13 +2583,17 @@ bool Timbre::applyCptRuleDirect(uint8_t rule, uint8_t *inOutNote, uint8_t *inOut
     }
     case CPT_RULE_SMOOTH: {
         // CPT_RULE_SMOOTH ("Smooth"): Minimal Voice-Leading.
-        // Folds octave leaps so the note stays within +-6 semitones of lastOutputNote (closest inversion).
+        // Folds leaps within +-17 semitones into [lastOutputNote - 6 .. lastOutputNote + 6] (closest inversion),
+        // while allowing deliberate register jumps (>= 18 semitones) so Smooth never traps you in the bass/treble.
         if (myCpt.lastOutputNote > 0) {
             int last = (int) myCpt.lastOutputNote;
             int cand = (int) *inOutNote;
-            while (cand - last > 6 && cand >= 24) cand -= 12;
-            while (last - cand > 6 && cand <= 103) cand += 12;
-            *inOutNote = (uint8_t) cand;
+            int dist = (cand > last) ? (cand - last) : (last - cand);
+            if (dist < 18) {
+                while (cand - last > 6 && cand >= 24) cand -= 12;
+                while (last - cand > 6 && cand <= 103) cand += 12;
+                *inOutNote = (uint8_t) cand;
+            }
         }
         return true;
     }
@@ -2672,13 +2682,17 @@ bool Timbre::applyCptRuleArp(uint8_t rule, int poolStep, int poolSize, uint8_t *
         return true;
     }
     case CPT_RULE_SMOOTH: {
-        // CPT_RULE_SMOOTH ("Smooth"): Folds octave leaps so the arpeggiator step stays within +-6 semitones of lastOutputNote.
+        // CPT_RULE_SMOOTH ("Smooth"): Folds octave leaps so the arpeggiator step stays within +-6 semitones
+        // of lastOutputNote, while allowing deliberate register jumps (>= 18 semitones).
         if (myCpt.lastOutputNote > 0) {
             int last = (int) myCpt.lastOutputNote;
             int cand = (int) *inOutNote;
-            while (cand - last > 6 && cand >= 24) cand -= 12;
-            while (last - cand > 6 && cand <= 103) cand += 12;
-            *inOutNote = (uint8_t) cand;
+            int dist = (cand > last) ? (cand - last) : (last - cand);
+            if (dist < 18) {
+                while (cand - last > 6 && cand >= 24) cand -= 12;
+                while (last - cand > 6 && cand <= 103) cand += 12;
+                *inOutNote = (uint8_t) cand;
+            }
         }
         return true;
     }
@@ -2887,6 +2901,19 @@ void Timbre::reconcileCounterpointDirectNotes() {
         const NoteEntry &latest = held_note_stack_.most_recent_note();
         pushCptRuleHistory(latest.note, latest.velocity);
     }
+    bool skipSmoothChordFold = false;
+    if (cptRule == CPT_RULE_SMOOTH && poolSize >= 2 && myCpt.lastOutputNote > 0) {
+        int lowN = (int) held_note_stack_.sorted_note(poolIndices[0]).note;
+        int highN = (int) held_note_stack_.sorted_note(poolIndices[poolSize - 1]).note;
+        int chordMid = (lowN + highN) >> 1;
+        int dist = (chordMid > (int) myCpt.lastOutputNote)
+            ? (chordMid - (int) myCpt.lastOutputNote)
+            : ((int) myCpt.lastOutputNote - chordMid);
+        if (dist >= 18) {
+            // Deliberate register jump (>= 1.5 octaves): follow the new register instead of dragging it back
+            skipSmoothChordFold = true;
+        }
+    }
     for (int i = 0; i < poolSize; ++i) {
         const NoteEntry &e = held_note_stack_.sorted_note(poolIndices[i]);
         uint8_t n = e.note;
@@ -2901,7 +2928,7 @@ void Timbre::reconcileCounterpointDirectNotes() {
             // Chord permutation inversion: swap chord degrees (Bass <-> Soprano, Tenor <-> Alto)
             // so all sounding pitches remain 100% inside the played chord's tonality!
             n = held_note_stack_.sorted_note(poolIndices[poolSize - 1 - i]).note;
-        } else if (cptRule == CPT_RULE_MIRROR || cptRule == CPT_RULE_SMOOTH) {
+        } else if (cptRule == CPT_RULE_MIRROR || (cptRule == CPT_RULE_SMOOTH && !skipSmoothChordFold)) {
             applyCptRuleDirect(cptRule, &n, &v);
         }
         targetNotes[outCount] = n;
@@ -2909,7 +2936,9 @@ void Timbre::reconcileCounterpointDirectNotes() {
         outCount++;
     }
     if (outCount > 0 && cptRule == CPT_RULE_SMOOTH) {
-        myCpt.lastOutputNote = targetNotes[outCount >> 1];
+        int sum = 0;
+        for (int i = 0; i < outCount; ++i) sum += (int) targetNotes[i];
+        myCpt.lastOutputNote = (uint8_t) (sum / outCount);
     }
     poolSize = outCount;
 
@@ -2949,6 +2978,7 @@ void Timbre::updateCounterpointMode() {
     cpt.aboveAnchorTop = 0;
     cpt.mirrorAxis = 0;
     cpt.retroIndex = 0;
+    cpt.lastOutputNote = 0;
     if (params_.engineArp1.clock == 0.0f && held_note_stack_.size() > 0) {
         cpt.reconcileIsAttack = 1;
         reconcileCounterpointDirectNotes();
