@@ -2388,15 +2388,25 @@ int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) c
         outIndices[count++] = validIndices[n - 1];
         break;
     }
-    case CPT_PART_INNER:
+    case CPT_PART_INNER: {
         // Strict Divisi: Inner voices only exist when at least 3 notes are held (between Bass and Soprano).
         if (n < 3) {
             return 0;
+        }
+        uint8_t anchor = cptTimbreBus[timbreNumber_].aboveAnchorTop;
+        if (!arpOn && anchor > 0) {
+            for (int i = 1; i < n && count < 16; ++i) {
+                if (stack.sorted_note(validIndices[i]).note <= anchor) {
+                    outIndices[count++] = validIndices[i];
+                }
+            }
+            return count;
         }
         for (int i = 1; i <= n - 2 && count < 16; ++i) {
             outIndices[count++] = validIndices[i];
         }
         break;
+    }
     case CPT_PART_OUTER:
         outIndices[count++] = validIndices[0];
         if (n >= 2) {
@@ -2412,8 +2422,19 @@ int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) c
             outIndices[count++] = validIndices[i];
         }
         break;
-    case CPT_PART_LOWER:
+    case CPT_PART_LOWER: {
         // Everything except the highest note (Soprano) when >= 2 notes are held.
+        // In direct play, locks a ceiling anchor on the initial chord so right-hand notes
+        // added above (even legato or right-hand chords) never bleed into Lower.
+        uint8_t anchor = cptTimbreBus[timbreNumber_].aboveAnchorTop;
+        if (!arpOn && anchor > 0) {
+            for (int i = 0; i < n && count < 16; ++i) {
+                if (stack.sorted_note(validIndices[i]).note <= anchor) {
+                    outIndices[count++] = validIndices[i];
+                }
+            }
+            return count;
+        }
         if (n == 1) {
             outIndices[count++] = validIndices[0];
         } else {
@@ -2422,6 +2443,7 @@ int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) c
             }
         }
         break;
+    }
     case CPT_PART_EVEN:
         for (int i = 0; i < n && count < 16; i += 2) {
             outIndices[count++] = validIndices[i];
@@ -2679,11 +2701,20 @@ void Timbre::reconcileCounterpointDirectNotes() {
     if (heldCount == 0) {
         myCpt.aboveAnchorTop = 0;
         myCpt.mirrorAxis = 0;
-    } else if (getEffectiveCptPart() == CPT_PART_ABOVE && myCpt.aboveAnchorTop == 0) {
-        int rank = 0, total = 1, master = timbreNumber_;
-        getChannelStackInfo(&rank, &total, &master);
-        if (total > 1 || heldCount >= 2) {
-            myCpt.aboveAnchorTop = held_note_stack_.sorted_note(heldCount - 1).note;
+    } else if (myCpt.aboveAnchorTop == 0) {
+        uint8_t effPart = getEffectiveCptPart();
+        if (effPart == CPT_PART_ABOVE) {
+            int rank = 0, total = 1, master = timbreNumber_;
+            getChannelStackInfo(&rank, &total, &master);
+            if (total > 1 || heldCount >= 2) {
+                myCpt.aboveAnchorTop = held_note_stack_.sorted_note(heldCount - 1).note;
+            }
+        } else if (effPart == CPT_PART_LOWER) {
+            myCpt.aboveAnchorTop = (heldCount >= 2)
+                ? held_note_stack_.sorted_note(heldCount - 2).note
+                : held_note_stack_.sorted_note(0).note;
+        } else if (effPart == CPT_PART_INNER && heldCount >= 3) {
+            myCpt.aboveAnchorTop = held_note_stack_.sorted_note(heldCount - 2).note;
         }
     }
     uint8_t poolIndices[16];
