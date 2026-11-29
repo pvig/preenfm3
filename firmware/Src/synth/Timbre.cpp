@@ -114,17 +114,9 @@ static uint8_t computeDiatonicMirrorNote(
         const CounterpointTimbreState &masterCpt,
         uint16_t heldMask,
         int rawN) {
-    if (cpt.mirrorAxis == 0 || rawN > (int) cpt.mirrorAxis + 11 || rawN < (int) cpt.mirrorAxis - 11) {
-        int oct = (rawN + 3) / 12;
-        cpt.mirrorAxis = (uint8_t) (oct * 12 + 2);
-    }
-    int inv = 2 * (int) cpt.mirrorAxis - rawN;
-    while (inv < 12) inv += 12;
-    while (inv > 115) inv -= 12;
-
+    int bestKey = 0;
     uint16_t playedMask = (uint16_t) (masterCpt.chanPitchClassMask | heldMask);
     if (playedMask != 0) {
-        int bestKey = 0;
         int bestScore = -1;
         int lastPc = (int) ((masterCpt.chanLastNote > 0 ? masterCpt.chanLastNote : (uint8_t) rawN) % 12u);
         for (int k = 0; k < 12; ++k) {
@@ -140,10 +132,30 @@ static uint8_t computeDiatonicMirrorNote(
                 bestKey = k;
             }
         }
+    }
+
+    // Every diatonic scale is 100% palindromic around its 2nd degree (Dorian axis: (bestKey + 2) % 12):
+    // Tonic I <-> Major 3rd III, II <-> II, IV <-> VII, V <-> VI (bijective, zero collisions, consonant I<->III).
+    int axisPc = (bestKey + 2) % 12;
+    if (cpt.mirrorAxis == 0 || ((int) cpt.mirrorAxis % 12) != axisPc
+            || rawN > (int) cpt.mirrorAxis + 11 || rawN < (int) cpt.mirrorAxis - 11) {
+        int baseAxis = (rawN / 12) * 12 + axisPc;
+        if (baseAxis - rawN > 6) baseAxis -= 12;
+        else if (rawN - baseAxis > 6) baseAxis += 12;
+        if (baseAxis < 14) baseAxis += 12;
+        if (baseAxis > 113) baseAxis -= 12;
+        cpt.mirrorAxis = (uint8_t) baseAxis;
+    }
+
+    int inv = 2 * (int) cpt.mirrorAxis - rawN;
+    while (inv < 12) inv += 12;
+    while (inv > 115) inv -= 12;
+
+    if (playedMask != 0) {
         uint16_t keyMask = kDiatonicKeyMasks[bestKey];
         int pc = inv % 12;
         if ((keyMask & (1u << pc)) == 0) {
-            // Snap chromatic reflection to the nearest in-key diatonic degree (+-1 semitone)
+            // Fallback snap for chromatic passing notes played outside bestKey
             int dir = (inv >= rawN) ? -1 : 1;
             int cand1 = inv + dir;
             int cand2 = inv - dir;
@@ -2765,6 +2777,9 @@ void Timbre::reconcileCounterpointDirectNotes() {
     };
 
     if (params_.engine1.playMode != PLAY_MODE_POLY || numberOfVoices_ == 1 || forceSingleLineRule) {
+        if (!isAttack && (cptRule == CPT_RULE_MIRROR || cptRule == CPT_RULE_SMOOTH)) {
+            return;
+        }
         int chosenPoolIdx = 0;
         if (cptRule == CPT_RULE_SMOOTH && poolSize >= 2 && myCpt.lastOutputNote > 0) {
             uint8_t last = myCpt.lastOutputNote;
@@ -2960,7 +2975,8 @@ void Timbre::reconcileCounterpointDirectNotes() {
         }
     }
 
-    if (!isAttack && (cptRule == CPT_RULE_SOFT || cptRule == CPT_RULE_ACCENT)) {
+    if (!isAttack && (cptRule == CPT_RULE_SOFT || cptRule == CPT_RULE_ACCENT
+            || cptRule == CPT_RULE_MIRROR || cptRule == CPT_RULE_SMOOTH)) {
         return;
     }
 
