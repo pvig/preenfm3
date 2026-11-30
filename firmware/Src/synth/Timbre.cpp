@@ -2245,6 +2245,33 @@ void Timbre::resetArpPatternState() {
     current_direction_ = __getDirection(params_.engineArp1.direction);
 }
 
+static bool isNoteCoveredByOtherTimbre(const MixerState *mixerState, int myTimbre, uint8_t shiftedNote) {
+    if (unlikely(mixerState == 0)) {
+        return false;
+    }
+    const MixerInstrumentState &me = mixerState->instrumentState_[myTimbre];
+    int rawNote = (int) shiftedNote - (int) me.shiftNote;
+    if (rawNote < 0) rawNote = 0;
+    else if (rawNote > 127) rawNote = 127;
+    uint8_t myChan = me.midiChannel;
+    for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+        if (t == myTimbre) {
+            continue;
+        }
+        const MixerInstrumentState &other = mixerState->instrumentState_[t];
+        if (other.numberOfVoices == 0) {
+            continue;
+        }
+        uint8_t tChan = other.midiChannel;
+        if (tChan == myChan || tChan == 0 || myChan == 0) {
+            if (rawNote >= (int) other.firstNote && rawNote <= (int) other.lastNote) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 void Timbre::getChannelStackInfo(int *outRank, int *outTotal, int *outMasterTimbre) const {
     *outRank = 0;
     *outTotal = 1;
@@ -2253,6 +2280,8 @@ void Timbre::getChannelStackInfo(int *outRank, int *outTotal, int *outMasterTimb
         return;
     }
     uint8_t myChan = mixerState_->instrumentState_[timbreNumber_].midiChannel;
+    uint8_t myFirst = mixerState_->instrumentState_[timbreNumber_].firstNote;
+    uint8_t myLast = mixerState_->instrumentState_[timbreNumber_].lastNote;
     int rank = 0;
     int total = 0;
     int master = -1;
@@ -2262,13 +2291,17 @@ void Timbre::getChannelStackInfo(int *outRank, int *outTotal, int *outMasterTimb
         }
         uint8_t tChan = mixerState_->instrumentState_[t].midiChannel;
         if (tChan == myChan || tChan == 0 || myChan == 0) {
-            if (master < 0) {
-                master = t;
+            uint8_t tFirst = mixerState_->instrumentState_[t].firstNote;
+            uint8_t tLast = mixerState_->instrumentState_[t].lastNote;
+            if (tFirst <= myLast && myFirst <= tLast) {
+                if (master < 0) {
+                    master = t;
+                }
+                if (t == timbreNumber_) {
+                    rank = total;
+                }
+                total++;
             }
-            if (t == timbreNumber_) {
-                rank = total;
-            }
-            total++;
         }
     }
     *outRank = rank;
@@ -2397,10 +2430,8 @@ int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) c
         }
         break;
     case CPT_PART_SOPRANO: {
-        int rank = 0, total = 1, master = timbreNumber_;
-        getChannelStackInfo(&rank, &total, &master);
-        // Strict Divisi: if stacked with other timbres on the channel, do not double a single bass note.
-        if (total > 1 && n < 2) {
+        // Strict Divisi: do not double a single note if another timbre on this channel covers its key range.
+        if (n < 2 && isNoteCoveredByOtherTimbre(mixerState_, timbreNumber_, stack.sorted_note(validIndices[0]).note)) {
             return 0;
         }
         outIndices[count++] = validIndices[n - 1];
@@ -2484,6 +2515,19 @@ int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) c
             if (total == 1 && n == 1) {
                 outIndices[count++] = validIndices[0];
                 return count;
+            }
+            // If no other timbre on the channel covers this key range (e.g. above Timbre 1's Last Note),
+            // play immediately from the 1st note instead of swallowing it as a silent anchor.
+            for (int r = 0; r < rawN; ++r) {
+                uint8_t candidate = stack.recent_note(r).note;
+                if (!isNoteCoveredByOtherTimbre(mixerState_, timbreNumber_, candidate)) {
+                    for (int i = 0; i < n; ++i) {
+                        if (stack.sorted_note(validIndices[i]).note == candidate) {
+                            outIndices[count++] = validIndices[i];
+                            return count;
+                        }
+                    }
+                }
             }
             return 0;
         }
@@ -2732,7 +2776,18 @@ void Timbre::reconcileCounterpointDirectNotes() {
         if (effPart == CPT_PART_ABOVE) {
             int rank = 0, total = 1, master = timbreNumber_;
             getChannelStackInfo(&rank, &total, &master);
-            if (total > 1 || heldCount >= 2) {
+            // Only lock a silent chord anchor from notes that another timbre covers (or solo >= 2 notes),
+            // so solo melodies played above another timbre's Last Note sound immediately on the 1st key.
+            uint8_t highestCovered = 0;
+            for (int i = 0; i < heldCount; ++i) {
+                uint8_t hn = held_note_stack_.sorted_note(i).note;
+                if (isNoteCoveredByOtherTimbre(mixerState_, timbreNumber_, hn)) {
+                    highestCovered = hn;
+                }
+            }
+            if (highestCovered > 0) {
+                myCpt.aboveAnchorTop = highestCovered;
+            } else if (total == 1 && heldCount >= 2) {
                 myCpt.aboveAnchorTop = held_note_stack_.sorted_note(heldCount - 1).note;
             }
         } else if (effPart == CPT_PART_LOWER) {
