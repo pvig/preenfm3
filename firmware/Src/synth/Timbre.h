@@ -281,6 +281,7 @@ public:
 private:
     const NoteEntry& getHeldNoteForRestore() const;
     void restoreHeldNotes(uint8_t numberOfVoices);
+    int getChannelMasterTimbre() const;
     void getChannelStackInfo(int *outRank, int *outTotal, int *outMasterTimbre) const;
     uint8_t getEffectiveCptPart() const;
     int buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) const;

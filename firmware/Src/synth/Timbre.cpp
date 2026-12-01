@@ -522,15 +522,41 @@ void Timbre::initVoicePointer(int n, Voice *voice) {
     voices_[n] = voice;
 }
 
+static bool isFirstChannelTimbreForRawNote(const MixerState *mixerState, int myTimbre, uint8_t shiftedNote, uint8_t *outRawKey) {
+    if (unlikely(mixerState == 0)) {
+        *outRawKey = shiftedNote;
+        return true;
+    }
+    const MixerInstrumentState &me = mixerState->instrumentState_[myTimbre];
+    int rawNote = (int) shiftedNote - (int) me.shiftNote;
+    if (rawNote < 0) rawNote = 0;
+    else if (rawNote > 127) rawNote = 127;
+    *outRawKey = (uint8_t) rawNote;
+    uint8_t myChan = me.midiChannel;
+    for (int t = 0; t < myTimbre; ++t) {
+        const MixerInstrumentState &other = mixerState->instrumentState_[t];
+        if (other.numberOfVoices == 0) {
+            continue;
+        }
+        uint8_t tChan = other.midiChannel;
+        if (tChan == myChan || tChan == 0 || myChan == 0) {
+            if (rawNote >= (int) other.firstNote && rawNote <= (int) other.lastNote) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 void Timbre::noteOn(char note, char velocity) {
     uint8_t rawMidiNote = (uint8_t) note;
     if (velocity > 0 && rawMidiNote < 128 && numberOfVoices_ > 0) {
         cptTimbreBus[timbreNumber_].idleBlocks = 0;
-        int rank = 0, total = 1, master = timbreNumber_;
-        getChannelStackInfo(&rank, &total, &master);
-        if (timbreNumber_ == master) {
-            cptTimbreBus[master].idleBlocks = 0;
-            pushChannelRawNote(cptTimbreBus[master], rawMidiNote);
+        int chanMaster = getChannelMasterTimbre();
+        uint8_t rawKey = rawMidiNote;
+        if (isFirstChannelTimbreForRawNote(mixerState_, timbreNumber_, rawMidiNote, &rawKey)) {
+            cptTimbreBus[chanMaster].idleBlocks = 0;
+            pushChannelRawNote(cptTimbreBus[chanMaster], rawKey);
         }
     }
     if (params_.engineArp1.clock) {
@@ -955,10 +981,10 @@ void Timbre::updateArpegiatorInternalClock() {
 
     // Arpeggiator clock : internal
     if (params_.engineArp1.clock == CLOCK_INTERNAL) {
-        int rank = 0, total = 1, masterTimbre = timbreNumber_;
+        int masterTimbre = timbreNumber_;
         bool syncToChannelMaster = (getCptPartMode() != CPT_PART_ALL || getCptRuleMode() != CPT_RULE_ALL);
         if (syncToChannelMaster) {
-            getChannelStackInfo(&rank, &total, &masterTimbre);
+            masterTimbre = getChannelMasterTimbre();
         }
         if (syncToChannelMaster
                 && masterTimbre >= 0 && masterTimbre < timbreNumber_
@@ -1933,10 +1959,9 @@ void Timbre::Tick() {
                         } else {
                             // Diatonic register-adaptive mirror reflection (snaps to channel-wide detected key)
                             CounterpointTimbreState &mCpt = cptTimbreBus[timbreNumber_];
-                            int rank = 0, total = 1, master = timbreNumber_;
-                            getChannelStackInfo(&rank, &total, &master);
+                            int chanMaster = getChannelMasterTimbre();
                             uint16_t heldMask = buildStackPitchClassMask(note_stack_);
-                            basePitch = (int) computeDiatonicMirrorNote(mCpt, cptTimbreBus[master], heldMask, (int) noteEntry.note);
+                            basePitch = (int) computeDiatonicMirrorNote(mCpt, cptTimbreBus[chanMaster], heldMask, (int) noteEntry.note);
                         }
                         int mPitch = basePitch + mirTranspose;
                         while (mPitch > 115) mPitch -= 12;
@@ -2270,6 +2295,23 @@ static bool isNoteCoveredByOtherTimbre(const MixerState *mixerState, int myTimbr
         }
     }
     return false;
+}
+
+int Timbre::getChannelMasterTimbre() const {
+    if (unlikely(mixerState_ == 0)) {
+        return timbreNumber_;
+    }
+    uint8_t myChan = mixerState_->instrumentState_[timbreNumber_].midiChannel;
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        if (mixerState_->instrumentState_[t].numberOfVoices == 0) {
+            continue;
+        }
+        uint8_t tChan = mixerState_->instrumentState_[t].midiChannel;
+        if (tChan == myChan || tChan == 0 || myChan == 0) {
+            return t;
+        }
+    }
+    return timbreNumber_;
 }
 
 void Timbre::getChannelStackInfo(int *outRank, int *outTotal, int *outMasterTimbre) const {
@@ -2615,10 +2657,10 @@ bool Timbre::applyCptRuleDirect(uint8_t rule, uint8_t *inOutNote, uint8_t *inOut
     }
     case CPT_RULE_MIRROR: {
         // CPT_RULE_MIRROR ("Mirror"): Diatonic Contrapuntal Contrary Motion.
-        // Reflects pitch around the register's D axis and quantizes any out-of-key chromatic note
-        // to the closest degree of the channel-wide detected diatonic key (from raw MIDI NoteOn history + held chord).
+        // Reflects pitch around the detected key's 2nd degree (Dorian axis) using the channel-wide key bus.
+        int chanMaster = getChannelMasterTimbre();
         uint16_t heldMask = buildStackPitchClassMask(held_note_stack_);
-        *inOutNote = computeDiatonicMirrorNote(myCpt, cptTimbreBus[master], heldMask, (int) *inOutNote);
+        *inOutNote = computeDiatonicMirrorNote(myCpt, cptTimbreBus[chanMaster], heldMask, (int) *inOutNote);
         return true;
     }
     case CPT_RULE_RETRO: {
