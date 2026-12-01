@@ -281,6 +281,23 @@ public:
 private:
     const NoteEntry& getHeldNoteForRestore() const;
     void restoreHeldNotes(uint8_t numberOfVoices);
+    // Voicing & Counterpoint (implemented in TimbreVoicing.cpp)
+    void initVoicingState();
+    void resetVoicingState();
+    void resetArpVoicingState();
+    void onVoicingRawNoteOn(uint8_t note, uint8_t velocity);
+    bool onVoicingDirectNoteOn(char note, char velocity);
+    bool onVoicingDirectNoteOff(char note);
+    void onVoicingVoiceNoteOn(uint8_t note);
+    void onVoicingVoiceNoteOff(uint8_t note);
+    uint8_t getVoicingActiveNote() const;
+    void setVoicingLastOutputNote(uint8_t note);
+    bool syncArpInternalClockFromMaster();
+    void publishArpInternalClockState(bool ticked);
+    void onArpStepTriggered(uint8_t curPatternStep);
+    void updateArpAboveAnchor();
+    uint8_t computeArpMirrorSingleNote(uint8_t rawNote) const;
+    void tickVoicingBlock();
     int getChannelMasterTimbre() const;
     void getChannelStackInfo(int *outRank, int *outTotal, int *outMasterTimbre) const;
     uint8_t getEffectiveCptPart() const;
