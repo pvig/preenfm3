@@ -169,6 +169,8 @@ static uint8_t computeDiatonicMirrorNote(
     return (uint8_t) inv;
 }
 
+static bool isNoteCoveredByOtherTimbre(const MixerState *mixerState, int myTimbre, uint8_t shiftedNote);
+
 #define CALLED_PER_SECOND (PREENFM_FREQUENCY / 32.0f)
 
 enum ArpeggiatorDirection {
@@ -920,6 +922,22 @@ void Timbre::stopPlayingNow() {
             voices_[n]->killNow();
         }
     }
+    CounterpointTimbreState &cpt = cptTimbreBus[timbreNumber_];
+    cpt.reconcileDebounceBlocks = 0;
+    cpt.reconcileIsAttack = 0;
+    cpt.aboveAnchorTop = 0;
+    cpt.histHead = 0;
+    cpt.histCount = 0;
+    cpt.lastInputNote = 0;
+    cpt.prevInputNote = 0;
+    cpt.lastOutputNote = 0;
+    cpt.mirrorAxis = 0;
+    cpt.retroIndex = 0;
+    cpt.chanPitchClassMask = 0;
+    cpt.chanRawHead = 0;
+    cpt.chanRawCount = 0;
+    cpt.chanLastNote = 0;
+    cpt.idleBlocks = 0;
 }
 
 void Timbre::setHoldPedal(int value) {
@@ -940,7 +958,10 @@ void Timbre::setHoldPedal(int value) {
                 }
             }
         }
-        if (params_.engine1.playMode == PLAY_MODE_POLY) {
+        if (params_.engineArp1.clock == 0.0f
+                && (getEffectiveCptPart() != CPT_PART_ALL || getCptRuleMode() != CPT_RULE_ALL)) {
+            reconcileCounterpointDirectNotes();
+        } else if (params_.engine1.playMode == PLAY_MODE_POLY) {
             restoreHeldNotes((uint8_t) releasedVoices);
         } else if (releasedVoices > 0 && held_note_stack_.size() > 0) {
             const NoteEntry& previousNote = getHeldNoteForRestore();
@@ -1841,11 +1862,27 @@ void Timbre::Tick() {
         bool has_accent = (bitmask_ & accentMask) != 0;
         int stepMode = getArpeggiatorStepMode();
 
+        CounterpointTimbreState &myCpt = cptTimbreBus[timbreNumber_];
+        if (effectivePart == CPT_PART_ABOVE && myCpt.aboveAnchorTop == 0 && note_stack_.size() > 0) {
+            uint8_t highestCovered = 0;
+            int ns = (int) note_stack_.size();
+            for (int i = 0; i < ns; ++i) {
+                uint8_t hn = note_stack_.sorted_note(i).note;
+                if (isNoteCoveredByOtherTimbre(mixerState_, timbreNumber_, hn)) {
+                    highestCovered = hn;
+                }
+            }
+            if (highestCovered > 0) {
+                myCpt.aboveAnchorTop = highestCovered;
+            } else if (ns >= 2) {
+                myCpt.aboveAnchorTop = note_stack_.sorted_note(ns - 1).note;
+            }
+        }
+
         uint8_t poolIndices[16];
         const int num_notes = buildCounterpointPool(note_stack_, poolIndices);
         const int direction = params_.engineArp1.direction;
 
-        CounterpointTimbreState &myCpt = cptTimbreBus[timbreNumber_];
         myCpt.stepTriggeredThisTick = 1;
         myCpt.curPatternStep = (uint8_t) curPatternStep;
 
@@ -2261,6 +2298,7 @@ void Timbre::resetArpPatternState() {
     cptTimbreBus[timbreNumber_].curPatternStep = 0;
     cptTimbreBus[timbreNumber_].lastOutputNote = 0;
     cptTimbreBus[timbreNumber_].mirrorAxis = 0;
+    cptTimbreBus[timbreNumber_].aboveAnchorTop = 0;
     for (int k = 0; k < numberOfVoices_; k++) {
         if (voiceNumber_[k] >= 0) {
             voices_[voiceNumber_[k]]->arpStartStepSeq();
@@ -2284,7 +2322,7 @@ static bool isNoteCoveredByOtherTimbre(const MixerState *mixerState, int myTimbr
             continue;
         }
         const MixerInstrumentState &other = mixerState->instrumentState_[t];
-        if (other.numberOfVoices == 0) {
+        if (other.numberOfVoices == 0 || other.volume <= 0.001f) {
             continue;
         }
         uint8_t tChan = other.midiChannel;
@@ -2328,7 +2366,8 @@ void Timbre::getChannelStackInfo(int *outRank, int *outTotal, int *outMasterTimb
     int total = 0;
     int master = -1;
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        if (mixerState_->instrumentState_[t].numberOfVoices == 0) {
+        if (mixerState_->instrumentState_[t].numberOfVoices == 0
+                || (t != timbreNumber_ && mixerState_->instrumentState_[t].volume <= 0.001f)) {
             continue;
         }
         uint8_t tChan = mixerState_->instrumentState_[t].midiChannel;
