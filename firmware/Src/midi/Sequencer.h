@@ -226,6 +226,8 @@ public:
 
 private:
     void processActionBetwen(int instrument, uint16_t startTimer, uint16_t endTimer);
+    void processStepTrack(int instrument, uint16_t endTimer);
+    void processNotesTrack(int instrument, uint16_t startTimer, uint16_t endTimer);
     void resyncNextAction(int instrument, uint16_t newInstrumentTimer);
     // Vector Motion Recording & Polymetric Loops (implemented in SequencerMotion.cpp, 0 bytes DTCMRAM)
     void initMotionState();

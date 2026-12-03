@@ -1,70 +1,14 @@
 /*
- * Copyright 2020 Xavier Hosxe
- *
- * Vector Motion Recording & Continuous Quadratic Bezier Playback for Sequencer.
- * All state lives in .ram_d3 (0 bytes DTCMRAM) and is explicitly initialized in initMotionState().
+ * SequencerMotion.cpp — Vector Motion Recording & Continuous Quadratic Bezier Playback
+ * Uses centralized seqExtra in .ram_d3 (0 bytes DTCMRAM).
  */
 
 #include <math.h>
-#include "Sequencer.h"
+#include "SequencerInternal.h"
 #include "Synth.h"
 #include "FMDisplaySequencer.h"
 
-extern SeqMidiAction actions[SEQ_ACTION_SIZE];
-
-#define MOTION_MAX_REC_SLOTS   8
-#define MOTION_MAX_PLAY_SLOTS 16
-#define MOTION_HYSTERESIS      2
-#define MOTION_ABRUPT_DELTA   24
-#define MOTION_ABRUPT_TICKS   20
-#define MOTION_PLATEAU_TICKS  64
-#define MOTION_MAX_FIT_ERR    4.5f
-#define MOTION_CC_SUSTAIN     64
-
-struct MotionRecSlot {
-    uint8_t  active;
-    uint8_t  instrument;
-    uint8_t  cc;
-    uint8_t  startVal;
-    uint8_t  lastVal;
-    uint8_t  peakVal;
-    int8_t   dir;        // -1 = falling, 0 = undetermined, +1 = rising
-    uint16_t startWhen;
-    uint16_t lastWhen;
-    uint16_t peakWhen;
-    uint16_t startActionIdx;
-    float    sumArea;    // Trapezoidal integral of y(t) from startWhen to lastWhen
-    float    peakArea;   // Trapezoidal integral of y(t) from startWhen to peakWhen
-    uint32_t lastUpdateTick;
-};
-
-struct MotionPlaySegment {
-    uint8_t  active;
-    uint8_t  instrument;
-    uint8_t  cc;
-    uint8_t  lastSentInt;
-    uint16_t startWhen;
-    uint16_t duration;
-    float    y0;
-    float    y1;
-    float    ctrl;       // Quadratic Bezier control point c in [0.0f .. 1.0f]
-};
-
-static MotionRecSlot     motionRecSlots[MOTION_MAX_REC_SLOTS]   __attribute__((section(".ram_d3")));
-static MotionPlaySegment motionPlaySlots[MOTION_MAX_PLAY_SLOTS] __attribute__((section(".ram_d3")));
-static uint8_t           motionSustainActive[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d3")));
-static uint32_t          motionTickClock                        __attribute__((section(".ram_d3")));
-static uint32_t          seqAbsTick                             __attribute__((section(".ram_d3")));
-static uint8_t           motionSteps[NUMBER_OF_TIMBRES]         __attribute__((section(".ram_d3")));
-static uint16_t          motionLastTimer[NUMBER_OF_TIMBRES]     __attribute__((section(".ram_d3")));
-static uint16_t          motionNextAction[NUMBER_OF_TIMBRES]    __attribute__((section(".ram_d3")));
-static uint8_t           motionCursorOutOfSync[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d3")));
-static uint8_t           keyTransposeEnabled[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d3")));
-static uint8_t           noteClockDiv[NUMBER_OF_TIMBRES]        __attribute__((section(".ram_d3")));
-static uint8_t           motionClockDiv[NUMBER_OF_TIMBRES]      __attribute__((section(".ram_d3")));
-
 static inline bool isBlacklistedMotionCC(uint8_t cc) {
-    // Never record Bank Select (0, 32), NRPN/RPN (98..101), or Channel Mode / All-Notes-Off (120..127)
     if (cc == 0 || cc == 32 || (cc >= 98 && cc <= 101) || cc >= 120) {
         return true;
     }
@@ -72,7 +16,6 @@ static inline bool isBlacklistedMotionCC(uint8_t cc) {
 }
 
 static inline bool isDiscreteHoldCC(uint8_t cc) {
-    // Sustain pedal (64) and discrete switches (Algo=16, PlayMode=43) always snap without ramping
     return (cc == MOTION_CC_SUSTAIN || cc == 16 || cc == 43);
 }
 
@@ -101,8 +44,6 @@ static inline int8_t computeBezierCurveFromArea(
     if (dt < 4 || dy == 0) {
         return SEQ_MOTION_CURVE_HOLD;
     }
-    // Analytical O(1) Bezier fit via normalized trapezoidal area:
-    // integral_0^1 (2*(1-t)*t*c + t^2) dt = (c + 1) / 3  =>  c = 3 * u_bar - 1
     float fDt = (float) dt;
     float meanY = area / fDt;
     float uBar = (meanY - (float) startVal) / (float) dy;
@@ -136,7 +77,6 @@ static uint16_t insertOrderedAction(
     uint16_t head = (uint16_t) (instrument * 2);
     uint16_t tail = (uint16_t) (instrument * 2 + 1);
 
-    // Find sorted insertion position in the instrument's linked list
     uint16_t prev = head;
     uint16_t curr = actions[head].nextIndex;
     while (curr != tail && actions[curr].when <= when) {
@@ -198,222 +138,81 @@ static void eraseCCInWindow(
 }
 
 void Sequencer::initMotionState() {
-    motionTickClock = 0;
+    seqExtra.absTick = 0;
+    seqExtra.motionTickClock = 0;
     for (int i = 0; i < MOTION_MAX_REC_SLOTS; ++i) {
-        motionRecSlots[i].active = 0;
-        motionRecSlots[i].instrument = 0;
-        motionRecSlots[i].cc = 0;
-        motionRecSlots[i].startVal = 0;
-        motionRecSlots[i].lastVal = 0;
-        motionRecSlots[i].dir = 0;
-        motionRecSlots[i].startWhen = 0;
-        motionRecSlots[i].lastWhen = 0;
-        motionRecSlots[i].startActionIdx = 0xFFFFu;
-        motionRecSlots[i].sumArea = 0.0f;
-        motionRecSlots[i].lastUpdateTick = 0;
+        seqExtra.recSlots[i].active = 0;
+        seqExtra.recSlots[i].instrument = 0;
+        seqExtra.recSlots[i].cc = 0;
+        seqExtra.recSlots[i].startVal = 0;
+        seqExtra.recSlots[i].lastVal = 0;
+        seqExtra.recSlots[i].peakVal = 0;
+        seqExtra.recSlots[i].dir = 0;
+        seqExtra.recSlots[i].startWhen = 0;
+        seqExtra.recSlots[i].lastWhen = 0;
+        seqExtra.recSlots[i].peakWhen = 0;
+        seqExtra.recSlots[i].startActionIdx = 0xFFFFu;
+        seqExtra.recSlots[i].sumArea = 0.0f;
+        seqExtra.recSlots[i].peakArea = 0.0f;
+        seqExtra.recSlots[i].lastUpdateTick = 0;
     }
     for (int i = 0; i < MOTION_MAX_PLAY_SLOTS; ++i) {
-        motionPlaySlots[i].active = 0;
-        motionPlaySlots[i].instrument = 0;
-        motionPlaySlots[i].cc = 0;
-        motionPlaySlots[i].lastSentInt = 255;
-        motionPlaySlots[i].startWhen = 0;
-        motionPlaySlots[i].duration = 0;
-        motionPlaySlots[i].y0 = 0.0f;
-        motionPlaySlots[i].y1 = 0.0f;
-        motionPlaySlots[i].ctrl = 0.5f;
+        seqExtra.playSlots[i].active = 0;
+        seqExtra.playSlots[i].instrument = 0;
+        seqExtra.playSlots[i].cc = 0;
+        seqExtra.playSlots[i].lastSentInt = 255;
+        seqExtra.playSlots[i].startWhen = 0;
+        seqExtra.playSlots[i].duration = 0;
+        seqExtra.playSlots[i].y0 = 0.0f;
+        seqExtra.playSlots[i].y1 = 0.0f;
+        seqExtra.playSlots[i].ctrl = 0.5f;
     }
-    seqAbsTick = 0;
     for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
-        motionSustainActive[t] = 0;
-        motionSteps[t] = 0; // Sync with NoteSteps by default
-        motionLastTimer[t] = 0;
-        motionNextAction[t] = (uint16_t) (t * 2 + 1);
-        motionCursorOutOfSync[t] = 1;
-        keyTransposeEnabled[t] = 0;
-        noteClockDiv[t] = 1;   // /1 default
-        motionClockDiv[t] = 0; // Sync to noteClockDiv by default
+        seqExtra.motionSustainActive[t] = 0;
+        seqExtra.motionSteps[t] = 0;
+        seqExtra.noteClockDiv[t] = 1;
+        seqExtra.motionClockDiv[t] = 0;
+        seqExtra.keyTransposeEnabled[t] = 0;
+        seqExtra.motionLastTimer[t] = 0;
+        seqExtra.motionNextAction[t] = (uint16_t) (t * 2 + 1);
+        seqExtra.motionCursorOutOfSync[t] = 1;
     }
 }
 
 void Sequencer::resetMotionState() {
-    seqAbsTick = 0;
+    seqExtra.absTick = 0;
     for (int i = 0; i < MOTION_MAX_REC_SLOTS; ++i) {
-        motionRecSlots[i].active = 0;
+        seqExtra.recSlots[i].active = 0;
     }
     for (int i = 0; i < MOTION_MAX_PLAY_SLOTS; ++i) {
-        motionPlaySlots[i].active = 0;
+        seqExtra.playSlots[i].active = 0;
     }
     for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
-        motionSustainActive[t] = 0;
-        motionLastTimer[t] = 0;
-        motionNextAction[t] = (uint16_t) (t * 2 + 1);
-        motionCursorOutOfSync[t] = 1;
-        keyTransposeEnabled[t] = 0;
-        noteClockDiv[t] = 1;
-        motionClockDiv[t] = 0;
+        seqExtra.motionSustainActive[t] = 0;
+        seqExtra.motionLastTimer[t] = 0;
+        seqExtra.motionNextAction[t] = (uint16_t) (t * 2 + 1);
+        seqExtra.motionCursorOutOfSync[t] = 1;
+        seqExtra.keyTransposeEnabled[t] = 0;
+        seqExtra.noteClockDiv[t] = 1;
+        seqExtra.motionClockDiv[t] = 0;
     }
-}
-
-bool Sequencer::isKeyTranspose(uint8_t instrument) const {
-    if (instrument >= NUMBER_OF_TIMBRES) {
-        return false;
-    }
-    return (keyTransposeEnabled[instrument] != 0);
-}
-
-void Sequencer::setKeyTranspose(uint8_t instrument, bool enable) {
-    if (instrument >= NUMBER_OF_TIMBRES) {
-        return;
-    }
-    keyTransposeEnabled[instrument] = enable ? 1u : 0u;
-}
-
-void Sequencer::toggleKeyTranspose(uint8_t instrument) {
-    if (instrument >= NUMBER_OF_TIMBRES) {
-        return;
-    }
-    keyTransposeEnabled[instrument] = keyTransposeEnabled[instrument] ? 0u : 1u;
-}
-
-bool Sequencer::handleKeyTransposeNote(uint8_t instrument, uint8_t note, bool isNoteOn) {
-    if (instrument >= NUMBER_OF_TIMBRES || keyTransposeEnabled[instrument] == 0) {
-        return false;
-    }
-    if (!running_ || stepMode_ || recording_[instrument] || precount_ > 0.0f) {
-        return false;
-    }
-    if (isNoteOn) {
-        int16_t trp = (int16_t) note - 48; // C3 = MIDI 48 = 0 semitones
-        if (trp < -24) trp = -24;
-        else if (trp > 24) trp = 24;
-        if (trp != transpose_[instrument]) {
-            setTranspose(instrument, trp);
-            if (displaySequencer_ != 0) {
-                displaySequencer_->refreshInstrument(instrument);
-            }
-        }
-    }
-    return true;
 }
 
 void Sequencer::onSequencerRewind() {
-    seqAbsTick = 0;
+    seqExtra.absTick = 0;
     for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
-        motionLastTimer[t] = 0;
-        motionCursorOutOfSync[t] = 1;
+        seqExtra.motionLastTimer[t] = 0;
+        seqExtra.motionCursorOutOfSync[t] = 1;
     }
     for (int i = 0; i < MOTION_MAX_PLAY_SLOTS; ++i) {
-        motionPlaySlots[i].active = 0;
+        seqExtra.playSlots[i].active = 0;
     }
 }
 
 void Sequencer::markMotionCursorsOutOfSync() {
     for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
-        motionCursorOutOfSync[t] = 1;
+        seqExtra.motionCursorOutOfSync[t] = 1;
     }
-}
-
-void Sequencer::advancePolymetricTick(uint16_t deltaTicks) {
-    seqAbsTick += (uint32_t) deltaTicks;
-}
-
-uint8_t Sequencer::getMotionSteps(int instrument) const {
-    if (instrument < 0 || instrument >= NUMBER_OF_TIMBRES) {
-        return 0;
-    }
-    return motionSteps[instrument];
-}
-
-void Sequencer::setMotionSteps(int instrument, uint8_t steps) {
-    if (instrument < 0 || instrument >= NUMBER_OF_TIMBRES) {
-        return;
-    }
-    if (steps > 64) {
-        steps = 64;
-    }
-    motionSteps[instrument] = steps;
-    motionCursorOutOfSync[instrument] = 1;
-    // Cancel active playback ramps on this track so they cleanly resync to the new loop length
-    for (int i = 0; i < MOTION_MAX_PLAY_SLOTS; ++i) {
-        if (motionPlaySlots[i].active && motionPlaySlots[i].instrument == (uint8_t) instrument) {
-            motionPlaySlots[i].active = 0;
-        }
-    }
-}
-
-uint8_t Sequencer::getNoteClockDiv(int instrument) const {
-    if (instrument < 0 || instrument >= NUMBER_OF_TIMBRES) {
-        return 1;
-    }
-    uint8_t d = noteClockDiv[instrument];
-    return (d < 1u) ? 1u : ((d > 8u) ? 8u : d);
-}
-
-void Sequencer::setNoteClockDiv(int instrument, uint8_t div) {
-    if (instrument < 0 || instrument >= NUMBER_OF_TIMBRES) {
-        return;
-    }
-    if (div < 1u) div = 1u;
-    if (div > 8u) div = 8u;
-    noteClockDiv[instrument] = div;
-    nextActionTimerOutOfSync_[instrument] = true;
-    if (motionClockDiv[instrument] == 0) {
-        motionCursorOutOfSync[instrument] = 1;
-        for (int i = 0; i < MOTION_MAX_PLAY_SLOTS; ++i) {
-            if (motionPlaySlots[i].active && motionPlaySlots[i].instrument == (uint8_t) instrument) {
-                motionPlaySlots[i].active = 0;
-            }
-        }
-    }
-}
-
-uint8_t Sequencer::getMotionClockDiv(int instrument) const {
-    if (instrument < 0 || instrument >= NUMBER_OF_TIMBRES) {
-        return 0;
-    }
-    return motionClockDiv[instrument];
-}
-
-void Sequencer::setMotionClockDiv(int instrument, uint8_t div) {
-    if (instrument < 0 || instrument >= NUMBER_OF_TIMBRES) {
-        return;
-    }
-    if (div > 8u) div = 8u;
-    motionClockDiv[instrument] = div;
-    motionCursorOutOfSync[instrument] = 1;
-    for (int i = 0; i < MOTION_MAX_PLAY_SLOTS; ++i) {
-        if (motionPlaySlots[i].active && motionPlaySlots[i].instrument == (uint8_t) instrument) {
-            motionPlaySlots[i].active = 0;
-        }
-    }
-}
-
-uint16_t Sequencer::getNoteTimerNow(uint8_t instrument) const {
-    uint16_t noteLen = getInstrumentTimerLen(instrument);
-    uint8_t div = getNoteClockDiv(instrument);
-    uint32_t divTick = (div > 1u) ? (seqAbsTick / (uint32_t) div) : seqAbsTick;
-    return (noteLen > 0) ? (uint16_t) (divTick % (uint32_t) noteLen) : 0;
-}
-
-uint16_t Sequencer::getMotionTimerLen(uint8_t instrument) const {
-    if (instrument >= NUMBER_OF_TIMBRES) {
-        return 1024;
-    }
-    uint8_t ms = motionSteps[instrument];
-    if (ms == 0) {
-        return getInstrumentTimerLen(instrument);
-    }
-    return (uint16_t) ((uint16_t) ms * 64u);
-}
-
-uint16_t Sequencer::getMotionTimerNow(uint8_t instrument) const {
-    uint16_t mLen = getMotionTimerLen(instrument);
-    uint8_t md = (instrument < NUMBER_OF_TIMBRES) ? motionClockDiv[instrument] : 0;
-    uint8_t div = (md == 0) ? getNoteClockDiv(instrument) : md;
-    if (div < 1u) div = 1u;
-    uint32_t divTick = (div > 1u) ? (seqAbsTick / (uint32_t) div) : seqAbsTick;
-    return (mLen > 0) ? (uint16_t) (divTick % (uint32_t) mLen) : 0;
 }
 
 static void resyncMotionCursor(uint8_t instrument, uint16_t nowWhen) {
@@ -423,8 +222,8 @@ static void resyncMotionCursor(uint8_t instrument, uint16_t nowWhen) {
     while (curr != tail && curr < SEQ_ACTION_SIZE && actions[curr].when < nowWhen) {
         curr = actions[curr].nextIndex;
     }
-    motionNextAction[instrument] = curr;
-    motionLastTimer[instrument] = nowWhen;
+    seqExtra.motionNextAction[instrument] = curr;
+    seqExtra.motionLastTimer[instrument] = nowWhen;
 }
 
 void Sequencer::processMotionTrack(uint8_t instrument) {
@@ -440,29 +239,27 @@ void Sequencer::processMotionTrack(uint8_t instrument) {
     uint16_t head = (uint16_t) (instrument * 2);
     uint16_t tail = (uint16_t) (instrument * 2 + 1);
 
-    if (motionCursorOutOfSync[instrument]) {
-        motionCursorOutOfSync[instrument] = 0;
+    if (seqExtra.motionCursorOutOfSync[instrument]) {
+        seqExtra.motionCursorOutOfSync[instrument] = 0;
         resyncMotionCursor(instrument, nowWhen);
     }
 
-    // Handle loop wrap-around [lastTimer .. mMax] then [0 .. nowWhen]
-    uint16_t startW = motionLastTimer[instrument];
+    uint16_t startW = seqExtra.motionLastTimer[instrument];
     bool wrapped = false;
     if (unlikely(startW > nowWhen)) {
-        uint16_t idx = motionNextAction[instrument];
+        uint16_t idx = seqExtra.motionNextAction[instrument];
         while (idx != tail && idx < SEQ_ACTION_SIZE && actions[idx].when <= mMax) {
             if (actions[idx].when >= startW && actions[idx].actionType == SEQ_ACTION_CC && !muted_[instrument]) {
                 onMotionActionTriggered(instrument, idx);
             }
             idx = actions[idx].nextIndex;
         }
-        // Loop back to start of list for [0 .. nowWhen]
-        motionNextAction[instrument] = actions[head].nextIndex;
+        seqExtra.motionNextAction[instrument] = actions[head].nextIndex;
         startW = 0;
         wrapped = true;
     }
 
-    uint16_t idx = motionNextAction[instrument];
+    uint16_t idx = seqExtra.motionNextAction[instrument];
     while (idx != tail && idx < SEQ_ACTION_SIZE && actions[idx].when <= nowWhen && actions[idx].when <= mMax) {
         bool inRange = wrapped ? (actions[idx].when >= startW) : (actions[idx].when > startW || (startW == 0 && actions[idx].when == 0));
         if (inRange && actions[idx].actionType == SEQ_ACTION_CC && !muted_[instrument]) {
@@ -470,23 +267,23 @@ void Sequencer::processMotionTrack(uint8_t instrument) {
         }
         idx = actions[idx].nextIndex;
     }
-    motionNextAction[instrument] = idx;
-    motionLastTimer[instrument] = nowWhen;
+    seqExtra.motionNextAction[instrument] = idx;
+    seqExtra.motionLastTimer[instrument] = nowWhen;
 }
 
 void Sequencer::resetMotionInstrument(uint8_t instrument, bool releaseSustain) {
     for (int i = 0; i < MOTION_MAX_REC_SLOTS; ++i) {
-        if (motionRecSlots[i].active && motionRecSlots[i].instrument == instrument) {
-            motionRecSlots[i].active = 0;
+        if (seqExtra.recSlots[i].active && seqExtra.recSlots[i].instrument == instrument) {
+            seqExtra.recSlots[i].active = 0;
         }
     }
     for (int i = 0; i < MOTION_MAX_PLAY_SLOTS; ++i) {
-        if (motionPlaySlots[i].active && motionPlaySlots[i].instrument == instrument) {
-            motionPlaySlots[i].active = 0;
+        if (seqExtra.playSlots[i].active && seqExtra.playSlots[i].instrument == instrument) {
+            seqExtra.playSlots[i].active = 0;
         }
     }
-    if (releaseSustain && motionSustainActive[instrument] != 0) {
-        motionSustainActive[instrument] = 0;
+    if (releaseSustain && seqExtra.motionSustainActive[instrument] != 0) {
+        seqExtra.motionSustainActive[instrument] = 0;
         if (synth_ != 0) {
             synth_->ccFromSequencer(instrument, MOTION_CC_SUSTAIN, 0);
         }
@@ -507,19 +304,17 @@ void Sequencer::insertCC(uint8_t instrument, uint8_t cc, uint8_t value) {
     uint16_t loopLen = getMotionTimerLen(instrument);
     uint16_t nowWhen = getMotionTimerNow(instrument);
 
-    // Cancel any currently playing segment for this (instrument, cc) during live punch-in
     for (int i = 0; i < MOTION_MAX_PLAY_SLOTS; ++i) {
-        if (motionPlaySlots[i].active && motionPlaySlots[i].instrument == instrument && motionPlaySlots[i].cc == cc) {
-            motionPlaySlots[i].active = 0;
+        if (seqExtra.playSlots[i].active && seqExtra.playSlots[i].instrument == instrument && seqExtra.playSlots[i].cc == cc) {
+            seqExtra.playSlots[i].active = 0;
         }
     }
 
-    // Find existing recording slot for (instrument, cc)
     int slotIdx = -1;
     int freeIdx = -1;
     for (int i = 0; i < MOTION_MAX_REC_SLOTS; ++i) {
-        if (motionRecSlots[i].active) {
-            if (motionRecSlots[i].instrument == instrument && motionRecSlots[i].cc == cc) {
+        if (seqExtra.recSlots[i].active) {
+            if (seqExtra.recSlots[i].instrument == instrument && seqExtra.recSlots[i].cc == cc) {
                 slotIdx = i;
                 break;
             }
@@ -530,7 +325,7 @@ void Sequencer::insertCC(uint8_t instrument, uint8_t cc, uint8_t value) {
 
     if (slotIdx < 0) {
         slotIdx = (freeIdx >= 0) ? freeIdx : 0;
-        MotionRecSlot &s = motionRecSlots[slotIdx];
+        MotionRecSlot &s = seqExtra.recSlots[slotIdx];
         uint16_t idx = insertOrderedAction(
             instrument, nowWhen, SEQ_ACTION_CC, cc, value,
             isDiscreteHoldCC(cc) ? SEQ_MOTION_CURVE_HOLD : 0,
@@ -551,7 +346,7 @@ void Sequencer::insertCC(uint8_t instrument, uint8_t cc, uint8_t value) {
         s.startActionIdx = idx;
         s.sumArea = 0.0f;
         s.peakArea = 0.0f;
-        s.lastUpdateTick = motionTickClock;
+        s.lastUpdateTick = seqExtra.motionTickClock;
 
         if (unlikely(setSeqActivated(instrument))) {
             displaySequencer_->refreshActivated();
@@ -561,15 +356,14 @@ void Sequencer::insertCC(uint8_t instrument, uint8_t cc, uint8_t value) {
         return;
     }
 
-    MotionRecSlot &s = motionRecSlots[slotIdx];
+    MotionRecSlot &s = seqExtra.recSlots[slotIdx];
     uint16_t dtStep = forwardDeltaTicks(s.lastWhen, nowWhen, loopLen);
     int dvStep = (int) value - (int) s.lastVal;
     int absDvStep = (dvStep < 0) ? -dvStep : dvStep;
 
-    // Punch-in overdub: clear previously recorded points of this same CC crossed by the playhead
     if (dtStep > 0 && dtStep < (loopLen >> 1)) {
         eraseCCInWindow(instrument, cc, s.lastWhen, nowWhen, s.startActionIdx, nextActionIndex_, previousActionIndex_);
-        motionCursorOutOfSync[instrument] = 1;
+        seqExtra.motionCursorOutOfSync[instrument] = 1;
     }
 
     if (absDvStep == 0 && dtStep == 0) {
@@ -577,8 +371,6 @@ void Sequencer::insertCC(uint8_t instrument, uint8_t cc, uint8_t value) {
     }
 
     bool isAbruptJump = (absDvStep >= MOTION_ABRUPT_DELTA && dtStep <= MOTION_ABRUPT_TICKS) || isDiscreteHoldCC(cc);
-
-    // Track true extremum (peakVal / peakWhen) so smooth +-1 MIDI steps past a peak always trigger a flip
     bool isDirectionFlip = false;
     if (s.dir > 0 && (int) value <= (int) s.peakVal - MOTION_HYSTERESIS) {
         isDirectionFlip = true;
@@ -586,7 +378,6 @@ void Sequencer::insertCC(uint8_t instrument, uint8_t cc, uint8_t value) {
         isDirectionFlip = true;
     }
 
-    // Check S-curve / fit deviation against current Bezier estimate
     bool isFitDeviation = false;
     uint16_t totalDt = forwardDeltaTicks(s.startWhen, nowWhen, loopLen);
     if (!isAbruptJump && !isDirectionFlip && totalDt >= 32 && dtStep > 0) {
@@ -596,7 +387,6 @@ void Sequencer::insertCC(uint8_t instrument, uint8_t cc, uint8_t value) {
             float uBar = (predArea / (float) totalDt - (float) s.startVal) / (float) dyTotal;
             float cEst = 3.0f * uBar - 1.0f;
             if (cEst < -0.25f || cEst > 1.25f) {
-                // Curvature inflection (S-curve): split segment cleanly
                 isFitDeviation = true;
             }
         }
@@ -605,7 +395,6 @@ void Sequencer::insertCC(uint8_t instrument, uint8_t cc, uint8_t value) {
     bool isLoopWrap = (totalDt >= (uint16_t) (loopLen - 32u));
 
     if (isAbruptJump) {
-        // Close previous plateau/segment as HOLD and immediately commit the jump target
         if (s.startActionIdx < SEQ_ACTION_SIZE) {
             actions[s.startActionIdx].curve = SEQ_MOTION_CURVE_HOLD;
         }
@@ -623,10 +412,9 @@ void Sequencer::insertCC(uint8_t instrument, uint8_t cc, uint8_t value) {
             s.startActionIdx = newIdx;
             s.sumArea = 0.0f;
             s.peakArea = 0.0f;
-            s.lastUpdateTick = motionTickClock;
+            s.lastUpdateTick = seqExtra.motionTickClock;
         }
     } else if (isDirectionFlip) {
-        // Commit the TRUE extremum (peakWhen, peakVal) with its exact accumulated area
         if (s.startActionIdx < SEQ_ACTION_SIZE) {
             actions[s.startActionIdx].curve = computeBezierCurveFromArea(
                 s.cc, s.startWhen, s.startVal, s.peakWhen, s.peakVal, s.peakArea, loopLen);
@@ -647,10 +435,9 @@ void Sequencer::insertCC(uint8_t instrument, uint8_t cc, uint8_t value) {
             s.peakWhen = nowWhen;
             s.peakArea = s.sumArea;
             s.dir = (dyNew > 0) ? 1 : ((dyNew < 0) ? -1 : 0);
-            s.lastUpdateTick = motionTickClock;
+            s.lastUpdateTick = seqExtra.motionTickClock;
         }
     } else if (isFitDeviation || isLoopWrap) {
-        // Commit inflection point at (s.lastWhen, s.lastVal) with O(1) Bezier curve on startActionIdx
         if (s.startActionIdx < SEQ_ACTION_SIZE) {
             actions[s.startActionIdx].curve = computeBezierCurveByte(s, loopLen);
         }
@@ -668,10 +455,9 @@ void Sequencer::insertCC(uint8_t instrument, uint8_t cc, uint8_t value) {
             s.peakWhen = nowWhen;
             s.peakArea = s.sumArea;
             s.dir = (dvStep >= MOTION_HYSTERESIS) ? 1 : ((dvStep <= -MOTION_HYSTERESIS) ? -1 : 0);
-            s.lastUpdateTick = motionTickClock;
+            s.lastUpdateTick = seqExtra.motionTickClock;
         }
     } else {
-        // Accumulate trapezoidal area in O(1)
         if (dtStep > 0) {
             s.sumArea += 0.5f * ((float) s.lastVal + (float) value) * (float) dtStep;
         }
@@ -699,7 +485,7 @@ void Sequencer::insertCC(uint8_t instrument, uint8_t cc, uint8_t value) {
         }
         s.lastVal = value;
         s.lastWhen = nowWhen;
-        s.lastUpdateTick = motionTickClock;
+        s.lastUpdateTick = seqExtra.motionTickClock;
     }
 
     if (unlikely((lastFreeAction_ & 0xF) == 0)) {
@@ -708,9 +494,9 @@ void Sequencer::insertCC(uint8_t instrument, uint8_t cc, uint8_t value) {
 }
 
 void Sequencer::flushMotionRecorders(bool forceAll) {
-    motionTickClock++;
+    seqExtra.motionTickClock++;
     for (int i = 0; i < MOTION_MAX_REC_SLOTS; ++i) {
-        MotionRecSlot &s = motionRecSlots[i];
+        MotionRecSlot &s = seqExtra.recSlots[i];
         if (!s.active) {
             continue;
         }
@@ -720,7 +506,6 @@ void Sequencer::flushMotionRecorders(bool forceAll) {
         bool stopRec = forceAll || !isMotionRecording(s.instrument);
 
         if (stopRec || idleTicks >= MOTION_PLATEAU_TICKS) {
-            // Finalize the in-progress ramp and mark the endpoint as HOLD (plateau)
             if (s.lastWhen != s.startWhen || s.lastVal != s.startVal) {
                 if (s.startActionIdx < SEQ_ACTION_SIZE) {
                     actions[s.startActionIdx].curve = computeBezierCurveByte(s, loopLen);
@@ -745,20 +530,18 @@ void Sequencer::onMotionActionTriggered(uint8_t instrument, uint16_t actionIdx) 
     uint8_t val = act.param2;
 
     if (cc == MOTION_CC_SUSTAIN) {
-        motionSustainActive[instrument] = (val >= 64) ? 1u : 0u;
+        seqExtra.motionSustainActive[instrument] = (val >= 64) ? 1u : 0u;
     }
 
-    // Immediate value dispatch at breakpoint
     if (!synth_->ccFloatFromSequencer(instrument, cc, (float) val * (1.0f / 127.0f))) {
         synth_->ccFromSequencer(instrument, cc, val);
     }
 
-    // Find or allocate playback segment slot for (instrument, cc)
     int slotIdx = -1;
     int freeIdx = -1;
     for (int i = 0; i < MOTION_MAX_PLAY_SLOTS; ++i) {
-        if (motionPlaySlots[i].active) {
-            if (motionPlaySlots[i].instrument == instrument && motionPlaySlots[i].cc == cc) {
+        if (seqExtra.playSlots[i].active) {
+            if (seqExtra.playSlots[i].instrument == instrument && seqExtra.playSlots[i].cc == cc) {
                 slotIdx = i;
                 break;
             }
@@ -769,12 +552,11 @@ void Sequencer::onMotionActionTriggered(uint8_t instrument, uint16_t actionIdx) 
 
     if (act.curve == SEQ_MOTION_CURVE_HOLD || isDiscreteHoldCC(cc)) {
         if (slotIdx >= 0) {
-            motionPlaySlots[slotIdx].active = 0;
+            seqExtra.playSlots[slotIdx].active = 0;
         }
         return;
     }
 
-    // Look ahead in the instrument's linked list for the next SEQ_ACTION_CC of the same cc (with loop wrap-around)
     uint16_t head = (uint16_t) (instrument * 2);
     uint16_t tail = (uint16_t) (instrument * 2 + 1);
     uint16_t loopLen = getMotionTimerLen(instrument);
@@ -790,7 +572,6 @@ void Sequencer::onMotionActionTriggered(uint8_t instrument, uint16_t actionIdx) 
         scan = actions[scan].nextIndex;
     }
     if (nextCCIdx == 0xFFFFu) {
-        // Wrap around to the first CC point of this cc in bar 1
         scan = actions[head].nextIndex;
         while (scan != tail && scan != actionIdx) {
             if (actions[scan].actionType == SEQ_ACTION_CC && actions[scan].param1 == cc
@@ -804,7 +585,7 @@ void Sequencer::onMotionActionTriggered(uint8_t instrument, uint16_t actionIdx) 
 
     if (nextCCIdx == 0xFFFFu) {
         if (slotIdx >= 0) {
-            motionPlaySlots[slotIdx].active = 0;
+            seqExtra.playSlots[slotIdx].active = 0;
         }
         return;
     }
@@ -812,7 +593,7 @@ void Sequencer::onMotionActionTriggered(uint8_t instrument, uint16_t actionIdx) 
     uint16_t dt = forwardDeltaTicks(act.when, actions[nextCCIdx].when, loopLen);
     if (dt == 0 || actions[nextCCIdx].param2 == val) {
         if (slotIdx >= 0) {
-            motionPlaySlots[slotIdx].active = 0;
+            seqExtra.playSlots[slotIdx].active = 0;
         }
         return;
     }
@@ -820,7 +601,7 @@ void Sequencer::onMotionActionTriggered(uint8_t instrument, uint16_t actionIdx) 
     if (slotIdx < 0) {
         slotIdx = (freeIdx >= 0) ? freeIdx : 0;
     }
-    MotionPlaySegment &seg = motionPlaySlots[slotIdx];
+    MotionPlaySegment &seg = seqExtra.playSlots[slotIdx];
     seg.active = 1;
     seg.instrument = instrument;
     seg.cc = cc;
@@ -839,7 +620,7 @@ void Sequencer::tickMotionPlayback() {
         return;
     }
     for (int i = 0; i < MOTION_MAX_PLAY_SLOTS; ++i) {
-        MotionPlaySegment &seg = motionPlaySlots[i];
+        MotionPlaySegment &seg = seqExtra.playSlots[i];
         if (!seg.active) {
             continue;
         }
@@ -897,7 +678,7 @@ void Sequencer::clearCC(uint8_t instrument, uint8_t ccFilter) {
             curr = next;
         }
     }
-    motionCursorOutOfSync[instrument] = 1;
+    seqExtra.motionCursorOutOfSync[instrument] = 1;
     setSeqActivated(instrument);
 }
 
@@ -923,10 +704,9 @@ bool Sequencer::isMotionCapturing(uint8_t instrument) const {
         return false;
     }
     for (int i = 0; i < MOTION_MAX_REC_SLOTS; ++i) {
-        if (motionRecSlots[i].active && motionRecSlots[i].instrument == instrument) {
+        if (seqExtra.recSlots[i].active && seqExtra.recSlots[i].instrument == instrument) {
             return true;
         }
     }
     return false;
 }
-
