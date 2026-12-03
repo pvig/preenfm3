@@ -24,7 +24,10 @@
 #include "Synth.h"
 #include "Menu.h"
 #include "Sequencer.h"
+#include "MidiDecoder.h"
 #include <math.h>
+
+extern MidiDecoder midiDecoder;
 
 extern RNG_HandleTypeDef hrng;
 extern float noise[32];
@@ -92,6 +95,9 @@ void Synth::init(SynthState *synthState) {
 }
 
 void Synth::noteOn(int timbre, char note, char velocity) {
+    if (sequencer_->handleKeyTransposeNote((uint8_t) timbre, (uint8_t) note, true)) {
+        return;
+    }
     if (synthState_->fullState.synthMode == SYNTH_MODE_SEQUENCER) {
         sequencer_->insertNote(timbre, note, velocity);
     }
@@ -100,6 +106,9 @@ void Synth::noteOn(int timbre, char note, char velocity) {
 }
 
 void Synth::noteOff(int timbre, char note) {
+    if (sequencer_->handleKeyTransposeNote((uint8_t) timbre, (uint8_t) note, false)) {
+        return;
+    }
     if (synthState_->fullState.synthMode == SYNTH_MODE_SEQUENCER) {
         sequencer_->insertNote(timbre, note, 0);
     }
@@ -116,6 +125,14 @@ void Synth::noteOffFromSequencer(uint8_t timbre, int16_t note) {
     if (likely(note > 0 && note < 127)) {
         timbres_[timbre].noteOff(note);
     }
+}
+
+void Synth::ccFromSequencer(uint8_t timbre, uint8_t cc, uint8_t value) {
+    midiDecoder.applyCCFromSequencer(timbre, cc, value);
+}
+
+bool Synth::ccFloatFromSequencer(uint8_t timbre, uint8_t cc, float normValue) {
+    return midiDecoder.applyMatrixCCFloatFromSequencer(timbre, cc, normValue);
 }
 
 void Synth::midiClockContinue(int songPosition, bool tellSequencer) {

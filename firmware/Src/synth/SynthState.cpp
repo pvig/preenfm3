@@ -427,9 +427,8 @@ void SynthState::encoderTurned(int encoder, int ticks) {
         displayMixer->encoderTurned(encoder, ticks);
         break;
     case SYNTH_MODE_SEQUENCER: {
-        if (encoder == 2) {
-            setCurrentInstrument(ticks > 0 ? 0 : -1);
-        }
+        // Enc 3 (encoder == 2) is now free for Sequencer Note Clock Divider (NDiv);
+        // track selection uses the dedicated hardware Timbre +/- buttons.
         displaySequencer->encoderTurned(currentTimbre, encoder, ticks);
         break;
     }
@@ -581,8 +580,7 @@ void SynthState::buttonPressed(int button) {
     } else if (fullState.synthMode == SYNTH_MODE_MIXER) {
         displayMixer->buttonPressed(button);
     } else if (fullState.synthMode == SYNTH_MODE_SEQUENCER) {
-        if (displaySequencer->getSequencerMode() != SEQ_MODE_NORMAL
-            && displaySequencer->getSequencerMode() != SEQ_MODE_STEP) {
+        if (displaySequencer->getSequencerMode() == SEQ_MODE_MUTE) {
             swithToMenuIfBackButtonPressed = false;
         }
         displaySequencer->buttonPressed(currentTimbre, button);

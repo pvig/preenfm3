@@ -21,6 +21,7 @@ extern "C" {
 
 #include "MidiDecoder.h"
 #include "RingBuffer.h"
+#include "Sequencer.h"
 
 extern USBD_HandleTypeDef hUsbDeviceFS;
 
@@ -453,7 +454,72 @@ void MidiDecoder::midiEventForInstrument1MPE(MidiEvent& midiEvent) {
 
 
 
+void MidiDecoder::applyCCFromSequencer(uint8_t timbre, uint8_t cc, uint8_t value) {
+    if (timbre >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    MidiEvent ev;
+    ev.eventType = MIDI_CONTROL_CHANGE;
+    int ch = this->synthState_->mixerState.instrumentState_[timbre].midiChannel - 1;
+    ev.channel = (ch >= 0) ? (unsigned char) ch : 0;
+    ev.value[0] = cc;
+    ev.value[1] = value;
+    controlChange((int) timbre, ev, false, true);
+}
+
+bool MidiDecoder::applyMatrixCCFloatFromSequencer(uint8_t timbre, uint8_t cc, float normValue) {
+    if (timbre >= NUMBER_OF_TIMBRES || this->synth == 0) {
+        return false;
+    }
+    if (normValue < 0.0f) normValue = 0.0f;
+    else if (normValue > 1.0f) normValue = 1.0f;
+
+    if (unlikely(this->synthState_->mixerState.userCC_[0] == cc)) {
+        this->synth->getTimbre(timbre)->setMatrixSource(MATRIX_SOURCE_USER_CC1, normValue);
+        return true;
+    }
+    if (unlikely(this->synthState_->mixerState.userCC_[1] == cc)) {
+        this->synth->getTimbre(timbre)->setMatrixSource(MATRIX_SOURCE_USER_CC2, normValue);
+        return true;
+    }
+    if (unlikely(this->synthState_->mixerState.userCC_[2] == cc)) {
+        this->synth->getTimbre(timbre)->setMatrixSource(MATRIX_SOURCE_USER_CC3, normValue);
+        return true;
+    }
+    if (unlikely(this->synthState_->mixerState.userCC_[3] == cc)) {
+        this->synth->getTimbre(timbre)->setMatrixSource(MATRIX_SOURCE_USER_CC4, normValue);
+        return true;
+    }
+    if (cc == CC_MODWHEEL) {
+        this->synth->getTimbre(timbre)->setMatrixSource(MATRIX_SOURCE_MODWHEEL, normValue);
+        return true;
+    }
+    if (cc == CC_BREATH) {
+        this->synth->getTimbre(timbre)->setMatrixSource(MATRIX_SOURCE_BREATH, normValue);
+        return true;
+    }
+    return false;
+}
+
 void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent, bool allowNrpnDump) {
+    controlChange(timbre, midiEvent, allowNrpnDump, false);
+}
+
+void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent, bool allowNrpnDump, bool fromSequencer) {
+    if (!fromSequencer && this->synth != 0) {
+        Sequencer *seq = this->synth->getSequencer();
+        if (seq != 0 && seq->isMotionRecording((uint8_t) timbre)) {
+            uint8_t ccNum = midiEvent.value[0];
+            bool isMotionSource = (ccNum == CC_MODWHEEL
+                || ccNum == this->synthState_->mixerState.userCC_[0]
+                || ccNum == this->synthState_->mixerState.userCC_[1]
+                || ccNum == this->synthState_->mixerState.userCC_[2]
+                || ccNum == this->synthState_->mixerState.userCC_[3]);
+            if (isMotionSource) {
+                seq->insertCC((uint8_t) timbre, ccNum, midiEvent.value[1]);
+            }
+        }
+    }
     int receives = this->synthState_->fullState.midiConfigValue[MIDICONFIG_RECEIVES];
 
     // User CC are higher priority even if they hide some important preenfm3 CC

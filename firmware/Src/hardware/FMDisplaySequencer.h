@@ -26,12 +26,11 @@ class TftDisplay;
 class Sequencer;
 
 enum SequencerButtonMode {
-    SEQ_MODE_NORMAL = 0,
-    SEQ_MODE_REC,   // 1
-    SEQ_MODE_MUTE,  // 2
-    SEQ_MODE_CLEAR, // 3
-    SEQ_MODE_STEP,   // 4
-    SEQ_MOD_LAST // 5
+    SEQ_MODE_NORMAL = 0, // Perf (6-track overview)
+    SEQ_MODE_MUTE,       // Quick Mute 1..6 overlay (long press B1)
+    SEQ_MODE_STEP,       // Step sequencer
+    SEQ_MODE_CC,         // Motion CC & dephasing
+    SEQ_MOD_LAST
 };
 
 class FMDisplaySequencer {
@@ -58,15 +57,16 @@ public:
         endRefreshStatusP_ = endRefreshStatus;
     }
     void refresh(int startRefreshStatus, int endRefreshStatus) {
-        // if we're already refreshing we keep the endRefreshStatus
+        // Merge ranges safely so a small update never truncates an active screen redraw
         int rs = *refreshStatusP_;
         int ers = *endRefreshStatusP_;
         if (unlikely(rs != 0)) {
-            *endRefreshStatusP_ = MIN(ers, endRefreshStatus);
+            *refreshStatusP_ = (rs > startRefreshStatus) ? rs : startRefreshStatus;
+            *endRefreshStatusP_ = (ers < endRefreshStatus) ? ers : endRefreshStatus;
         } else {
+            *refreshStatusP_ = startRefreshStatus;
             *endRefreshStatusP_ = endRefreshStatus;
         }
-        *refreshStatusP_ = startRefreshStatus;
     }
 
     void updateCurrentData();
@@ -77,13 +77,15 @@ public:
 
 
     void refreshInstrument(int instrument) {
-    	if(seqMode_ != SEQ_MODE_STEP) {
-    		refresh(14 - instrument, 14 - instrument);
-    	}
+        if (seqMode_ == SEQ_MODE_NORMAL || seqMode_ == SEQ_MODE_MUTE) {
+            refresh(14 - instrument, 14 - instrument);
+        }
     }
 
     void refreshActivated() {
-        refresh(15, 15);
+        if (seqMode_ == SEQ_MODE_NORMAL || seqMode_ == SEQ_MODE_MUTE) {
+            refresh(15, 15);
+        }
     }
 
     void refreshMemory() {
@@ -91,7 +93,7 @@ public:
     }
 
     void refreshStepSeq() {
-        refresh(16, 0);
+        refresh(16, 11);
     }
 
     void refreshStepCursor();
@@ -112,6 +114,8 @@ public:
 
 private:
     void refreshStepSequencerByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
+    void refreshCCSequencerByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
+    void drawEncoderHints();
     bool refreshSequence(int instrument);
     void clearSequence(int start, int end);
     void newNoteInSequence(int instrument, int start, int end, bool moreThanOneNote);

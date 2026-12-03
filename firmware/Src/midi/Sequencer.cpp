@@ -43,6 +43,7 @@ Sequencer::Sequencer() {
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
         transpose_[i] = 0;
     }
+    initMotionState();
     reset(false);
 }
 
@@ -55,6 +56,17 @@ void Sequencer::setSynth(Synth* synth) {
 
 void Sequencer::setDisplaySequencer(FMDisplaySequencer* displaySequencer) {
     displaySequencer_ = displaySequencer;
+}
+
+void Sequencer::rewind() {
+    millisTimer_ = 0;
+    current16bitTimer_ = 0;
+    midiClockTimer_ = 0;
+    for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
+        lastInstrument16bitTimer_[i] = 0;
+        nextActionTimerOutOfSync_[i] = true;
+    }
+    onSequencerRewind();
 }
 
 void Sequencer::reset(bool synthNoteOff) {
@@ -72,32 +84,45 @@ void Sequencer::reset(bool synthNoteOff) {
         nextActionIndex_[i] = i * 2 + 1;
         previousActionIndex_[i] = i * 2;
         seqActivated_[i] = false;
-        lastInstrument16bitTimer_[i] = -1;
+        lastInstrument16bitTimer_[i] = 0;
 
         actions[i * 2].when = 0;
         actions[i * 2].actionType = SEQ_ACTION_NONE;
         actions[i * 2].nextIndex = i * 2 + 1;
 
-        actions[i * 2 + 1].when = instrumentTimerMask_[i];
+        actions[i * 2 + 1].when = MAX_TIME;
         actions[i * 2 + 1].actionType = SEQ_ACTION_NONE;
         actions[i * 2 + 1].nextIndex = i * 2;
     }
 
     lastFreeAction_ = NUMBER_OF_TIMBRES * 2;
     midiTickCounterLastSent_ = 0;
+    resetMotionState();
 }
 
 void Sequencer::setNumberOfBars(int instrument, uint8_t bars) {
-    if (bars < 1 || bars > 4 || bars == 3) {
+    if (bars < 1 || bars > 4) {
         return;
     }
-    // set instrumentTimerMask to last number
-    instrumentTimerMask_[instrument] = (uint16_t)((MAX_PER_BEAT + 1)* 4 * bars - 1);
-    // update the last action
-    actions[instrument * 2 + 1].when = instrumentTimerMask_[instrument];
+    setNoteSteps(instrument, (uint8_t) (bars * 16u));
+}
 
-    // action timer need to be recalculated from scratch
+void Sequencer::setNoteSteps(int instrument, uint8_t steps) {
+    if (instrument < 0 || instrument >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    if (steps < 1) steps = 1;
+    if (steps > 64) steps = 64;
+    // 1 sixteenth-note step = 64 ticks (16 steps = 1024 ticks = 1 bar)
+    instrumentTimerMask_[instrument] = (uint16_t) ((uint16_t) steps * 64u - 1u);
+    // Keep tail sentinel at MAX_TIME (4095) so shortening is 100% non-destructive
+    // and longer independent CC loops can still read events up to 64 steps.
+    actions[instrument * 2 + 1].when = MAX_TIME;
+
     nextActionTimerOutOfSync_[instrument] = true;
+    if (getMotionSteps(instrument) == 0) {
+        markMotionCursorsOutOfSync();
+    }
 }
 
 
@@ -116,8 +141,10 @@ void Sequencer::setExternalClock(bool enable) {
 
 
 void Sequencer::stop() {
+    flushMotionRecorders(true);
     running_ = false;
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
+        resetMotionInstrument((uint8_t) i, true);
         synth_->stopArpegiator(i);
         synth_->allNoteOff(i);
     }
@@ -129,6 +156,7 @@ void Sequencer::stop() {
 void Sequencer::setMuted(uint8_t instrument, bool mute) {
     muted_[instrument] = mute;
     if (mute) {
+        resetMotionInstrument(instrument, true);
         synth_->stopArpegiator(instrument);
         synth_->allNoteOff(instrument);
     }
@@ -136,6 +164,7 @@ void Sequencer::setMuted(uint8_t instrument, bool mute) {
 
 void Sequencer::toggleMuted(uint8_t instrument) {
     if (!muted_[instrument]) {
+        resetMotionInstrument(instrument, true);
         synth_->stopArpegiator(instrument);
         synth_->allNoteOff(instrument);
     }
@@ -301,7 +330,15 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
     if (likely(previousCurrent16bitTimer_ == current16bitTimer_)) {
         return;
     } else {
+        uint16_t deltaTicks = 0;
+        if (previousCurrent16bitTimer_ <= MAX_TIME) {
+            deltaTicks = (uint16_t) ((current16bitTimer_ - previousCurrent16bitTimer_) & 0x0FFFu);
+            if (deltaTicks > 512u) {
+                deltaTicks = 0;
+            }
+        }
         previousCurrent16bitTimer_ = current16bitTimer_;
+        advancePolymetricTick(deltaTicks);
     }
 
     //
@@ -319,15 +356,15 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
 
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
 
-        // Do we have at least one note for this instrument ?
+        // Do we have at least one note or CC for this instrument ?
         if (!seqActivated_[i] && !stepActivated_[instrumentStepSeq_[i]]) {
             // if not go to next instrument
             continue;
         }
 
-        int instrument16bitTimer = current16bitTimer_ & instrumentTimerMask_[i];
+        uint16_t instrument16bitTimer = getNoteTimerNow((uint8_t) i);
 
-        // Did we just changed the number of bars ?
+        // Did we just change the loop length ?
         // Update nextActionIndex to catch up with the new instrument timer
         if (nextActionTimerOutOfSync_[i]) {
             nextActionTimerOutOfSync_[i] = false;
@@ -341,31 +378,47 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
             lastInstrument16bitTimer_[i] = 0;
         }
 
-        // process all events until now
+        // process all note / step events until now
         processActionBetwen(i, lastInstrument16bitTimer_[i], instrument16bitTimer);
 
         lastInstrument16bitTimer_[i] = instrument16bitTimer;
+
+        // process independent polymetric CC motion loop for this track
+        if (seqActivated_[i]) {
+            processMotionTrack((uint8_t) i);
+        }
     }
+
+    flushMotionRecorders(false);
+    tickMotionPlayback();
 
 }
 
 void Sequencer::resyncNextAction(int instrument, uint16_t newInstrumentTimer) {
-    // update lastInstrument16bitTimer[i]
-    if (externalClock_) {
-        lastInstrument16bitTimer_[instrument] = newInstrumentTimer - (256.0f / 24.0f);
-    } else {
-        lastInstrument16bitTimer_[instrument] = newInstrumentTimer - millisInBits_;
+    uint16_t instLen = getInstrumentTimerLen(instrument);
+    if (instLen == 0) {
+        instLen = 64;
     }
-    if (lastInstrument16bitTimer_[instrument] < 0) {
-        lastInstrument16bitTimer_[instrument] += 4096;
-    } else if (lastInstrument16bitTimer_[instrument] >= 4096) {
-        lastInstrument16bitTimer_[instrument] -= 4096;
+    int32_t stepTicks = externalClock_ ? (int32_t) (256.0f / 24.0f) : (int32_t) millisInBits_;
+    int32_t prev = (int32_t) newInstrumentTimer - stepTicks;
+    while (prev < 0) {
+        prev += (int32_t) instLen;
     }
+    while (prev >= (int32_t) instLen) {
+        prev -= (int32_t) instLen;
+    }
+    lastInstrument16bitTimer_[instrument] = (uint16_t) prev;
 
-    nextActionIndex_[instrument] = instrument * 2;
-    while (actions[nextActionIndex_[instrument]].when < lastInstrument16bitTimer_[instrument]) {
-        nextActionIndex_[instrument] = actions[nextActionIndex_[instrument]].nextIndex;
+    uint16_t head = (uint16_t) (instrument * 2);
+    uint16_t tail = (uint16_t) (instrument * 2 + 1);
+    uint16_t prevIdx = head;
+    uint16_t currIdx = actions[head].nextIndex;
+    while (currIdx != tail && actions[currIdx].when < lastInstrument16bitTimer_[instrument]) {
+        prevIdx = currIdx;
+        currIdx = actions[currIdx].nextIndex;
     }
+    previousActionIndex_[instrument] = prevIdx;
+    nextActionIndex_[instrument] = currIdx;
 }
 
 void Sequencer::processActionBetwen(int instrument, uint16_t startTimer, uint16_t endTimer) {
@@ -380,23 +433,24 @@ void Sequencer::processActionBetwen(int instrument, uint16_t startTimer, uint16_
             if (instrumentStepLastUnique_[instrument] != newUnique || currentIndex == 0) {
                 instrumentStepLastUnique_[instrument] = newUnique;
 
-                uint8_t previousIndex = (currentIndex - 1) & (instrumentTimerMask_[instrument] >> 4);
-                if ((stepNotes[seqNumber][currentIndex].full & 0xffffff00) == 0l) {
-                    if ((stepNotes[seqNumber][previousIndex].full & 0xffffff00) != 0l) {
+                uint16_t stepLen = getInstrumentTimerLen(instrument) >> 4;
+                uint8_t previousIndex = (stepLen > 0) ? (uint8_t) ((currentIndex + stepLen - 1u) % stepLen) : 0;
+                if (stepNotes[seqNumber][currentIndex].values[3] == 0) {
+                    if (stepNotes[seqNumber][previousIndex].values[3] != 0) {
                         // Note off
-                        for (int n = 0; stepNotes[seqNumber][previousIndex].values[3 + n] != 0 && n < 6; n++) {
+                        for (int n = 0; n < 5 && stepNotes[seqNumber][previousIndex].values[3 + n] != 0; n++) {
                             synth_->noteOffFromSequencer(instrument, stepNotes[seqNumber][previousIndex].values[3 + n] + transpose_[instrument]);
                         }
                     }
                 } else {
                     // Note off
-                    if ((stepNotes[seqNumber][previousIndex].full & 0xffffff00) != 0l) {
-                        for (int n = 0; stepNotes[seqNumber][previousIndex].values[3 + n] != 0 && n < 6; n++) {
+                    if (stepNotes[seqNumber][previousIndex].values[3] != 0) {
+                        for (int n = 0; n < 5 && stepNotes[seqNumber][previousIndex].values[3 + n] != 0; n++) {
                             synth_->noteOffFromSequencer(instrument, stepNotes[seqNumber][previousIndex].values[3 + n] + transpose_[instrument]);
                         }
                     }
                     // Note on
-                    for (int n = 0; stepNotes[seqNumber][currentIndex].values[3 + n] != 0 && n < 6; n++) {
+                    for (int n = 0; n < 5 && stepNotes[seqNumber][currentIndex].values[3 + n] != 0; n++) {
                         synth_->noteOnFromSequencer(instrument, stepNotes[seqNumber][currentIndex].values[3 + n]  + transpose_[instrument],
                             stepNotes[seqNumber][currentIndex].values[2]);
                     }
@@ -418,6 +472,9 @@ void Sequencer::processActionBetwen(int instrument, uint16_t startTimer, uint16_
                     } else {
                         synth_->noteOffFromSequencer(instrument, actions[nextActionIndex_[instrument]].param1  + transpose_[instrument]);
                     }
+                    break;
+                case SEQ_ACTION_CC:
+                    // Handled independently by processMotionTrack() using getMotionTimerLen()
                     break;
                 }
             }
@@ -443,12 +500,17 @@ void Sequencer::clear(uint8_t instrument) {
     }
 
     // Clear instrument
+    resetMotionInstrument(instrument, true);
+    synth_->allNoteOff(instrument);
     seqActivated_[instrument] = false;
 
-    nextActionIndex_[instrument] = instrument * 2 + 1;
+    uint16_t index = actions[instrument * 2].nextIndex;
+    uint16_t end = instrument * 2 + 1;
+
+    nextActionIndex_[instrument] = end;
     previousActionIndex_[instrument] = instrument * 2;
 
-    actions[instrument * 2].nextIndex = instrument * 2 + 1;
+    actions[instrument * 2].nextIndex = end;
 
     bool allInactive = true;
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
@@ -461,9 +523,6 @@ void Sequencer::clear(uint8_t instrument) {
         lastFreeAction_ = NUMBER_OF_TIMBRES * 2;
         return;
     }
-
-    uint16_t index = actions[instrument * 2].nextIndex;
-    uint16_t end = instrument * 2 + 1;
 
     while (index != end) {
         actions[index].actionType = SEQ_ACTION_NONE;
@@ -481,6 +540,7 @@ void Sequencer::clear(uint8_t instrument) {
                     actions[i].actionType = actions[j].actionType;
                     actions[i].param1 = actions[j].param1;
                     actions[i].param2 = actions[j].param2;
+                    actions[i].curve = actions[j].curve;
                     actions[i].nextIndex = actions[j].nextIndex;
                     movedFromIndex = j;
                     actions[j].actionType = SEQ_ACTION_NONE;
@@ -517,6 +577,7 @@ void Sequencer::clear(uint8_t instrument) {
         }
     }
 
+    markMotionCursorsOutOfSync();
     synth_->allNoteOff(instrument);
 
 }
@@ -555,17 +616,29 @@ void Sequencer::insertNote(uint8_t instrument, uint8_t note, uint8_t velocity) {
     }
 
     if (likely(lastFreeAction_ < SEQ_ACTION_SIZE)) {
-        SeqMidiAction* newAction = &actions[lastFreeAction_];
-        newAction->when = current16bitTimer_ & instrumentTimerMask_[instrument];
+        uint16_t when = getNoteTimerNow(instrument);
+        uint16_t head = (uint16_t) (instrument * 2);
+        uint16_t tail = (uint16_t) (instrument * 2 + 1);
+        uint16_t prev = head;
+        uint16_t curr = actions[head].nextIndex;
+        while (curr != tail && actions[curr].when <= when) {
+            prev = curr;
+            curr = actions[curr].nextIndex;
+        }
+        uint16_t idx = lastFreeAction_++;
+        SeqMidiAction* newAction = &actions[idx];
+        newAction->when = when;
         newAction->actionType = SEQ_ACTION_NOTE;
         newAction->param1 = note;
         newAction->param2 = velocity;
-        newAction->nextIndex = actions[previousActionIndex_[instrument]].nextIndex;
-        actions[previousActionIndex_[instrument]].nextIndex = lastFreeAction_;
+        newAction->curve = 0;
+        newAction->nextIndex = curr;
+        actions[prev].nextIndex = idx;
 
-        previousActionIndex_[instrument] = lastFreeAction_;
-
-        lastFreeAction_++;
+        previousActionIndex_[instrument] = idx;
+        if (nextActionIndex_[instrument] == curr && actions[curr].when > when) {
+            nextActionIndex_[instrument] = curr;
+        }
 
         if (unlikely(setSeqActivated(instrument))) {
             displaySequencer_->refreshActivated();
@@ -599,30 +672,43 @@ bool Sequencer::stepRecordNotes(int instrument, int stepCursor, int stepSize) {
 }
 
 void Sequencer::stepClearPart(int instrument, int stepCursor, int stepSize) {
-	int seqNumber = instrumentStepSeq_[instrument];
-    for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 255); s++) {
+    int seqNumber = instrumentStepSeq_[instrument];
+    for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
         stepNotes[seqNumber][s].full = 0l;
         stepNotes[seqNumber][s].unique = stepUniqueValue_[instrument];
     }
     stepUniqueValue_[instrument]++;
     tmpStepValue_.full = 0l;
     stepNumberOfNotesOn_ = 0;
+
+    bool anyNoteLeft = false;
+    for (int s = 0; s < 256; s++) {
+        if (stepNotes[seqNumber][s].values[3] != 0) {
+            anyNoteLeft = true;
+            break;
+        }
+    }
+    if (!anyNoteLeft) {
+        stepActivated_[seqNumber] = false;
+        synth_->allNoteOff(instrument);
+    }
 }
 
 
 StepSeqValue* Sequencer::stepGetSequence(int instrument) {
-	int seqNumber = instrumentStepSeq_[instrument];
+    int seqNumber = instrumentStepSeq_[instrument];
     return stepNotes[seqNumber];
 }
 
 void Sequencer::stepClearAll(int instrument) {
-	int seqNumber = instrumentStepSeq_[instrument];
+    int seqNumber = instrumentStepSeq_[instrument];
     synth_->stopArpegiator(instrument);
-	synth_->allNoteOff(instrument);
-    for (int s = 0; s < 255; s++) {
+    synth_->allNoteOff(instrument);
+    for (int s = 0; s < 256; s++) {
         stepNotes[seqNumber][s].full = 0;
     }
     stepUniqueValue_[instrument] = 1;
+    instrumentStepLastUnique_[instrument] = 0;
     stepNumberOfNotesOn_ = 0;
     stepActivated_[seqNumber] = false;
 }
@@ -674,6 +760,18 @@ void Sequencer::getFullDefaultState(uint8_t* buffer, uint32_t *size, uint8_t seq
 		buffer[index++] = 0;
     }
 
+    // SEQ_VERSION3: independent motion CC loop lengths (0 = Sync with noteSteps)
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        buffer[index++] = 0;
+    }
+    // SEQ_VERSION4: per-track Note and CC clock dividers
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        buffer[index++] = 1; // NoteDiv /1
+    }
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        buffer[index++] = 0; // CCDiv Sync
+    }
+
     *size = index;
 }
 
@@ -704,6 +802,18 @@ void Sequencer::getFullState(uint8_t* buffer, uint32_t *size) {
     	buffer[index++] = (stepActivated_[s] ? 1 : 0);
     }
 
+    // SEQ_VERSION3: independent motion CC loop lengths (0 = Sync)
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        buffer[index++] = getMotionSteps(t);
+    }
+    // SEQ_VERSION4: independent Note & CC clock dividers
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        buffer[index++] = getNoteClockDiv(t);
+    }
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        buffer[index++] = getMotionClockDiv(t);
+    }
+
     *size = index;
 }
 
@@ -715,6 +825,12 @@ void Sequencer::setFullState(uint8_t* buffer) {
         break;
     case SEQ_VERSION2:
         loadStateVersion2(buffer);
+        break;
+    case SEQ_VERSION3:
+        loadStateVersion3(buffer);
+        break;
+    case SEQ_VERSION4:
+        loadStateVersion4(buffer);
         break;
     }
 }
@@ -748,6 +864,10 @@ void Sequencer::loadStateVersion1(uint8_t* buffer) {
         muted_[t]  = (buffer[index++] == 1);
         // init default Value
         instrumentStepSeq_[t] = t;
+        setMotionSteps(t, 0);
+        setNoteClockDiv(t, 1);
+        setMotionClockDiv(t, 0);
+        actions[t * 2 + 1].when = MAX_TIME;
     }
 }
 
@@ -778,9 +898,93 @@ void Sequencer::loadStateVersion2(uint8_t* buffer) {
         recording_[t]  = (buffer[index++] == 1);
         muted_[t]  = (buffer[index++] == 1);
         instrumentStepSeq_[t] = buffer[index++];
+        setMotionSteps(t, 0);
+        setNoteClockDiv(t, 1);
+        setMotionClockDiv(t, 0);
+        actions[t * 2 + 1].when = MAX_TIME;
     }
     for (int s = 0; s < NUMBER_OF_STEP_SEQUENCES; s++) {
         stepActivated_[s]  = (buffer[index++] == 1);
+    }
+}
+
+void Sequencer::loadStateVersion3(uint8_t* buffer) {
+    uint32_t index = 0;
+    index++; // VERSION
+    for (int s = 0; s < 12; s++) {
+        sequenceName_[s] = buffer[index++];
+    }
+    setExternalClock(buffer[index++] == 1);
+
+    uint8_t tempoUint8[4];
+    for (int i = 0; i < 4; i++) {
+        tempoUint8[i] = buffer[index++];
+    }
+    float newTempo = * ((float*)tempoUint8);
+    setTempo(newTempo);
+
+    lastFreeAction_ = *((uint16_t*)&buffer[index]);
+    index += sizeof(uint16_t);
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        stepUniqueValue_[t] = *((uint16_t*)(&buffer[index]));
+        index += sizeof(uint16_t);
+        instrumentTimerMask_[t] = *((uint16_t*)(&buffer[index]));
+        index += sizeof(uint16_t);
+        seqActivated_[t] = (buffer[index++] == 1);
+        recording_[t] = (buffer[index++] == 1);
+        muted_[t] = (buffer[index++] == 1);
+        instrumentStepSeq_[t] = buffer[index++];
+        actions[t * 2 + 1].when = MAX_TIME;
+    }
+    for (int s = 0; s < NUMBER_OF_STEP_SEQUENCES; s++) {
+        stepActivated_[s] = (buffer[index++] == 1);
+    }
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        setMotionSteps(t, buffer[index++]);
+        setNoteClockDiv(t, 1);
+        setMotionClockDiv(t, 0);
+    }
+}
+
+void Sequencer::loadStateVersion4(uint8_t* buffer) {
+    uint32_t index = 0;
+    index++; // VERSION
+    for (int s = 0; s < 12; s++) {
+        sequenceName_[s] = buffer[index++];
+    }
+    setExternalClock(buffer[index++] == 1);
+
+    uint8_t tempoUint8[4];
+    for (int i = 0; i < 4; i++) {
+        tempoUint8[i] = buffer[index++];
+    }
+    float newTempo = * ((float*)tempoUint8);
+    setTempo(newTempo);
+
+    lastFreeAction_ = *((uint16_t*)&buffer[index]);
+    index += sizeof(uint16_t);
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        stepUniqueValue_[t] = *((uint16_t*)(&buffer[index]));
+        index += sizeof(uint16_t);
+        instrumentTimerMask_[t] = *((uint16_t*)(&buffer[index]));
+        index += sizeof(uint16_t);
+        seqActivated_[t] = (buffer[index++] == 1);
+        recording_[t] = (buffer[index++] == 1);
+        muted_[t] = (buffer[index++] == 1);
+        instrumentStepSeq_[t] = buffer[index++];
+        actions[t * 2 + 1].when = MAX_TIME;
+    }
+    for (int s = 0; s < NUMBER_OF_STEP_SEQUENCES; s++) {
+        stepActivated_[s] = (buffer[index++] == 1);
+    }
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        setMotionSteps(t, buffer[index++]);
+    }
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        setNoteClockDiv(t, buffer[index++]);
+    }
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        setMotionClockDiv(t, buffer[index++]);
     }
 }
 
@@ -789,8 +993,9 @@ const char* Sequencer::getSequenceNameInBuffer(char* buffer) {
     SEQ_VERSION version = (SEQ_VERSION)buffer[0];
     switch (version) {
     case SEQ_VERSION1:
-        return buffer + 1;
     case SEQ_VERSION2:
+    case SEQ_VERSION3:
+    case SEQ_VERSION4:
         return buffer + 1;
     }
     return "##";
@@ -958,23 +1163,26 @@ bool Sequencer::createNewNoteIfNeeded(int instrument, int stepCursor, int stepSi
 bool Sequencer::createNewNoteIfEmpty(int instrument, int stepCursor, int stepSize) {
     int seqNumber = instrumentStepSeq_[instrument];
 
-    // All steps must be empty
+    // All steps must be empty (check values[3], not unique, because stepClearPart leaves unique non-zero)
     for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
-        if (stepNotes[seqNumber][s].unique != 0) {
+        if (stepNotes[seqNumber][s].values[3] != 0) {
             return false;
         }
     }
 
-    // Create new Note
+    // Create new Note (zero-init full 64-bit union so values[4..7] never contain stack garbage!)
     StepSeqValue newNote;
+    newNote.full = 0;
     newNote.unique = stepUniqueValue_[instrument];
     newNote.values[2] = 100;
     newNote.values[3] = 64;
     for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
         stepNotes[seqNumber][s] = newNote;
-
     }
     stepUniqueValue_[instrument]++;
+    if (unlikely(!stepActivated_[seqNumber])) {
+        stepActivated_[seqNumber] = true;
+    }
     displaySequencer_->refreshStepSeq();
     return true;
 }
