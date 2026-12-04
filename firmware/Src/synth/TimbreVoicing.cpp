@@ -460,7 +460,8 @@ void Timbre::updateArpAboveAnchor() {
         if (highestCovered > 0) {
             myCpt.aboveAnchorTop = highestCovered;
         } else if (ns >= 2) {
-            myCpt.aboveAnchorTop = note_stack_.sorted_note(ns - 1).note;
+            // Solo Above: anchor on the second-highest note so the top note sounds from 2+ notes
+            myCpt.aboveAnchorTop = note_stack_.sorted_note(ns - 2).note;
         }
     }
 }
@@ -1037,7 +1038,8 @@ void Timbre::reconcileCounterpointDirectNotes() {
             if (highestCovered > 0) {
                 myCpt.aboveAnchorTop = highestCovered;
             } else if (total == 1 && heldCount >= 2) {
-                myCpt.aboveAnchorTop = held_note_stack_.sorted_note(heldCount - 1).note;
+                // Solo Above: anchor on the second-highest note so the top note sounds from 2+ notes
+                myCpt.aboveAnchorTop = held_note_stack_.sorted_note(heldCount - 2).note;
             }
         } else if (effPart == CPT_PART_LOWER) {
             myCpt.aboveAnchorTop = (heldCount >= 2)

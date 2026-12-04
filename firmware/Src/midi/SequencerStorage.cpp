@@ -108,6 +108,12 @@ void Sequencer::setFullState(uint8_t* buffer) {
         loadStateVersion4(buffer);
         break;
     }
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        nextActionTimerOutOfSync_[t] = true;
+        instrumentStepIndex_[t] = 255;
+        instrumentStepLastUnique_[t] = 0;
+    }
+    markMotionCursorsOutOfSync();
 }
 
 void Sequencer::loadStateVersion1(uint8_t* buffer) {

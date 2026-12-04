@@ -71,6 +71,8 @@ void Sequencer::rewind() {
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
         lastInstrument16bitTimer_[i] = 0;
         nextActionTimerOutOfSync_[i] = true;
+        instrumentStepIndex_[i] = 255;
+        instrumentStepLastUnique_[i] = 0;
     }
     onSequencerRewind();
 }
@@ -91,6 +93,8 @@ void Sequencer::reset(bool synthNoteOff) {
         previousActionIndex_[i] = (uint16_t) (i * 2);
         seqActivated_[i] = false;
         lastInstrument16bitTimer_[i] = 0;
+        instrumentStepIndex_[i] = 255;
+        instrumentStepLastUnique_[i] = 0;
 
         actions[i * 2].when = 0;
         actions[i * 2].actionType = SEQ_ACTION_NONE;
@@ -99,6 +103,18 @@ void Sequencer::reset(bool synthNoteOff) {
         actions[i * 2 + 1].when = MAX_TIME;
         actions[i * 2 + 1].actionType = SEQ_ACTION_NONE;
         actions[i * 2 + 1].nextIndex = (uint16_t) (i * 2);
+    }
+
+    if (synthNoteOff) {
+        for (int s = 0; s < NUMBER_OF_STEP_SEQUENCES; s++) {
+            stepActivated_[s] = false;
+            for (int k = 0; k < 256; k++) {
+                stepNotes[s][k].full = 0;
+            }
+        }
+        for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
+            stepUniqueValue_[i] = 1;
+        }
     }
 
     lastFreeAction_ = NUMBER_OF_TIMBRES * 2;
@@ -123,10 +139,16 @@ void Sequencer::setNoteSteps(int instrument, uint8_t steps) {
     }
     if (steps < 1) steps = 1;
     if (steps > 64) steps = 64;
+    uint8_t oldSteps = getNoteSteps(instrument);
     // 1 sixteenth-note step = 64 ticks (16 steps = 1024 ticks = 1 bar)
     instrumentTimerMask_[instrument] = (uint16_t) ((uint16_t) steps * 64u - 1u);
     // Keep tail sentinel at MAX_TIME (4095) so shortening is 100% non-destructive
     actions[instrument * 2 + 1].when = MAX_TIME;
+
+    if (steps < oldSteps && synth_ != 0) {
+        // Prevent stuck notes whose noteOff now lies past the shortened loop boundary
+        synth_->allNoteOff(instrument);
+    }
 
     nextActionTimerOutOfSync_[instrument] = true;
     if (getMotionSteps(instrument) == 0) {
@@ -472,18 +494,23 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
 
         uint16_t instrument16bitTimer = getNoteTimerNow((uint8_t) i);
 
+        bool justResynced = false;
         if (nextActionTimerOutOfSync_[i]) {
             nextActionTimerOutOfSync_[i] = false;
             resyncNextAction(i, instrument16bitTimer);
+            justResynced = true;
         }
 
-        if (unlikely(lastInstrument16bitTimer_[i] > instrument16bitTimer)) {
-            processActionBetwen(i, lastInstrument16bitTimer_[i], instrumentTimerMask_[i]);
-            lastInstrument16bitTimer_[i] = 0;
-        }
+        // Skip note/step dispatch when a divided clock (NDiv > 1) hasn't advanced this tick
+        if (justResynced || instrument16bitTimer != lastInstrument16bitTimer_[i]) {
+            if (unlikely(lastInstrument16bitTimer_[i] > instrument16bitTimer)) {
+                processActionBetwen(i, lastInstrument16bitTimer_[i], instrumentTimerMask_[i]);
+                lastInstrument16bitTimer_[i] = 0;
+            }
 
-        processActionBetwen(i, lastInstrument16bitTimer_[i], instrument16bitTimer);
-        lastInstrument16bitTimer_[i] = instrument16bitTimer;
+            processActionBetwen(i, lastInstrument16bitTimer_[i], instrument16bitTimer);
+            lastInstrument16bitTimer_[i] = instrument16bitTimer;
+        }
 
         if (seqActivated_[i]) {
             processMotionTrack((uint8_t) i);

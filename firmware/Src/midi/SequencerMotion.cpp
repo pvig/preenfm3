@@ -245,6 +245,10 @@ void Sequencer::processMotionTrack(uint8_t instrument) {
     }
 
     uint16_t startW = seqExtra.motionLastTimer[instrument];
+    if (startW == nowWhen && nowWhen != 0) {
+        // Divided CC clock (CCDiv > 1) hasn't advanced on this tick
+        return;
+    }
     bool wrapped = false;
     if (unlikely(startW > nowWhen)) {
         uint16_t idx = seqExtra.motionNextAction[instrument];

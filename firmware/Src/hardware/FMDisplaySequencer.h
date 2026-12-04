@@ -113,8 +113,15 @@ public:
     void sequencerWasUpdated(uint8_t timbre, uint8_t seqValue, uint8_t newValue);
 
 private:
+    // Per-screen handlers (implemented in SeqScreenPerf.cpp, SeqScreenStep.cpp, SeqScreenCC.cpp)
+    void refreshPerfScreenByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
     void refreshStepSequencerByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
     void refreshCCSequencerByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
+    void encoderTurnedPerf(int instrument, int encoder, int ticks);
+    void encoderTurnedStep(int instrument, int encoder, int ticks);
+    void encoderTurnedCC(int instrument, int encoder, int ticks);
+    void tempoClickPerf();
+    void tempoClickCC();
     void drawEncoderHints();
     bool refreshSequence(int instrument);
     void clearSequence(int start, int end);

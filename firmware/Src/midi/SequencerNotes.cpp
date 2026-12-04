@@ -29,8 +29,13 @@ void Sequencer::resyncNextAction(int instrument, uint16_t newInstrumentTimer) {
         prevIdx = currIdx;
         currIdx = actions[currIdx].nextIndex;
     }
-    previousActionIndex_[instrument] = prevIdx;
-    nextActionIndex_[instrument] = currIdx;
+    if (currIdx == tail || actions[currIdx].when > instrumentTimerMask_[instrument]) {
+        previousActionIndex_[instrument] = head;
+        nextActionIndex_[instrument] = actions[head].nextIndex;
+    } else {
+        previousActionIndex_[instrument] = prevIdx;
+        nextActionIndex_[instrument] = currIdx;
+    }
 }
 
 void Sequencer::processActionBetwen(int instrument, uint16_t startTimer, uint16_t endTimer) {
@@ -42,7 +47,16 @@ void Sequencer::processNotesTrack(int instrument, uint16_t startTimer, uint16_t 
     if (!seqActivated_[instrument]) {
         return;
     }
-    while (actions[nextActionIndex_[instrument]].when >= startTimer
+    uint16_t head = (uint16_t) (instrument * 2);
+    uint16_t tail = (uint16_t) (instrument * 2 + 1);
+    if (startTimer == 0 && (nextActionIndex_[instrument] == tail
+            || actions[nextActionIndex_[instrument]].when > instrumentTimerMask_[instrument])) {
+        previousActionIndex_[instrument] = head;
+        nextActionIndex_[instrument] = actions[head].nextIndex;
+    }
+
+    while (nextActionIndex_[instrument] != tail
+            && actions[nextActionIndex_[instrument]].when >= startTimer
             && actions[nextActionIndex_[instrument]].when <= endTimer
             && seqActivated_[instrument]) {
         if (!muted_[instrument] && actions[nextActionIndex_[instrument]].actionType == SEQ_ACTION_NOTE) {
@@ -61,9 +75,11 @@ void Sequencer::processNotesTrack(int instrument, uint16_t startTimer, uint16_t 
         previousActionIndex_[instrument] = nextActionIndex_[instrument];
         nextActionIndex_[instrument] = actions[nextActionIndex_[instrument]].nextIndex;
 
-        if (actions[nextActionIndex_[instrument]].when > instrumentTimerMask_[instrument]) {
-            previousActionIndex_[instrument] = (uint16_t) (instrument * 2);
-            nextActionIndex_[instrument] = (uint16_t) (instrument * 2);
+        if (nextActionIndex_[instrument] == tail
+                || actions[nextActionIndex_[instrument]].when > instrumentTimerMask_[instrument]) {
+            previousActionIndex_[instrument] = head;
+            nextActionIndex_[instrument] = actions[head].nextIndex;
+            break;
         }
     }
 }
