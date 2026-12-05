@@ -210,7 +210,7 @@ void FMDisplaySequencer::refreshSequencerByStep(int instrument, int &refreshStat
                 }
             } else {
                 bool rec = sequencer_->isRecording(instrument);
-                tft_->drawSimpleButton("Rec", 270, 29, 4,
+                tft_->drawSimpleButton("RecCC", 270, 29, 4,
                     rec ? COLOR_WHITE : COLOR_RED,
                     rec ? COLOR_RED : COLOR_DARK_YELLOW);
             }
@@ -319,6 +319,8 @@ void FMDisplaySequencer::buttonLongPressed(int instrument, int button) {
             refresh(18, 0);
             break;
         case BUTTON_PFM3_4:
+            // Long press B4: clear entire selected track (Step + CC + any legacy realtime notes)
+            sequencer_->stepClearAll(instrument);
             sequencer_->clear((uint8_t) instrument);
             refresh(18, 0);
             break;

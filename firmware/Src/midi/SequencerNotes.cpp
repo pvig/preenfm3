@@ -158,60 +158,27 @@ void Sequencer::clear(uint8_t instrument) {
 }
 
 void Sequencer::insertNote(uint8_t instrument, uint8_t note, uint8_t velocity) {
-    if (stepMode_) {
-        if (velocity > 0) {
-            if (stepNumberOfNotesOn_ < 5) {
-                if (stepNumberOfNotesOn_ == 0) {
-                    tmpStepValue_.values[2] = velocity;
-                }
-                tmpStepValue_.values[3 + stepNumberOfNotesOn_] = note;
-            }
-            stepNumberOfNotesOn_++;
-        } else {
-            stepNumberOfNotesOn_--;
+    // Only capture MIDI notes in Step mode (visible & editable grid);
+    // outside Step mode, Rec (B5) is dedicated to Motion CC so live playing never records hidden notes.
+    if (!stepMode_) {
+        return;
+    }
+
+    if (velocity > 0) {
+        if (stepNumberOfNotesOn_ < 5) {
             if (stepNumberOfNotesOn_ == 0) {
-                displaySequencer_->newNoteEntered(instrument);
+                tmpStepValue_.values[2] = velocity;
             }
-            if (stepNumberOfNotesOn_ < 0) {
-                stepNumberOfNotesOn_ = 0;
-            }
+            tmpStepValue_.values[3 + stepNumberOfNotesOn_] = note;
         }
-        return;
-    }
-
-    if (!isRunning() || precount_ > 0 || !isRecording(instrument)) {
-        return;
-    }
-
-    if (likely(lastFreeAction_ < SEQ_ACTION_SIZE)) {
-        uint16_t when = getNoteTimerNow(instrument);
-        uint16_t head = (uint16_t) (instrument * 2);
-        uint16_t tail = (uint16_t) (instrument * 2 + 1);
-        uint16_t prev = head;
-        uint16_t curr = actions[head].nextIndex;
-        while (curr != tail && actions[curr].when <= when) {
-            prev = curr;
-            curr = actions[curr].nextIndex;
+        stepNumberOfNotesOn_++;
+    } else {
+        stepNumberOfNotesOn_--;
+        if (stepNumberOfNotesOn_ == 0) {
+            displaySequencer_->newNoteEntered(instrument);
         }
-        uint16_t idx = lastFreeAction_++;
-        SeqMidiAction* newAction = &actions[idx];
-        newAction->when = when;
-        newAction->actionType = SEQ_ACTION_NOTE;
-        newAction->param1 = note;
-        newAction->param2 = velocity;
-        newAction->curve = 0;
-        newAction->nextIndex = curr;
-        actions[prev].nextIndex = idx;
-
-        previousActionIndex_[instrument] = idx;
-        if (nextActionIndex_[instrument] == curr && actions[curr].when > when) {
-            nextActionIndex_[instrument] = curr;
-        }
-
-        if (unlikely(setSeqActivated(instrument))) {
-            displaySequencer_->refreshActivated();
-        } else if (unlikely((lastFreeAction_ & 0xF) == 0)) {
-            displaySequencer_->refreshMemory();
+        if (stepNumberOfNotesOn_ < 0) {
+            stepNumberOfNotesOn_ = 0;
         }
     }
 }

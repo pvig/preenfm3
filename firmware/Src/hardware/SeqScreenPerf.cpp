@@ -12,13 +12,11 @@ void FMDisplaySequencer::refreshPerfScreenByStep(int instrument, int &refreshSta
         case 15:
             tft_->setCharBackgroundColor(COLOR_BLACK);
             for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
-                uint8_t seqAct = sequencer_->isSeqActivated(i) ? 1 : 0;
-                seqUi.activatedCache[i] = seqAct;
-                tft_->setCursorInPixel(6, Y_START_SEQ + 9 + i * 27);
-                tft_->setCharColor(seqAct ? COLOR_RED : COLOR_DARK_GRAY);
-                tft_->printSmallChar((char) 127);
-                tft_->setCharColor(sequencer_->isStepActivated(i) ? COLOR_RED : COLOR_DARK_GRAY);
-                tft_->printSmallChar((char) 127);
+                uint8_t stepAct = sequencer_->isStepActivated(i) ? 1 : 0;
+                seqUi.activatedCache[i] = stepAct;
+                tft_->setCursorInPixel(8, Y_START_SEQ + 9 + i * 27);
+                tft_->setCharColor(stepAct ? COLOR_CYAN : COLOR_DARK_GRAY);
+                tft_->printSmallChar('S');
             }
             break;
         case 14:
@@ -177,13 +175,13 @@ void FMDisplaySequencer::tempoClickPerf() {
             seqUi.motionStatusCache[i] = mState;
             seqDrawMotionBadge(tft_, (uint8_t) i, mState);
         }
-        uint8_t seqAct = sequencer_->isSeqActivated(i) ? 1 : 0;
-        if (seqAct != seqUi.activatedCache[i]) {
-            seqUi.activatedCache[i] = seqAct;
+        uint8_t stepAct = sequencer_->isStepActivated(i) ? 1 : 0;
+        if (stepAct != seqUi.activatedCache[i]) {
+            seqUi.activatedCache[i] = stepAct;
             tft_->setCharBackgroundColor(COLOR_BLACK);
-            tft_->setCursorInPixel(6, Y_START_SEQ + 9 + i * 27);
-            tft_->setCharColor(seqAct ? COLOR_RED : COLOR_DARK_GRAY);
-            tft_->printSmallChar((char) 127);
+            tft_->setCursorInPixel(8, Y_START_SEQ + 9 + i * 27);
+            tft_->setCharColor(stepAct ? COLOR_CYAN : COLOR_DARK_GRAY);
+            tft_->printSmallChar('S');
         }
     }
 
