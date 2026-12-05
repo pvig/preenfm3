@@ -38,10 +38,11 @@ enum SEQ_VERSION {
     SEQ_VERSION1 = 1,
     SEQ_VERSION2,
     SEQ_VERSION3,
-    SEQ_VERSION4
+    SEQ_VERSION4,
+    SEQ_VERSION5
 };
 
-#define SEQ_CURRENT_VERSION SEQ_VERSION4
+#define SEQ_CURRENT_VERSION SEQ_VERSION5
 
 enum SeqMidiActionType {
     SEQ_ACTION_NONE = 0,
@@ -186,11 +187,29 @@ public:
     uint8_t getMotionSteps(int instrument) const;
     void setMotionSteps(int instrument, uint8_t steps);
 
-    // Per-track clock dividers: NoteDiv = 1..8 (/1../8), MotionDiv = 0 (Sync to NoteDiv) or 1..8
+    // Per-track clock dividers: NoteDiv = 1..32 (/1../32), MotionDiv = 0 (Sync to NoteDiv) or 1..32
     uint8_t getNoteClockDiv(int instrument) const;
     void setNoteClockDiv(int instrument, uint8_t div);
     uint8_t getMotionClockDiv(int instrument) const;
     void setMotionClockDiv(int instrument, uint8_t div);
+
+    // Hypersteps (Sub 1..6 backed by stepNotes[6..11]) & Global Scale Quantizer
+    uint8_t getSubSteps(int subIdx) const;
+    void setSubSteps(int subIdx, uint8_t steps);
+    uint8_t getSubClockDiv(int subIdx) const;
+    void setSubClockDiv(int subIdx, uint8_t div);
+    StepSeqValue* subGetSequence(int subIdx);
+    uint64_t getSubStepData(int subIdx, int stepCursor);
+    bool subRecordNotes(int subIdx, int stepCursor, int stepSize);
+    void subClearPart(int subIdx, int stepCursor, int stepSize);
+    void subClearAll(int subIdx);
+    void subChangeCurrentNote(int subIdx, int stepCursor, int stepSize, int ticks);
+    void subChangeCurrentVelocity(int subIdx, int stepCursor, int stepSize, int ticks);
+
+    uint8_t getScaleRoot() const;
+    void setScaleRoot(uint8_t root);
+    uint8_t getScaleType() const;
+    void setScaleType(uint8_t type);
 
     bool isExternalClockEnabled() {
         return externalClock_;
@@ -227,7 +246,9 @@ public:
 private:
     void processActionBetwen(int instrument, uint16_t startTimer, uint16_t endTimer);
     void processStepTrack(int instrument, uint16_t endTimer);
+    void processSubTrack(int instrument);
     void emitTrackNoteOff(uint8_t instrument);
+    uint8_t applyTrackPitch(uint8_t instrument, uint8_t rawNote, int8_t extraTrp) const;
     void processNotesTrack(int instrument, uint16_t startTimer, uint16_t endTimer);
     void resyncNextAction(int instrument, uint16_t newInstrumentTimer);
     // Vector Motion Recording & Polymetric Loops (implemented in SequencerMotion.cpp, 0 bytes DTCMRAM)
@@ -251,6 +272,7 @@ private:
     void loadStateVersion2(uint8_t* buffer);
     void loadStateVersion3(uint8_t* buffer);
     void loadStateVersion4(uint8_t* buffer);
+    void loadStateVersion5(uint8_t* buffer);
     bool createNewNoteIfNeeded(int instrument, int stepCursor, int stepSize);
     bool createNewNoteIfEmpty(int instrument, int stepCursor, int stepSize);
     char sequenceName_[13];

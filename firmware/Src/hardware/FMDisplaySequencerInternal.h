@@ -25,6 +25,8 @@ struct SeqUiState {
     uint8_t memoryCache;
     uint8_t ccSelectedLayer;      // 0=ModW, 1..4=UserCC1..4, 5=All
     uint8_t stepClearAllConfirm;  // 2-click confirmation on B5 in Step screen
+    int8_t  editingSub;           // -1 = normal track Step screen, 0..5 = editing Hyperstep Sub1..Sub6
+    int     parentStepCursor;     // Saved cursor position when entering Sub editor
     float   lastVolume[NUMBER_OF_TIMBRES];
     float   lastGainReduction[NUMBER_OF_TIMBRES];
 };

@@ -15,6 +15,11 @@
 #define MOTION_PLATEAU_TICKS  64
 #define MOTION_CC_SUSTAIN     64
 
+#define SEQ_SUB_COUNT          6
+#define SEQ_STEP_SUB_BASE    128u  // values[3] = 128..133 encodes Hyperstep Sub1..Sub6 (values[2] = 64 + transpose)
+#define SEQ_SUB_TRANSP_ZERO   64u
+#define SEQ_SCALE_COUNT       10   // 0=Chrom, 1=Maj, 2=Min, 3=Dor, 4=Phr, 5=Lyd, 6=Mix, 7=HMin, 8=PMin, 9=PMaj
+
 struct MotionRecSlot {
     uint8_t  active;
     uint8_t  instrument;
@@ -57,6 +62,17 @@ struct SeqExtraState {
     uint16_t          motionNextAction[NUMBER_OF_TIMBRES];
     uint8_t           motionCursorOutOfSync[NUMBER_OF_TIMBRES];
     uint8_t           soundingNotes[NUMBER_OF_TIMBRES][5];     // Actually emitted MIDI pitches per track
+    // Hypersteps (Sub 1..6 backed by stepNotes[6..11])
+    uint8_t           subSteps[SEQ_SUB_COUNT];                 // 1..64 sixteenth-note steps
+    uint8_t           subClockDiv[SEQ_SUB_COUNT];              // 1..32 clock divider
+    uint8_t           activeSub[NUMBER_OF_TIMBRES];            // 0..5 or 0xFF (none)
+    int8_t            activeSubTranspose[NUMBER_OF_TIMBRES];
+    uint32_t          activeSubStartTick[NUMBER_OF_TIMBRES];
+    uint8_t           activeSubIndex[NUMBER_OF_TIMBRES];
+    uint16_t          activeSubLastUnique[NUMBER_OF_TIMBRES];
+    // Global Scale Quantizer
+    uint8_t           scaleRoot;                               // 0..11 (C..B)
+    uint8_t           scaleType;                               // 0=Off/Chromatic, 1..9=scales
     MotionRecSlot     recSlots[MOTION_MAX_REC_SLOTS];
     MotionPlaySegment playSlots[MOTION_MAX_PLAY_SLOTS];
 };

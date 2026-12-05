@@ -179,7 +179,18 @@ void Sequencer::initMotionState() {
         for (int n = 0; n < 5; ++n) {
             seqExtra.soundingNotes[t][n] = 0;
         }
+        seqExtra.activeSub[t] = 0xFFu;
+        seqExtra.activeSubTranspose[t] = 0;
+        seqExtra.activeSubStartTick[t] = 0;
+        seqExtra.activeSubIndex[t] = 255;
+        seqExtra.activeSubLastUnique[t] = 0;
     }
+    for (int s = 0; s < SEQ_SUB_COUNT; ++s) {
+        seqExtra.subSteps[s] = 16;
+        seqExtra.subClockDiv[s] = 1;
+    }
+    seqExtra.scaleRoot = 0;
+    seqExtra.scaleType = 0;
 }
 
 void Sequencer::resetMotionState() {
@@ -201,6 +212,11 @@ void Sequencer::resetMotionState() {
         for (int n = 0; n < 5; ++n) {
             seqExtra.soundingNotes[t][n] = 0;
         }
+        seqExtra.activeSub[t] = 0xFFu;
+        seqExtra.activeSubTranspose[t] = 0;
+        seqExtra.activeSubStartTick[t] = 0;
+        seqExtra.activeSubIndex[t] = 255;
+        seqExtra.activeSubLastUnique[t] = 0;
     }
 }
 

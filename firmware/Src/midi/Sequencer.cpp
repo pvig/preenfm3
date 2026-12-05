@@ -69,6 +69,7 @@ void Sequencer::rewind() {
     current16bitTimer_ = 0;
     midiClockTimer_ = 0;
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
+        seqExtra.activeSub[i] = 0xFFu;
         emitTrackNoteOff((uint8_t) i);
         lastInstrument16bitTimer_[i] = 0;
         nextActionTimerOutOfSync_[i] = true;
@@ -265,6 +266,7 @@ bool Sequencer::setSeqActivated(uint8_t instrument) {
 void Sequencer::setMuted(uint8_t instrument, bool mute) {
     muted_[instrument] = mute;
     if (mute) {
+        seqExtra.activeSub[instrument] = 0xFFu;
         resetMotionInstrument(instrument, true);
         emitTrackNoteOff(instrument);
     }
@@ -272,6 +274,7 @@ void Sequencer::setMuted(uint8_t instrument, bool mute) {
 
 void Sequencer::toggleMuted(uint8_t instrument) {
     if (!muted_[instrument]) {
+        seqExtra.activeSub[instrument] = 0xFFu;
         resetMotionInstrument(instrument, true);
         emitTrackNoteOff(instrument);
     }
@@ -351,6 +354,7 @@ void Sequencer::stop() {
     flushMotionRecorders(true);
     running_ = false;
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
+        seqExtra.activeSub[i] = 0xFFu;
         emitTrackNoteOff((uint8_t) i);
         resetMotionInstrument((uint8_t) i, true);
         synth_->stopArpegiator(i);
@@ -509,6 +513,11 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
 
             processActionBetwen(i, lastInstrument16bitTimer_[i], instrument16bitTimer);
             lastInstrument16bitTimer_[i] = instrument16bitTimer;
+        }
+
+        // Process active Hyperstep (Sub 1..6) on its own independent clock divider
+        if (seqExtra.activeSub[i] < SEQ_SUB_COUNT) {
+            processSubTrack(i);
         }
 
         if (seqActivated_[i]) {
