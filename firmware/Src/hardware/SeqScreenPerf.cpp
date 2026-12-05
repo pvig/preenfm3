@@ -30,11 +30,16 @@ void FMDisplaySequencer::refreshPerfScreenByStep(int instrument, int &refreshSta
 
             tft_->setCharBackgroundColor(COLOR_BLACK);
             tft_->setCharColor(inst == instrument ? COLOR_YELLOW : COLOR_LIGHT_GRAY);
-            tft_->setCursorInPixel(22, yRow);
+            tft_->setCursorInPixel(20, yRow);
             tft_->print(inst + 1);
 
-            tft_->setCursorInPixel(38, yRow);
-            tft_->print(synthState_->getTimbreName(inst), 7);
+            tft_->fillArea(34, yRow, 24, 16, COLOR_BLACK);
+            tft_->setCursorInPixel(34, yRow + 2);
+            seqPrintMidiChannel(tft_, synthState_->mixerState.instrumentState_[inst].midiChannel, true);
+
+            tft_->setCharColor(inst == instrument ? COLOR_YELLOW : COLOR_LIGHT_GRAY);
+            tft_->setCursorInPixel(58, yRow);
+            tft_->print(synthState_->getTimbreName(inst), 5);
 
             uint8_t mState = seqGetMotionVisualState(sequencer_, inst);
             seqUi.motionStatusCache[inst] = mState;
@@ -75,17 +80,20 @@ void FMDisplaySequencer::refreshPerfScreenByStep(int instrument, int &refreshSta
             int8_t trp = sequencer_->getTranspose(inst);
             bool kTrp = sequencer_->isKeyTranspose(inst);
             if (kTrp || trp != 0) {
-                tft_->setCursorInPixel(nDiv > 1 ? 216 : (kTrp ? 206 : 211), yRow + 2);
+                int trpX = (nDiv >= 10) ? 223 : (nDiv > 1 ? 216 : (kTrp ? 206 : 211));
+                tft_->setCursorInPixel(trpX, yRow + 2);
                 if (kTrp) {
                     tft_->setCharColor(COLOR_CYAN);
                     tft_->printSmallChar('K');
                 }
                 if (trp != 0 || nDiv <= 1) {
-                    tft_->setCharColor(COLOR_YELLOW);
-                    if (trp > 0) {
-                        tft_->printSmallChar('+');
+                    if (nDiv < 10) {
+                        tft_->setCharColor(COLOR_YELLOW);
+                        if (trp > 0) {
+                            tft_->printSmallChar('+');
+                        }
+                        seqPrintSmallInt(tft_, trp);
                     }
-                    seqPrintSmallInt(tft_, trp);
                 }
             }
             break;

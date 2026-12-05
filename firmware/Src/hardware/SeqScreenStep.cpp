@@ -35,8 +35,27 @@ void FMDisplaySequencer::refreshStepSequencerByStep(int instrument, int &refresh
             tft_->setCharColor(COLOR_YELLOW);
             tft_->setCursorInPixel(8, Y_START_SEQ + 6);
             tft_->print(instrument + 1);
-            tft_->print(' ');
-            tft_->print(synthState_->getTimbreName(instrument), 8);
+
+            uint8_t srcCh = synthState_->mixerState.instrumentState_[instrument].midiChannel;
+            tft_->setCursorInPixel(20, Y_START_SEQ + 8);
+            tft_->setCharColor(COLOR_LIGHT_GRAY);
+            seqPrintSmallStr(tft_, "->");
+            seqPrintMidiChannel(tft_, srcCh, false);
+            tft_->setCharColor(COLOR_LIGHT_GRAY);
+            seqPrintSmallStr(tft_, " [");
+            tft_->setCharColor(COLOR_YELLOW);
+            if (srcCh == 0) {
+                seqPrintSmallInt(tft_, instrument + 1);
+            } else {
+                for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+                    const MixerInstrumentState &st = synthState_->mixerState.instrumentState_[t];
+                    if (st.numberOfVoices > 0 && (st.midiChannel == srcCh || st.midiChannel == 0)) {
+                        seqPrintSmallInt(tft_, t + 1);
+                    }
+                }
+            }
+            tft_->setCharColor(COLOR_LIGHT_GRAY);
+            tft_->printSmallChar(']');
 
             stepCurrentInstrument_ = instrument;
 

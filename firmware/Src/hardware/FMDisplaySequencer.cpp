@@ -269,7 +269,7 @@ void FMDisplaySequencer::encoderTurned(int instrument, int encoder, int ticks) {
     if (encoder == 2 && seqMode_ != SEQ_MODE_CC) {
         int div = (int) sequencer_->getNoteClockDiv(instrument) + (ticks > 0 ? 1 : -1);
         if (div < 1) div = 1;
-        if (div > 8) div = 8;
+        if (div > 32) div = 32;
         if (div != (int) sequencer_->getNoteClockDiv(instrument)) {
             sequencer_->setNoteClockDiv(instrument, (uint8_t) div);
             if (seqMode_ == SEQ_MODE_STEP) {

@@ -93,4 +93,15 @@ static inline void seqDrawEncoderHintRow(TftDisplay *tft, int y, const char *c1,
     seqPrintSmallStr(tft, c3);
 }
 
+static inline void seqPrintMidiChannel(TftDisplay *tft, uint8_t ch, bool compact) {
+    if (ch == 0) {
+        tft->setCharColor(COLOR_GRAY);
+        seqPrintSmallStr(tft, compact ? "Om" : "Omni");
+    } else {
+        tft->setCharColor(COLOR_CYAN);
+        seqPrintSmallStr(tft, compact ? "C" : "Ch");
+        seqPrintSmallInt(tft, (int) ch);
+    }
+}
+
 #endif /* FMDISPLAY_SEQUENCER_INTERNAL_H_ */

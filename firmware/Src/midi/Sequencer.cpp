@@ -183,7 +183,7 @@ uint8_t Sequencer::getNoteClockDiv(int instrument) const {
         return 1;
     }
     uint8_t d = seqExtra.noteClockDiv[instrument];
-    return (d < 1u) ? 1u : ((d > 8u) ? 8u : d);
+    return (d < 1u) ? 1u : ((d > 32u) ? 32u : d);
 }
 
 void Sequencer::setNoteClockDiv(int instrument, uint8_t div) {
@@ -191,7 +191,7 @@ void Sequencer::setNoteClockDiv(int instrument, uint8_t div) {
         return;
     }
     if (div < 1u) div = 1u;
-    if (div > 8u) div = 8u;
+    if (div > 32u) div = 32u;
     seqExtra.noteClockDiv[instrument] = div;
     nextActionTimerOutOfSync_[instrument] = true;
     if (seqExtra.motionClockDiv[instrument] == 0) {
@@ -215,7 +215,7 @@ void Sequencer::setMotionClockDiv(int instrument, uint8_t div) {
     if (instrument < 0 || instrument >= NUMBER_OF_TIMBRES) {
         return;
     }
-    if (div > 8u) div = 8u;
+    if (div > 32u) div = 32u;
     seqExtra.motionClockDiv[instrument] = div;
     seqExtra.motionCursorOutOfSync[instrument] = 1;
     for (int i = 0; i < MOTION_MAX_PLAY_SLOTS; ++i) {

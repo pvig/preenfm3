@@ -14,6 +14,7 @@ void FMDisplaySequencer::refreshCCSequencerByStep(int instrument, int &refreshSt
             tft_->setCharBackgroundColor(COLOR_BLACK);
             tft_->setCharColor(COLOR_YELLOW);
             tft_->setCursorInPixel(8, Y_START_SEQ + 6);
+            tft_->print('T');
             tft_->print(instrument + 1);
             tft_->print(' ');
             tft_->print(synthState_->getTimbreName(instrument), 8);
@@ -150,21 +151,21 @@ void FMDisplaySequencer::encoderTurnedCC(int instrument, int encoder, int ticks)
             }
             break;
         }
-        case 3: { // Enc 4: Note Clock Divider NDiv (1..8)
+        case 3: { // Enc 4: Note Clock Divider NDiv (1..32)
             int div = (int) sequencer_->getNoteClockDiv(instrument) + (ticks > 0 ? 1 : -1);
             if (div < 1) div = 1;
-            if (div > 8) div = 8;
+            if (div > 32) div = 32;
             if (div != (int) sequencer_->getNoteClockDiv(instrument)) {
                 sequencer_->setNoteClockDiv(instrument, (uint8_t) div);
                 refresh(15, 15);
             }
             break;
         }
-        case 4: { // Enc 5: Independent CC Clock Divider (0=Sync to NDiv, 1..8=/1../8)
+        case 4: { // Enc 5: Independent CC Clock Divider (0=Sync to NDiv, 1..32=/1../32)
             int cur = (int) sequencer_->getMotionClockDiv(instrument);
             int div = cur + (ticks > 0 ? 1 : -1);
             if (div < 0) div = 0;
-            if (div > 8) div = 8;
+            if (div > 32) div = 32;
             if (div != cur) {
                 sequencer_->setMotionClockDiv(instrument, (uint8_t) div);
                 refresh(15, 15);
