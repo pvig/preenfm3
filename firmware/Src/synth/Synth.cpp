@@ -52,6 +52,18 @@ float sqrt3(const float x)
   return u.x;
 }
 
+// Per-(timbre, note) reference count for multi-sequencer MIDI channel convergence (0 bytes DTCMRAM)
+static uint8_t seqTimbreNoteRef[NUMBER_OF_TIMBRES][128] __attribute__((section(".ram_d3")));
+
+static void clearSeqNoteRef(int timbre) {
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    for (int n = 0; n < 128; ++n) {
+        seqTimbreNoteRef[timbre][n] = 0;
+    }
+}
+
 void Synth::init(SynthState *synthState) {
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         for (uint16_t k = 0; k < (sizeof(struct OneSynthParams) / sizeof(float)); k++) {
@@ -85,6 +97,9 @@ void Synth::init(SynthState *synthState) {
         instrumentCompressor_[t].setRelease(100.0f);
     }
 
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        clearSeqNoteRef(t);
+    }
     // Cpu usage
     cptCpuUsage_ = 0;
     totalCyclesUsedInSynth_ = 0;
@@ -116,14 +131,68 @@ void Synth::noteOff(int timbre, char note) {
 }
 
 void Synth::noteOnFromSequencer(uint8_t timbre, int16_t note, uint8_t velocity) {
-    if (likely(note > 0 && note < 127)) {
-        timbres_[timbre].noteOn(note, velocity);
+    if (unlikely(timbre >= NUMBER_OF_TIMBRES || note <= 0 || note >= 127)) {
+        return;
+    }
+    uint8_t n = (uint8_t) note;
+    uint8_t srcCh = synthState_->mixerState.instrumentState_[timbre].midiChannel;
+    if (srcCh == 0) {
+        // Omni source track: route only to its own timbre to avoid triggering all 6 timbres unintentionally
+        const MixerInstrumentState &inst = synthState_->mixerState.instrumentState_[timbre];
+        if (inst.numberOfVoices > 0 && n >= inst.firstNote && n <= inst.lastNote) {
+            if (seqTimbreNoteRef[timbre][n] < 255u) {
+                seqTimbreNoteRef[timbre][n]++;
+            }
+            timbres_[timbre].noteOn((char) n, (char) velocity);
+        }
+        return;
+    }
+
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        const MixerInstrumentState &inst = synthState_->mixerState.instrumentState_[t];
+        if (inst.numberOfVoices == 0) {
+            continue;
+        }
+        if (inst.midiChannel != srcCh && inst.midiChannel != 0) {
+            continue;
+        }
+        if (n < inst.firstNote || n > inst.lastNote) {
+            continue;
+        }
+        if (seqTimbreNoteRef[t][n] < 255u) {
+            seqTimbreNoteRef[t][n]++;
+        }
+        timbres_[t].noteOn((char) n, (char) velocity);
     }
 }
 
 void Synth::noteOffFromSequencer(uint8_t timbre, int16_t note) {
-    if (likely(note > 0 && note < 127)) {
-        timbres_[timbre].noteOff(note);
+    if (unlikely(timbre >= NUMBER_OF_TIMBRES || note <= 0 || note >= 127)) {
+        return;
+    }
+    uint8_t n = (uint8_t) note;
+    uint8_t srcCh = synthState_->mixerState.instrumentState_[timbre].midiChannel;
+    if (srcCh == 0) {
+        if (seqTimbreNoteRef[timbre][n] > 0u) {
+            seqTimbreNoteRef[timbre][n]--;
+        }
+        if (seqTimbreNoteRef[timbre][n] == 0u) {
+            timbres_[timbre].noteOff((char) n);
+        }
+        return;
+    }
+
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        const MixerInstrumentState &inst = synthState_->mixerState.instrumentState_[t];
+        if (inst.midiChannel != srcCh && inst.midiChannel != 0) {
+            continue;
+        }
+        if (seqTimbreNoteRef[t][n] > 0u) {
+            seqTimbreNoteRef[t][n]--;
+            if (seqTimbreNoteRef[t][n] == 0u) {
+                timbres_[t].noteOff((char) n);
+            }
+        }
     }
 }
 
@@ -182,6 +251,7 @@ void Synth::setHoldPedal(int timbre, int value) {
 }
 
 void Synth::allNoteOffQuick(int timbre) {
+    clearSeqNoteRef(timbre);
     timbres_[timbre].held_note_stack_.Clear();
     timbres_[timbre].voice_allocator_.Clear();
     int numberOfVoices = this->synthState_->mixerState.instrumentState_[timbre].numberOfVoices;
@@ -200,6 +270,7 @@ void Synth::stopArpegiator(int timbre) {
 
 
 void Synth::allNoteOff(int timbre) {
+    clearSeqNoteRef(timbre);
     timbres_[timbre].held_note_stack_.Clear();
     timbres_[timbre].voice_allocator_.ClearNotes();
     int numberOfVoices = this->synthState_->mixerState.instrumentState_[timbre].numberOfVoices;
@@ -213,6 +284,7 @@ void Synth::allNoteOff(int timbre) {
 }
 
 void Synth::allSoundOff(int timbre) {
+    clearSeqNoteRef(timbre);
     timbres_[timbre].held_note_stack_.Clear();
     timbres_[timbre].voice_allocator_.Clear();
     int numberOfVoices = this->synthState_->mixerState.instrumentState_[timbre].numberOfVoices;
@@ -225,6 +297,7 @@ void Synth::allSoundOff(int timbre) {
 
 void Synth::allSoundOff() {
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        clearSeqNoteRef(t);
         timbres_[t].held_note_stack_.Clear();
         timbres_[t].voice_allocator_.Clear();
     }

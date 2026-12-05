@@ -176,6 +176,9 @@ void Sequencer::initMotionState() {
         seqExtra.motionLastTimer[t] = 0;
         seqExtra.motionNextAction[t] = (uint16_t) (t * 2 + 1);
         seqExtra.motionCursorOutOfSync[t] = 1;
+        for (int n = 0; n < 5; ++n) {
+            seqExtra.soundingNotes[t][n] = 0;
+        }
     }
 }
 
@@ -195,6 +198,9 @@ void Sequencer::resetMotionState() {
         seqExtra.keyTransposeEnabled[t] = 0;
         seqExtra.noteClockDiv[t] = 1;
         seqExtra.motionClockDiv[t] = 0;
+        for (int n = 0; n < 5; ++n) {
+            seqExtra.soundingNotes[t][n] = 0;
+        }
     }
 }
 

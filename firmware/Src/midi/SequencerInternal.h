@@ -56,6 +56,7 @@ struct SeqExtraState {
     uint16_t          motionLastTimer[NUMBER_OF_TIMBRES];
     uint16_t          motionNextAction[NUMBER_OF_TIMBRES];
     uint8_t           motionCursorOutOfSync[NUMBER_OF_TIMBRES];
+    uint8_t           soundingNotes[NUMBER_OF_TIMBRES][5];     // Actually emitted MIDI pitches per track
     MotionRecSlot     recSlots[MOTION_MAX_REC_SLOTS];
     MotionPlaySegment playSlots[MOTION_MAX_PLAY_SLOTS];
 };

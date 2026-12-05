@@ -6,6 +6,19 @@
 #include "Synth.h"
 #include "FMDisplaySequencer.h"
 
+void Sequencer::emitTrackNoteOff(uint8_t instrument) {
+    if (instrument >= NUMBER_OF_TIMBRES || synth_ == 0) {
+        return;
+    }
+    for (int n = 0; n < 5; ++n) {
+        uint8_t pitch = seqExtra.soundingNotes[instrument][n];
+        if (pitch != 0) {
+            seqExtra.soundingNotes[instrument][n] = 0;
+            synth_->noteOffFromSequencer(instrument, (int16_t) pitch);
+        }
+    }
+}
+
 void Sequencer::processStepTrack(int instrument, uint16_t endTimer) {
     if (!stepActivated_[instrumentStepSeq_[instrument]] || muted_[instrument]) {
         return;
@@ -23,27 +36,24 @@ void Sequencer::processStepTrack(int instrument, uint16_t endTimer) {
     }
     instrumentStepLastUnique_[instrument] = newUnique;
 
-    uint16_t stepLen = getInstrumentTimerLen(instrument) >> 4;
-    uint8_t previousIndex = (stepLen > 0) ? (uint8_t) ((currentIndex + stepLen - 1u) % stepLen) : 0;
+    // Release exactly the notes previously emitted by this track (stuck-free under transpose/shared channel)
+    emitTrackNoteOff((uint8_t) instrument);
 
-    if (stepNotes[seqNumber][previousIndex].values[3] != 0) {
-        for (int n = 0; n < 5 && stepNotes[seqNumber][previousIndex].values[3 + n] != 0; n++) {
-            synth_->noteOffFromSequencer(instrument, stepNotes[seqNumber][previousIndex].values[3 + n] + transpose_[instrument]);
-        }
-    }
     if (stepNotes[seqNumber][currentIndex].values[3] != 0) {
+        uint8_t vel = stepNotes[seqNumber][currentIndex].values[2];
+        int emitted = 0;
         for (int n = 0; n < 5 && stepNotes[seqNumber][currentIndex].values[3 + n] != 0; n++) {
-            synth_->noteOnFromSequencer(
-                instrument,
-                stepNotes[seqNumber][currentIndex].values[3 + n] + transpose_[instrument],
-                stepNotes[seqNumber][currentIndex].values[2]);
+            int16_t pitch = (int16_t) stepNotes[seqNumber][currentIndex].values[3 + n] + transpose_[instrument];
+            if (pitch > 0 && pitch < 127) {
+                seqExtra.soundingNotes[instrument][emitted++] = (uint8_t) pitch;
+                synth_->noteOnFromSequencer((uint8_t) instrument, pitch, vel);
+            }
         }
     }
 }
 
 void Sequencer::setInstrumentStepSeq(int instrument, int index) {
-    synth_->stopArpegiator(instrument);
-    synth_->allNoteOff(instrument);
+    emitTrackNoteOff((uint8_t) instrument);
     instrumentStepSeq_[instrument] = (uint8_t) index;
 }
 
@@ -85,7 +95,7 @@ void Sequencer::stepClearPart(int instrument, int stepCursor, int stepSize) {
     }
     if (!anyNoteLeft) {
         stepActivated_[seqNumber] = false;
-        synth_->allNoteOff(instrument);
+        emitTrackNoteOff((uint8_t) instrument);
     }
 }
 
@@ -96,8 +106,7 @@ StepSeqValue* Sequencer::stepGetSequence(int instrument) {
 
 void Sequencer::stepClearAll(int instrument) {
     int seqNumber = instrumentStepSeq_[instrument];
-    synth_->stopArpegiator(instrument);
-    synth_->allNoteOff(instrument);
+    emitTrackNoteOff((uint8_t) instrument);
     for (int s = 0; s < 256; s++) {
         stepNotes[seqNumber][s].full = 0;
     }

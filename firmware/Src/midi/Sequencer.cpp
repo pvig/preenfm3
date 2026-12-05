@@ -69,6 +69,7 @@ void Sequencer::rewind() {
     current16bitTimer_ = 0;
     midiClockTimer_ = 0;
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
+        emitTrackNoteOff((uint8_t) i);
         lastInstrument16bitTimer_[i] = 0;
         nextActionTimerOutOfSync_[i] = true;
         instrumentStepIndex_[i] = 255;
@@ -145,9 +146,9 @@ void Sequencer::setNoteSteps(int instrument, uint8_t steps) {
     // Keep tail sentinel at MAX_TIME (4095) so shortening is 100% non-destructive
     actions[instrument * 2 + 1].when = MAX_TIME;
 
-    if (steps < oldSteps && synth_ != 0) {
-        // Prevent stuck notes whose noteOff now lies past the shortened loop boundary
-        synth_->allNoteOff(instrument);
+    if (steps < oldSteps) {
+        // Release only notes held by this track so other tracks sharing its MIDI channel are unaffected
+        emitTrackNoteOff((uint8_t) instrument);
     }
 
     nextActionTimerOutOfSync_[instrument] = true;
@@ -265,24 +266,21 @@ void Sequencer::setMuted(uint8_t instrument, bool mute) {
     muted_[instrument] = mute;
     if (mute) {
         resetMotionInstrument(instrument, true);
-        synth_->stopArpegiator(instrument);
-        synth_->allNoteOff(instrument);
+        emitTrackNoteOff(instrument);
     }
 }
 
 void Sequencer::toggleMuted(uint8_t instrument) {
     if (!muted_[instrument]) {
         resetMotionInstrument(instrument, true);
-        synth_->stopArpegiator(instrument);
-        synth_->allNoteOff(instrument);
+        emitTrackNoteOff(instrument);
     }
     muted_[instrument] = !muted_[instrument];
 }
 
 void Sequencer::setTranspose(uint8_t instrument, int16_t newValue) {
     if (likely(newValue > -48 && newValue < 48 && transpose_[instrument] != newValue)) {
-        synth_->stopArpegiator(instrument);
-        synth_->allNoteOff(instrument);
+        emitTrackNoteOff(instrument);
         transpose_[instrument] = (int8_t) newValue;
     }
 }
@@ -353,6 +351,7 @@ void Sequencer::stop() {
     flushMotionRecorders(true);
     running_ = false;
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
+        emitTrackNoteOff((uint8_t) i);
         resetMotionInstrument((uint8_t) i, true);
         synth_->stopArpegiator(i);
         synth_->allNoteOff(i);
