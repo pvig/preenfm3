@@ -20,15 +20,19 @@ static const uint16_t seqScaleMasks[SEQ_SCALE_COUNT] = {
     0x0295u  // 9: Pentatonic Maj (0,2,4,7,9)
 };
 
-static inline uint8_t quantizeNoteToScale(int16_t pitch) {
+static inline uint8_t quantizeNoteToScale(uint8_t instrument, int16_t pitch) {
     if (pitch < 1) pitch = 1;
     if (pitch > 126) pitch = 126;
-    uint8_t st = seqExtra.scaleType;
+    if (instrument >= NUMBER_OF_TIMBRES) {
+        return (uint8_t) pitch;
+    }
+    uint8_t packed = seqExtra.trackScale[instrument];
+    uint8_t st = packed & 0x0Fu;
     if (st == 0 || st >= SEQ_SCALE_COUNT) {
         return (uint8_t) pitch;
     }
     uint16_t mask = seqScaleMasks[st];
-    uint8_t root = seqExtra.scaleRoot % 12u;
+    uint8_t root = ((packed >> 4) & 0x0Fu) % 12u;
     int pc = ((int) pitch - (int) root) % 12;
     if (pc < 0) pc += 12;
     if (mask & (1u << pc)) {
@@ -50,7 +54,7 @@ static inline uint8_t quantizeNoteToScale(int16_t pitch) {
 
 uint8_t Sequencer::applyTrackPitch(uint8_t instrument, uint8_t rawNote, int8_t extraTrp) const {
     int16_t pitch = (int16_t) rawNote + (int16_t) transpose_[instrument] + (int16_t) extraTrp;
-    return quantizeNoteToScale(pitch);
+    return quantizeNoteToScale(instrument, pitch);
 }
 
 void Sequencer::emitTrackNoteOff(uint8_t instrument) {
@@ -198,20 +202,41 @@ void Sequencer::setSubClockDiv(int subIdx, uint8_t div) {
     seqExtra.subClockDiv[subIdx] = div;
 }
 
-uint8_t Sequencer::getScaleRoot() const {
-    return seqExtra.scaleRoot % 12u;
+uint8_t Sequencer::getScaleRoot(uint8_t instrument) const {
+    if (instrument >= NUMBER_OF_TIMBRES) return 0;
+    return ((seqExtra.trackScale[instrument] >> 4) & 0x0Fu) % 12u;
 }
 
-void Sequencer::setScaleRoot(uint8_t root) {
-    seqExtra.scaleRoot = root % 12u;
+void Sequencer::setScaleRoot(uint8_t instrument, uint8_t root) {
+    if (instrument >= NUMBER_OF_TIMBRES) return;
+    uint8_t st = seqExtra.trackScale[instrument] & 0x0Fu;
+    seqExtra.trackScale[instrument] = (uint8_t) (((root % 12u) << 4) | st);
 }
 
-uint8_t Sequencer::getScaleType() const {
-    return (seqExtra.scaleType < SEQ_SCALE_COUNT) ? seqExtra.scaleType : 0;
+uint8_t Sequencer::getScaleType(uint8_t instrument) const {
+    if (instrument >= NUMBER_OF_TIMBRES) return 0;
+    uint8_t st = seqExtra.trackScale[instrument] & 0x0Fu;
+    return (st < SEQ_SCALE_COUNT) ? st : 0;
 }
 
-void Sequencer::setScaleType(uint8_t type) {
-    seqExtra.scaleType = (type < SEQ_SCALE_COUNT) ? type : 0;
+void Sequencer::setScaleType(uint8_t instrument, uint8_t type) {
+    if (instrument >= NUMBER_OF_TIMBRES) return;
+    uint8_t root = ((seqExtra.trackScale[instrument] >> 4) & 0x0Fu) % 12u;
+    uint8_t st = (type < SEQ_SCALE_COUNT) ? type : 0;
+    seqExtra.trackScale[instrument] = (uint8_t) ((root << 4) | st);
+}
+
+uint8_t Sequencer::getTrackScalePacked(uint8_t instrument) const {
+    if (instrument >= NUMBER_OF_TIMBRES) return 0;
+    return seqExtra.trackScale[instrument];
+}
+
+void Sequencer::setTrackScalePacked(uint8_t instrument, uint8_t packed) {
+    if (instrument >= NUMBER_OF_TIMBRES) return;
+    uint8_t root = ((packed >> 4) & 0x0Fu) % 12u;
+    uint8_t st = packed & 0x0Fu;
+    if (st >= SEQ_SCALE_COUNT) st = 0;
+    seqExtra.trackScale[instrument] = (uint8_t) ((root << 4) | st);
 }
 
 // ---------------------------------------------------------------------------
@@ -243,6 +268,17 @@ bool Sequencer::stepRecordNotes(int instrument, int stepCursor, int stepSize) {
     return moreThanOneNote;
 }
 
+static bool stepTrackHasAnyNote(int seqSlot) {
+    for (int s = 0; s < 256; s++) {
+        for (int n = 3; n <= 7; n++) {
+            if (stepNotes[seqSlot][s].values[n] != 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 void Sequencer::stepClearPart(int instrument, int stepCursor, int stepSize) {
     int seqNumber = instrumentStepSeq_[instrument];
     for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
@@ -253,14 +289,7 @@ void Sequencer::stepClearPart(int instrument, int stepCursor, int stepSize) {
     tmpStepValue_.full = 0l;
     stepNumberOfNotesOn_ = 0;
 
-    bool anyNoteLeft = false;
-    for (int s = 0; s < 256; s++) {
-        if (stepNotes[seqNumber][s].values[3] != 0) {
-            anyNoteLeft = true;
-            break;
-        }
-    }
-    if (!anyNoteLeft) {
+    if (!stepTrackHasAnyNote(seqNumber)) {
         stepActivated_[seqNumber] = false;
         seqExtra.activeSub[instrument] = 0xFFu;
         emitTrackNoteOff((uint8_t) instrument);
@@ -662,8 +691,14 @@ void Sequencer::changeStepNoteSlot(int instrument, int subIdx, int stepCursor, i
         }
     }
 
-    if (!isSub && anyNoteLeft && unlikely(!stepActivated_[seqSlot])) {
-        stepActivated_[seqSlot] = true;
+    if (!isSub) {
+        if (anyNoteLeft && unlikely(!stepActivated_[seqSlot])) {
+            stepActivated_[seqSlot] = true;
+        } else if (!anyNoteLeft && !stepTrackHasAnyNote(seqSlot)) {
+            stepActivated_[seqSlot] = false;
+            seqExtra.activeSub[instrument] = 0xFFu;
+            emitTrackNoteOff((uint8_t) instrument);
+        }
     }
     displaySequencer_->updateCurrentData();
 }

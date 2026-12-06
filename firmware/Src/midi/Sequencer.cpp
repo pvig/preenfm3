@@ -116,6 +116,9 @@ void Sequencer::reset(bool synthNoteOff) {
         }
         for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
             stepUniqueValue_[i] = 1;
+            transpose_[i] = 0;
+            seqExtra.keyTransposeEnabled[i] = 0;
+            seqExtra.trackScale[i] = 0;
         }
     }
 

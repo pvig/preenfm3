@@ -189,8 +189,9 @@ void Sequencer::initMotionState() {
         seqExtra.subSteps[s] = 16;
         seqExtra.subClockDiv[s] = 1;
     }
-    seqExtra.scaleRoot = 0;
-    seqExtra.scaleType = 0;
+    for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
+        seqExtra.trackScale[i] = 0;
+    }
 }
 
 void Sequencer::resetMotionState() {

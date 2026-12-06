@@ -48,10 +48,10 @@ static void drawStepDetailNoteCell(TftDisplay *tft, int x, int y, const char *la
         tft->setCharColor(COLOR_YELLOW);
         tft->print(seqNoteNames[noteIndex]);
         tft->print(octave);
-    } else if (noteVal >= 128 && noteVal < 134) {
+    } else if (seqIsHyperstep(noteVal)) {
         tft->setCharColor(COLOR_ORANGE);
         tft->print("Sub");
-        tft->print((int) (noteVal - 128) + 1);
+        tft->print((int) (noteVal - SEQ_STEP_SUB_BASE) + 1);
     } else {
         tft->setCharColor(COLOR_GRAY);
         tft->print("---");
@@ -157,7 +157,10 @@ void FMDisplaySequencer::refreshStepSequencerByStep(int instrument, int &refresh
                 tft_->fillArea(6, Y_START_SEQ + 148, 228, 14, COLOR_BLACK);
                 tft_->setCharBackgroundColor(COLOR_BLACK);
                 tft_->setCursorInPixel(6, Y_START_SEQ + 150);
-                if (count > 0) {
+                if (seqIsHyperstep(v[3])) {
+                    tft_->setCharColor(COLOR_ORANGE);
+                    seqPrintSmallStr(tft_, "Hyperstep");
+                } else if (count > 0) {
                     tft_->setCharColor(COLOR_CYAN);
                     seqPrintSmallInt(tft_, count);
                     seqPrintSmallStr(tft_, count > 1 ? " notes" : " note");
@@ -294,11 +297,11 @@ void FMDisplaySequencer::refreshStepSequencerByStep(int instrument, int &refresh
             seqPrintSmallStr(tft_, "Note:");
             uint8_t *v = (uint8_t *) &stepCurrentData_;
             uint8_t v3 = v[3];
-            bool onSub = (!subMode && v3 >= 128 && v3 < 134);
+            bool onSub = (!subMode && seqIsHyperstep(v3));
             if (onSub) {
                 tft_->setCharColor(COLOR_ORANGE);
                 seqPrintSmallStr(tft_, "Sub");
-                seqPrintSmallInt(tft_, (int) (v3 - 128) + 1);
+                seqPrintSmallInt(tft_, (int) (v3 - SEQ_STEP_SUB_BASE) + 1);
             } else {
                 uint8_t firstNote = 0;
                 for (int n = 3; n <= 7; n++) {
@@ -332,7 +335,7 @@ void FMDisplaySequencer::refreshStepSequencerByStep(int instrument, int &refresh
             uint8_t v3 = v[3];
             uint8_t v2 = v[2];
             tft_->setCharBackgroundColor(COLOR_BLACK);
-            if (!subMode && v3 >= 128 && v3 < 134) {
+            if (!subMode && seqIsHyperstep(v3)) {
                 int trp = (int) v2 - 64;
                 tft_->setCharColor(COLOR_LIGHT_GRAY);
                 tft_->setCursorInPixel(86, Y_START_SEQ + 30);
@@ -393,7 +396,7 @@ bool FMDisplaySequencer::refreshSequence(int instrument) {
         } else {
             int startBlock = stepRedrawSequenceIndex_;
             uint8_t v3 = sequence[startBlock].values[3];
-            bool isHyperstep = (!subMode && v3 >= 128 && v3 < 134);
+            bool isHyperstep = (!subMode && seqIsHyperstep(v3));
             bool moreThanOneNote = (!isHyperstep && noteCount > 1);
             int size = 0;
             uint16_t unique = sequence[startBlock].unique;
@@ -460,10 +463,6 @@ void FMDisplaySequencer::clearSequence(int start, int end) {
 }
 
 void FMDisplaySequencer::encoderTurnedStep(int instrument, int encoder, int ticks) {
-    if (seqUi.stepClearAllConfirm) {
-        seqUi.stepClearAllConfirm = 0;
-        refresh(2, 2);
-    }
     if (seqUi.editingStep) {
         if (encoder >= 0 && encoder <= 4) {
             sequencer_->changeStepNoteSlot(instrument, seqUi.editingSub, stepCursor_, stepSize_, encoder, ticks);

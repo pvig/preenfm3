@@ -18,9 +18,10 @@
 #define Y_HEIGHT      28
 #define X_PERF_NUM    6
 #define X_PERF_CH     19
-#define X_PERF_NAME   42
-#define X_PERF_REC    100
-#define X_PERF_MUTE   115
+#define X_PERF_NAME   44
+#define X_PERF_REC    140
+#define X_PERF_MUTE   156
+#define X_PERF_KTRP   176
 #define X_PERF_NOTE   213
 #define X_PERF_CC     222
 
@@ -29,9 +30,9 @@ struct SeqUiState {
     uint8_t activatedCache[NUMBER_OF_TIMBRES];
     uint8_t memoryCache;
     uint8_t ccSelectedLayer;      // 0=ModW, 1..4=UserCC1..4, 5=All
-    uint8_t stepClearAllConfirm;  // 2-click confirmation on B5 in Step screen
     int8_t  editingSub;           // -1 = normal track Step screen, 0..5 = editing Hyperstep Sub1..Sub6
     uint8_t editingStep;          // 0 = Step grid, 1 = Step Detail (5 notes + Velocity)
+    uint8_t viewingTrack;         // 0 = Perf 6-track overview, 1 = Track Detail (6-box page)
     uint8_t cursorOnSubCache;     // Cached flag so B2 flips smoothly between Edit and Sub>
     int     parentStepCursor;     // Saved cursor position when entering Sub editor
     uint8_t lastSelectedInstrument;
@@ -41,6 +42,24 @@ struct SeqUiState {
 
 extern SeqUiState seqUi;
 extern const char * const seqNoteNames[12];
+extern const char * const seqScaleNames[SEQ_SCALE_COUNT];
+
+static inline bool seqIsHyperstep(uint8_t v3) {
+    return (v3 >= SEQ_STEP_SUB_BASE && v3 < (SEQ_STEP_SUB_BASE + SEQ_SUB_COUNT));
+}
+
+static inline void seqDrawMuteButton(TftDisplay *tft, Sequencer *seq, int instrument) {
+    bool muted = seq->isMuted(instrument);
+    tft->drawSimpleButton("Mute", 270, 29, 3,
+        muted ? COLOR_GRAY : COLOR_GREEN, COLOR_DARK_YELLOW);
+}
+
+static inline void seqDrawRecButton(TftDisplay *tft, Sequencer *seq, int instrument) {
+    bool rec = seq->isRecording(instrument);
+    tft->drawSimpleButton("RecCC", 270, 29, 4,
+        rec ? COLOR_WHITE : COLOR_RED,
+        rec ? COLOR_RED : COLOR_DARK_YELLOW);
+}
 
 static inline uint8_t seqGetMotionVisualState(Sequencer *seq, uint8_t inst) {
     if (seq->isMotionCapturing(inst)) {
@@ -112,6 +131,28 @@ static inline void seqPrintMidiChannel(TftDisplay *tft, uint8_t ch, bool compact
         tft->setCharColor(COLOR_CYAN);
         seqPrintSmallStr(tft, compact ? "C" : "Ch");
         seqPrintSmallInt(tft, (int) ch);
+    }
+}
+
+static inline void seqDrawHeaderScale(TftDisplay *tft, Sequencer *seq, int instrument) {
+    tft->fillArea(6, 24, 150, 12, COLOR_BLACK);
+    tft->setCharBackgroundColor(COLOR_BLACK);
+    tft->setCursorInPixel(6, 25);
+    tft->setCharColor(COLOR_LIGHT_GRAY);
+    seqPrintSmallStr(tft, "S");
+    seqPrintSmallInt(tft, instrument + 1);
+    seqPrintSmallStr(tft, " Scale:");
+    uint8_t st = seq->getScaleType((uint8_t) instrument);
+    uint8_t rt = seq->getScaleRoot((uint8_t) instrument) % 12;
+    tft->setCharColor(st == 0 ? COLOR_GRAY : COLOR_YELLOW);
+    seqPrintSmallStr(tft, seqNoteNames[rt]);
+    tft->printSmallChar(' ');
+    if (st == 0 || st >= SEQ_SCALE_COUNT) {
+        tft->setCharColor(COLOR_GRAY);
+        seqPrintSmallStr(tft, "Off");
+    } else {
+        tft->setCharColor(COLOR_CYAN);
+        seqPrintSmallStr(tft, seqScaleNames[st]);
     }
 }
 

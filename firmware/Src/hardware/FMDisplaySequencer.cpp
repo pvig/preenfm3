@@ -25,6 +25,7 @@
 
 __attribute__((section(".ram_d3"))) SeqUiState seqUi;
 const char * const seqNoteNames[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+const char * const seqScaleNames[SEQ_SCALE_COUNT] = {"Off", "Maj", "Min", "Dor", "Phr", "Lyd", "Mix", "HMn", "Pm", "PM"};
 
 FMDisplaySequencer::FMDisplaySequencer() {
     seqMode_ = SEQ_MODE_NORMAL;
@@ -41,9 +42,9 @@ FMDisplaySequencer::FMDisplaySequencer() {
     }
     seqUi.memoryCache = 0xFF;
     seqUi.ccSelectedLayer = 0;
-    seqUi.stepClearAllConfirm = 0;
     seqUi.editingSub = -1;
     seqUi.editingStep = 0;
+    seqUi.viewingTrack = 0;
     seqUi.cursorOnSubCache = 0;
     seqUi.parentStepCursor = 0;
     seqUi.lastSelectedInstrument = 0;
@@ -54,7 +55,6 @@ void FMDisplaySequencer::setSequencer(Sequencer *sequencer) {
 }
 
 void FMDisplaySequencer::newTimbre(int instrument, int &refreshStatus, int &endRefreshStatus) {
-    seqUi.stepClearAllConfirm = 0;
     seqUi.editingSub = -1;
     seqUi.editingStep = 0;
     if (seqMode_ == SEQ_MODE_STEP) {
@@ -64,11 +64,19 @@ void FMDisplaySequencer::newTimbre(int instrument, int &refreshStatus, int &endR
         }
         refreshStatus = 16;
         endRefreshStatus = 1;
+    } else if (seqMode_ == SEQ_MODE_NORMAL && seqUi.viewingTrack) {
+        // Stay on Track Detail: refresh content (15..12) + header Scale + B4/B5 without wiping the whole box
+        seqUi.lastSelectedInstrument = (uint8_t) instrument;
+        refreshStatus = 15;
+        endRefreshStatus = 12;
+        seqDrawHeaderScale(tft_, sequencer_, instrument);
+        seqDrawMuteButton(tft_, sequencer_, instrument);
+        seqDrawRecButton(tft_, sequencer_, instrument);
     } else if (seqMode_ == SEQ_MODE_CC) {
         refreshStatus = 16;
         endRefreshStatus = 1;
     } else {
-        // Fast delta update on Perf: only recolor old & new track title + update KTrp/Mute/Rec buttons (~30 vs ~160 SPI actions)
+        // Fast delta update on Perf: recolor old & new track title + update Mute/Rec buttons + header Scale
         uint8_t oldInst = seqUi.lastSelectedInstrument;
         seqUi.lastSelectedInstrument = (uint8_t) instrument;
         if (oldInst < NUMBER_OF_TIMBRES && oldInst != (uint8_t) instrument && refreshStatus == 0) {
@@ -78,37 +86,34 @@ void FMDisplaySequencer::newTimbre(int instrument, int &refreshStatus, int &endR
             tft_->setCursorInPixel(X_PERF_NUM, yOld);
             tft_->print(oldInst + 1);
             tft_->setCursorInPixel(X_PERF_NAME, yOld);
-            tft_->print(synthState_->getTimbreName(oldInst), 5);
+            tft_->print(synthState_->getTimbreName(oldInst), 8);
 
             int yNew = Y_START_SEQ + 7 + instrument * 27;
             tft_->setCharColor(COLOR_YELLOW);
             tft_->setCursorInPixel(X_PERF_NUM, yNew);
             tft_->print(instrument + 1);
             tft_->setCursorInPixel(X_PERF_NAME, yNew);
-            tft_->print(synthState_->getTimbreName(instrument), 5);
-
-            if (seqMode_ == SEQ_MODE_NORMAL) {
-                bool kTrp = sequencer_->isKeyTranspose((uint8_t) instrument);
-                tft_->drawSimpleButton("KTrp", 270, 29, 0,
-                    kTrp ? COLOR_BLACK : COLOR_WHITE,
-                    kTrp ? COLOR_YELLOW : COLOR_DARK_YELLOW);
-                bool muted = sequencer_->isMuted(instrument);
-                tft_->drawSimpleButton("Mute", 270, 29, 3,
-                    muted ? COLOR_GRAY : COLOR_GREEN, COLOR_DARK_YELLOW);
-                bool rec = sequencer_->isRecording(instrument);
-                tft_->drawSimpleButton("RecCC", 270, 29, 4,
-                    rec ? COLOR_WHITE : COLOR_RED,
-                    rec ? COLOR_RED : COLOR_DARK_YELLOW);
-            }
+            tft_->print(synthState_->getTimbreName(instrument), 8);
         } else {
             refreshStatus = 14;
-            endRefreshStatus = 1;
+            endRefreshStatus = 9;
+        }
+        if (seqMode_ == SEQ_MODE_NORMAL) {
+            seqDrawMuteButton(tft_, sequencer_, instrument);
+            seqDrawRecButton(tft_, sequencer_, instrument);
+            seqDrawHeaderScale(tft_, sequencer_, instrument);
         }
     }
 }
 
-void FMDisplaySequencer::drawEncoderHints() {
-    // Split across case 8 (row 1) and case 7 (row 2) to stay well under TFTACTION_BUFFER_SIZE (128).
+void FMDisplaySequencer::refreshInstrument(int instrument) {
+    if (seqMode_ == SEQ_MODE_NORMAL && seqUi.viewingTrack) {
+        if (instrument == synthState_->getCurrentTimbre()) {
+            refresh(14, 14);
+        }
+    } else if (seqMode_ == SEQ_MODE_NORMAL || seqMode_ == SEQ_MODE_MUTE) {
+        refresh(14 - instrument, 14 - instrument);
+    }
 }
 
 void FMDisplaySequencer::refreshSequencerByStep(int instrument, int &refreshStatus, int &endRefreshStatus) {
@@ -139,7 +144,7 @@ void FMDisplaySequencer::refreshSequencerByStep(int instrument, int &refreshStat
             tft_->fillArea(0, Y_START_SEQ + 2, 2, 166, COLOR_DARK_YELLOW);
             tft_->fillArea(238, Y_START_SEQ + 2, 2, 166, COLOR_DARK_YELLOW);
             break;
-        case 19:
+        case 19: {
             tft_->setCharBackgroundColor(COLOR_BLACK);
             tft_->setCharColor(COLOR_WHITE);
             tft_->setCursor(2, 2);
@@ -155,7 +160,9 @@ void FMDisplaySequencer::refreshSequencerByStep(int instrument, int &refreshStat
                     tft_->print(' ');
                 }
             }
+            seqDrawHeaderScale(tft_, sequencer_, instrument);
             break;
+        }
         case 18: {
             int mem = sequencer_->getMemory();
             seqUi.memoryCache = (uint8_t) mem;
@@ -179,13 +186,13 @@ void FMDisplaySequencer::refreshSequencerByStep(int instrument, int &refreshStat
                 tft_->setCharColor(COLOR_GREEN);
                 tft_->setCursorInPixel(28, 250);
                 seqPrintSmallStr(tft_, "MUTE 1..6 (Menu:Back)");
-            } else if (seqMode_ == SEQ_MODE_NORMAL) {
-                seqDrawEncoderHintRow(tft_, 244, "1:Clk", "2:BPM", "3:NDiv");
+            } else if (seqMode_ == SEQ_MODE_NORMAL && !seqUi.viewingTrack) {
+                seqDrawEncoderHintRow(tft_, 244, "1:Clk", "2:BPM", "3:Root");
             }
             break;
         case 7:
-            if (seqMode_ == SEQ_MODE_NORMAL) {
-                seqDrawEncoderHintRow(tft_, 256, "4:NLen", "5:CCLen", "6:Trp");
+            if (seqMode_ == SEQ_MODE_NORMAL && !seqUi.viewingTrack) {
+                seqDrawEncoderHintRow(tft_, 256, "4:Scale", "", "");
             }
             break;
         case 6:
@@ -193,10 +200,11 @@ void FMDisplaySequencer::refreshSequencerByStep(int instrument, int &refreshStat
                 tft_->drawSimpleButton("1", 270, 29, 0,
                     sequencer_->isMuted(0) ? COLOR_GRAY : COLOR_GREEN, COLOR_DARK_YELLOW);
             } else if (seqMode_ == SEQ_MODE_NORMAL) {
-                bool kTrp = sequencer_->isKeyTranspose((uint8_t) instrument);
-                tft_->drawSimpleButton("KTrp", 270, 29, 0,
-                    kTrp ? COLOR_BLACK : COLOR_WHITE,
-                    kTrp ? COLOR_YELLOW : COLOR_DARK_YELLOW);
+                if (seqUi.viewingTrack) {
+                    tft_->drawSimpleButton("Back", 270, 29, 0, COLOR_BLACK, COLOR_YELLOW);
+                } else {
+                    tft_->drawSimpleButton("Track", 270, 29, 0, COLOR_WHITE, COLOR_DARK_YELLOW);
+                }
             } else if (seqMode_ == SEQ_MODE_STEP && seqUi.editingStep) {
                 tft_->drawSimpleButton("Back", 270, 29, 0, COLOR_BLACK, COLOR_YELLOW);
             } else if (seqMode_ == SEQ_MODE_STEP && seqUi.editingSub >= 0) {
@@ -216,7 +224,7 @@ void FMDisplaySequencer::refreshSequencerByStep(int instrument, int &refreshStat
                     tft_->drawSimpleButton("Edit", 270, 29, 1, COLOR_ORANGE, COLOR_DARK_YELLOW);
                 } else {
                     uint8_t v3 = ((uint8_t *) &stepCurrentData_)[3];
-                    bool onSub = (v3 >= 128 && v3 < 134);
+                    bool onSub = seqIsHyperstep(v3);
                     seqUi.cursorOnSubCache = onSub ? 1 : 0;
                     if (onSub) {
                         tft_->drawSimpleButton("Sub>", 270, 29, 1, COLOR_ORANGE, COLOR_DARK_YELLOW);
@@ -243,9 +251,7 @@ void FMDisplaySequencer::refreshSequencerByStep(int instrument, int &refreshStat
                 tft_->drawSimpleButton("4", 270, 29, 3,
                     sequencer_->isMuted(3) ? COLOR_GRAY : COLOR_GREEN, COLOR_DARK_YELLOW);
             } else {
-                bool muted = sequencer_->isMuted(instrument);
-                tft_->drawSimpleButton("Mute", 270, 29, 3,
-                    muted ? COLOR_GRAY : COLOR_GREEN, COLOR_DARK_YELLOW);
+                seqDrawMuteButton(tft_, sequencer_, instrument);
             }
             break;
         case 2:
@@ -255,10 +261,7 @@ void FMDisplaySequencer::refreshSequencerByStep(int instrument, int &refreshStat
             } else if (seqMode_ == SEQ_MODE_STEP) {
                 tft_->drawSimpleButton("ClrSt", 270, 29, 4, COLOR_ORANGE, COLOR_DARK_YELLOW);
             } else {
-                bool rec = sequencer_->isRecording(instrument);
-                tft_->drawSimpleButton("RecCC", 270, 29, 4,
-                    rec ? COLOR_WHITE : COLOR_RED,
-                    rec ? COLOR_RED : COLOR_DARK_YELLOW);
+                seqDrawRecButton(tft_, sequencer_, instrument);
             }
             break;
         case 1:
@@ -311,8 +314,8 @@ void FMDisplaySequencer::displayBeat() {
 }
 
 void FMDisplaySequencer::encoderTurned(int instrument, int encoder, int ticks) {
-    // Enc 3 (encoder == 2): Clock Divider (1..32) on Perf, Step grid, and Sub grid (not in Step Detail or CC)
-    if (encoder == 2 && seqMode_ != SEQ_MODE_CC && !(seqMode_ == SEQ_MODE_STEP && seqUi.editingStep)) {
+    // Enc 3 (encoder == 2): Clock Divider (1..32) on Step grid and Sub grid (Perf uses Enc 3 for Scale Root, Track uses Enc 3 for KTrp)
+    if (encoder == 2 && seqMode_ == SEQ_MODE_STEP && !seqUi.editingStep) {
         if (seqMode_ == SEQ_MODE_STEP && seqUi.editingSub >= 0) {
             int div = (int) sequencer_->getSubClockDiv(seqUi.editingSub) + (ticks > 0 ? 1 : -1);
             if (div < 1) div = 1;
@@ -358,6 +361,7 @@ void FMDisplaySequencer::buttonLongPressed(int instrument, int button) {
     switch (button) {
         case BUTTON_PFM3_1:
             seqUi.editingStep = 0;
+            seqUi.viewingTrack = 0;
             sequencer_->setStepMode(false);
             seqMode_ = SEQ_MODE_MUTE;
             refresh(16, 0);
@@ -414,22 +418,25 @@ void FMDisplaySequencer::buttonLongPressed(int instrument, int button) {
 }
 
 void FMDisplaySequencer::buttonPressed(int instrument, int button) {
-    // Hardware SEQ button acts as menu-up (Step Detail -> grid, Sub editor -> parent Step, or Step/CC/Mute -> Perf)
+    // Hardware SEQ button acts as menu-up (Step Detail -> grid, Sub -> parent Step, Track -> Perf, Step/CC/Mute -> Perf)
     if (button == BUTTON_PFM3_SEQUENCER) {
+        if (seqMode_ == SEQ_MODE_NORMAL && seqUi.viewingTrack) {
+            seqUi.viewingTrack = 0;
+            refresh(16, 6);
+            return;
+        }
         if (seqMode_ == SEQ_MODE_STEP && seqUi.editingStep) {
             seqUi.editingStep = 0;
             refresh(16, 0);
             return;
         }
         if (seqMode_ == SEQ_MODE_STEP && seqUi.editingSub >= 0) {
-            seqUi.stepClearAllConfirm = 0;
             seqUi.editingSub = -1;
             stepCursor_ = seqUi.parentStepCursor;
             refresh(16, 0);
             return;
         }
         if (seqMode_ != SEQ_MODE_NORMAL) {
-            seqUi.stepClearAllConfirm = 0;
             seqUi.editingSub = -1;
             seqUi.editingStep = 0;
             seqMode_ = SEQ_MODE_NORMAL;
@@ -455,13 +462,6 @@ void FMDisplaySequencer::buttonPressed(int instrument, int button) {
         return;
     }
 
-    if (seqUi.stepClearAllConfirm && !(seqMode_ == SEQ_MODE_STEP && button == BUTTON_PFM3_5)) {
-        seqUi.stepClearAllConfirm = 0;
-        if (seqMode_ == SEQ_MODE_STEP) {
-            refresh(2, 2);
-        }
-    }
-
     switch (button) {
         case BUTTON_PFM3_1:
             if (seqMode_ == SEQ_MODE_STEP && seqUi.editingStep) {
@@ -476,19 +476,21 @@ void FMDisplaySequencer::buttonPressed(int instrument, int button) {
             } else if (seqMode_ != SEQ_MODE_NORMAL) {
                 seqUi.editingSub = -1;
                 seqUi.editingStep = 0;
+                seqUi.viewingTrack = 0;
                 seqMode_ = SEQ_MODE_NORMAL;
                 sequencer_->setStepMode(false);
                 refresh(16, 0);
             } else {
-                sequencer_->toggleKeyTranspose((uint8_t) instrument);
-                refreshInstrument(instrument);
-                refresh(6, 6);
+                // Toggle between Perf overview and Track Detail page (B2..B6 are identical, only B1 changes!)
+                seqUi.viewingTrack = seqUi.viewingTrack ? 0 : 1;
+                refresh(16, 6);
             }
             break;
         case BUTTON_PFM3_2:
             if (seqMode_ != SEQ_MODE_STEP) {
                 seqUi.editingSub = -1;
                 seqUi.editingStep = 0;
+                seqUi.viewingTrack = 0;
                 seqMode_ = SEQ_MODE_STEP;
                 sequencer_->setStepMode(true);
                 int maxSub = sequencer_->getNoteSteps(instrument) * 4;
@@ -510,9 +512,9 @@ void FMDisplaySequencer::buttonPressed(int instrument, int button) {
                 // On Step grid, B2 is contextual: Sub> if cursor is on a Hyperstep, Edit otherwise
                 uint64_t data = sequencer_->getStepData(instrument, stepCursor_);
                 uint8_t v3 = ((uint8_t *) &data)[3];
-                if (v3 >= 128 && v3 < 134) {
+                if (seqIsHyperstep(v3)) {
                     seqUi.parentStepCursor = stepCursor_;
-                    seqUi.editingSub = (int8_t) (v3 - 128);
+                    seqUi.editingSub = (int8_t) (v3 - SEQ_STEP_SUB_BASE);
                     stepCursor_ = 0;
                 } else {
                     seqUi.editingStep = 1;
@@ -524,6 +526,7 @@ void FMDisplaySequencer::buttonPressed(int instrument, int button) {
             if (seqMode_ != SEQ_MODE_CC) {
                 seqUi.editingSub = -1;
                 seqUi.editingStep = 0;
+                seqUi.viewingTrack = 0;
                 seqMode_ = SEQ_MODE_CC;
                 sequencer_->setStepMode(false);
                 refresh(16, 0);
@@ -541,7 +544,11 @@ void FMDisplaySequencer::buttonPressed(int instrument, int button) {
         case BUTTON_PFM3_4:
             sequencer_->toggleMuted((uint8_t) instrument);
             if (seqMode_ == SEQ_MODE_NORMAL) {
-                refreshInstrument(instrument);
+                if (seqUi.viewingTrack) {
+                    refresh(12, 12);
+                } else {
+                    refreshInstrument(instrument);
+                }
             }
             refresh(3, 3);
             break;
@@ -567,7 +574,11 @@ void FMDisplaySequencer::buttonPressed(int instrument, int button) {
             } else {
                 sequencer_->toggleRecording((uint8_t) instrument);
                 if (seqMode_ == SEQ_MODE_NORMAL) {
-                    refreshInstrument(instrument);
+                    if (seqUi.viewingTrack) {
+                        refresh(12, 12);
+                    } else {
+                        refreshInstrument(instrument);
+                    }
                 }
                 refresh(2, 2);
             }

@@ -1,5 +1,5 @@
 /*
- * SequencerStorage.cpp — .seq bank serialization (V1, V2, V3, V4 backward-compatible)
+ * SequencerStorage.cpp — .seq bank serialization (V1..V6 backward-compatible)
  */
 
 #include "SequencerInternal.h"
@@ -47,15 +47,17 @@ void Sequencer::getFullDefaultState(uint8_t* buffer, uint32_t *size, uint8_t seq
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         buffer[index++] = 0; // CCDiv Sync
     }
-    // SEQ_VERSION5: Sub 1..6 lengths/dividers + global Scale Quantizer
+    // SEQ_VERSION5: Sub 1..6 lengths/dividers
     for (int s = 0; s < SEQ_SUB_COUNT; s++) {
         buffer[index++] = 16; // subSteps
     }
     for (int s = 0; s < SEQ_SUB_COUNT; s++) {
         buffer[index++] = 1;  // subClockDiv
     }
-    buffer[index++] = 0; // scaleRoot (C)
-    buffer[index++] = 0; // scaleType (Off/Chromatic)
+    // SEQ_VERSION6: per-track Scale Quantizer (1 byte per track, M8 nibble packing)
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        buffer[index++] = 0; // Off/Chromatic
+    }
 
     *size = index;
 }
@@ -97,15 +99,17 @@ void Sequencer::getFullState(uint8_t* buffer, uint32_t *size) {
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         buffer[index++] = getMotionClockDiv(t);
     }
-    // SEQ_VERSION5: Sub 1..6 lengths/dividers + global Scale Quantizer
+    // SEQ_VERSION5: Sub 1..6 lengths/dividers
     for (int s = 0; s < SEQ_SUB_COUNT; s++) {
         buffer[index++] = getSubSteps(s);
     }
     for (int s = 0; s < SEQ_SUB_COUNT; s++) {
         buffer[index++] = getSubClockDiv(s);
     }
-    buffer[index++] = getScaleRoot();
-    buffer[index++] = getScaleType();
+    // SEQ_VERSION6: per-track Scale Quantizer (1 byte per track, M8 nibble packing)
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        buffer[index++] = getTrackScalePacked((uint8_t) t);
+    }
 
     *size = index;
 }
@@ -115,8 +119,9 @@ void Sequencer::setFullState(uint8_t* buffer) {
         setSubSteps(s, 16);
         setSubClockDiv(s, 1);
     }
-    setScaleRoot(0);
-    setScaleType(0);
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        setTrackScalePacked((uint8_t) t, 0);
+    }
 
     SEQ_VERSION version = (SEQ_VERSION) buffer[0];
     switch (version) {
@@ -134,6 +139,9 @@ void Sequencer::setFullState(uint8_t* buffer) {
         break;
     case SEQ_VERSION5:
         loadStateVersion5(buffer);
+        break;
+    case SEQ_VERSION6:
+        loadStateVersion6(buffer);
         break;
     }
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
@@ -211,7 +219,7 @@ void Sequencer::loadStateVersion2(uint8_t* buffer) {
     }
 }
 
-void Sequencer::loadStateVersion3(uint8_t* buffer) {
+uint32_t Sequencer::loadStateCommonV3(uint8_t* buffer) {
     uint32_t index = 1; // skip VERSION
     for (int s = 0; s < 12; s++) {
         sequenceName_[s] = buffer[index++];
@@ -242,43 +250,20 @@ void Sequencer::loadStateVersion3(uint8_t* buffer) {
     }
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         setMotionSteps(t, buffer[index++]);
+    }
+    return index;
+}
+
+void Sequencer::loadStateVersion3(uint8_t* buffer) {
+    (void) loadStateCommonV3(buffer);
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         setNoteClockDiv(t, 1);
         setMotionClockDiv(t, 0);
     }
 }
 
 void Sequencer::loadStateVersion4(uint8_t* buffer) {
-    uint32_t index = 1; // skip VERSION
-    for (int s = 0; s < 12; s++) {
-        sequenceName_[s] = buffer[index++];
-    }
-    setExternalClock(buffer[index++] == 1);
-
-    uint8_t tempoUint8[4];
-    for (int i = 0; i < 4; i++) {
-        tempoUint8[i] = buffer[index++];
-    }
-    setTempo(*((float*) tempoUint8));
-
-    lastFreeAction_ = *((uint16_t*) &buffer[index]);
-    index += sizeof(uint16_t);
-    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        stepUniqueValue_[t] = *((uint16_t*) (&buffer[index]));
-        index += sizeof(uint16_t);
-        instrumentTimerMask_[t] = *((uint16_t*) (&buffer[index]));
-        index += sizeof(uint16_t);
-        seqActivated_[t] = (buffer[index++] == 1);
-        recording_[t] = (buffer[index++] == 1);
-        muted_[t] = (buffer[index++] == 1);
-        instrumentStepSeq_[t] = buffer[index++];
-        actions[t * 2 + 1].when = MAX_TIME;
-    }
-    for (int s = 0; s < NUMBER_OF_STEP_SEQUENCES; s++) {
-        stepActivated_[s] = (buffer[index++] == 1);
-    }
-    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        setMotionSteps(t, buffer[index++]);
-    }
+    uint32_t index = loadStateCommonV3(buffer);
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         setNoteClockDiv(t, buffer[index++]);
     }
@@ -288,37 +273,7 @@ void Sequencer::loadStateVersion4(uint8_t* buffer) {
 }
 
 void Sequencer::loadStateVersion5(uint8_t* buffer) {
-    uint32_t index = 1; // skip VERSION
-    for (int s = 0; s < 12; s++) {
-        sequenceName_[s] = buffer[index++];
-    }
-    setExternalClock(buffer[index++] == 1);
-
-    uint8_t tempoUint8[4];
-    for (int i = 0; i < 4; i++) {
-        tempoUint8[i] = buffer[index++];
-    }
-    setTempo(*((float*) tempoUint8));
-
-    lastFreeAction_ = *((uint16_t*) &buffer[index]);
-    index += sizeof(uint16_t);
-    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        stepUniqueValue_[t] = *((uint16_t*) (&buffer[index]));
-        index += sizeof(uint16_t);
-        instrumentTimerMask_[t] = *((uint16_t*) (&buffer[index]));
-        index += sizeof(uint16_t);
-        seqActivated_[t] = (buffer[index++] == 1);
-        recording_[t] = (buffer[index++] == 1);
-        muted_[t] = (buffer[index++] == 1);
-        instrumentStepSeq_[t] = buffer[index++];
-        actions[t * 2 + 1].when = MAX_TIME;
-    }
-    for (int s = 0; s < NUMBER_OF_STEP_SEQUENCES; s++) {
-        stepActivated_[s] = (buffer[index++] == 1);
-    }
-    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        setMotionSteps(t, buffer[index++]);
-    }
+    uint32_t index = loadStateCommonV3(buffer);
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         setNoteClockDiv(t, buffer[index++]);
     }
@@ -331,8 +286,31 @@ void Sequencer::loadStateVersion5(uint8_t* buffer) {
     for (int s = 0; s < SEQ_SUB_COUNT; s++) {
         setSubClockDiv(s, buffer[index++]);
     }
-    setScaleRoot(buffer[index++]);
-    setScaleType(buffer[index++]);
+    uint8_t legacyRoot = buffer[index++];
+    uint8_t legacyType = buffer[index++];
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        setScaleRoot((uint8_t) t, legacyRoot);
+        setScaleType((uint8_t) t, legacyType);
+    }
+}
+
+void Sequencer::loadStateVersion6(uint8_t* buffer) {
+    uint32_t index = loadStateCommonV3(buffer);
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        setNoteClockDiv(t, buffer[index++]);
+    }
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        setMotionClockDiv(t, buffer[index++]);
+    }
+    for (int s = 0; s < SEQ_SUB_COUNT; s++) {
+        setSubSteps(s, buffer[index++]);
+    }
+    for (int s = 0; s < SEQ_SUB_COUNT; s++) {
+        setSubClockDiv(s, buffer[index++]);
+    }
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        setTrackScalePacked((uint8_t) t, buffer[index++]);
+    }
 }
 
 const char* Sequencer::getSequenceNameInBuffer(char* buffer) {
@@ -343,6 +321,7 @@ const char* Sequencer::getSequenceNameInBuffer(char* buffer) {
     case SEQ_VERSION3:
     case SEQ_VERSION4:
     case SEQ_VERSION5:
+    case SEQ_VERSION6:
         return buffer + 1;
     }
     return "##";

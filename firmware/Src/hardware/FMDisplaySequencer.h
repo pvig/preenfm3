@@ -76,11 +76,7 @@ public:
     }
 
 
-    void refreshInstrument(int instrument) {
-        if (seqMode_ == SEQ_MODE_NORMAL || seqMode_ == SEQ_MODE_MUTE) {
-            refresh(14 - instrument, 14 - instrument);
-        }
-    }
+    void refreshInstrument(int instrument);
 
     void refreshActivated() {
         if (seqMode_ == SEQ_MODE_NORMAL || seqMode_ == SEQ_MODE_MUTE) {
@@ -122,7 +118,6 @@ private:
     void encoderTurnedCC(int instrument, int encoder, int ticks);
     void tempoClickPerf();
     void tempoClickCC();
-    void drawEncoderHints();
     bool refreshSequence(int instrument);
     void clearSequence(int start, int end);
     void newNoteInSequence(int instrument, int start, int end, bool moreThanOneNote);

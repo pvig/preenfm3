@@ -15,11 +15,6 @@
 #define MOTION_PLATEAU_TICKS  64
 #define MOTION_CC_SUSTAIN     64
 
-#define SEQ_SUB_COUNT          6
-#define SEQ_STEP_SUB_BASE    128u  // values[3] = 128..133 encodes Hyperstep Sub1..Sub6 (values[2] = 64 + transpose)
-#define SEQ_SUB_TRANSP_ZERO   64u
-#define SEQ_SCALE_COUNT       10   // 0=Chrom, 1=Maj, 2=Min, 3=Dor, 4=Phr, 5=Lyd, 6=Mix, 7=HMin, 8=PMin, 9=PMaj
-
 struct MotionRecSlot {
     uint8_t  active;
     uint8_t  instrument;
@@ -54,8 +49,8 @@ struct SeqExtraState {
     uint32_t          absTick;
     uint32_t          motionTickClock;
     uint8_t           motionSteps[NUMBER_OF_TIMBRES];          // 0 = Sync to NoteSteps, 1..64 = independent
-    uint8_t           noteClockDiv[NUMBER_OF_TIMBRES];         // 1..8 (/1../8)
-    uint8_t           motionClockDiv[NUMBER_OF_TIMBRES];       // 0 = Sync to noteClockDiv, 1..8 = independent
+    uint8_t           noteClockDiv[NUMBER_OF_TIMBRES];         // 1..32 (/1../32)
+    uint8_t           motionClockDiv[NUMBER_OF_TIMBRES];       // 0 = Sync to noteClockDiv, 1..32 = independent
     uint8_t           keyTransposeEnabled[NUMBER_OF_TIMBRES];  // 0/1 per track
     uint8_t           motionSustainActive[NUMBER_OF_TIMBRES];
     uint16_t          motionLastTimer[NUMBER_OF_TIMBRES];
@@ -70,9 +65,8 @@ struct SeqExtraState {
     uint32_t          activeSubStartTick[NUMBER_OF_TIMBRES];
     uint8_t           activeSubIndex[NUMBER_OF_TIMBRES];
     uint16_t          activeSubLastUnique[NUMBER_OF_TIMBRES];
-    // Global Scale Quantizer
-    uint8_t           scaleRoot;                               // 0..11 (C..B)
-    uint8_t           scaleType;                               // 0=Off/Chromatic, 1..9=scales
+    // Per-track Scale Quantizer (1 byte per track, M8 nibble packing: high nibble = root 0..11, low nibble = scaleType 0..9)
+    uint8_t           trackScale[NUMBER_OF_TIMBRES];
     MotionRecSlot     recSlots[MOTION_MAX_REC_SLOTS];
     MotionPlaySegment playSlots[MOTION_MAX_PLAY_SLOTS];
 };

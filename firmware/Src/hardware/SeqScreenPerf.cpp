@@ -1,10 +1,180 @@
 /*
- * SeqScreenPerf.cpp — 6-track Performance overview & Quick Mute 1..6 screen
+ * SeqScreenPerf.cpp — Clean 6-track Performance overview, Track Detail (6-box), & Quick Mute 1..6
  */
 
 #include "FMDisplaySequencerInternal.h"
 
+static void drawTrackBoxLabels(TftDisplay *tft) {
+    tft->setCharBackgroundColor(COLOR_BLACK);
+    tft->setCharColor(COLOR_LIGHT_GRAY);
+    tft->setCursorInPixel(6,   Y_START_SEQ + 32); seqPrintSmallStr(tft, "NLen");
+    tft->setCursorInPixel(86,  Y_START_SEQ + 32); seqPrintSmallStr(tft, "NDiv");
+    tft->setCursorInPixel(166, Y_START_SEQ + 32); seqPrintSmallStr(tft, "KTrp");
+    tft->setCursorInPixel(6,   Y_START_SEQ + 90); seqPrintSmallStr(tft, "CCLen");
+    tft->setCursorInPixel(86,  Y_START_SEQ + 90); seqPrintSmallStr(tft, "Root");
+    tft->setCursorInPixel(166, Y_START_SEQ + 90); seqPrintSmallStr(tft, "Scale");
+}
+
+static void drawTrackValNLen(TftDisplay *tft, Sequencer *seq, int instrument) {
+    tft->fillArea(6, Y_START_SEQ + 46, 56, 20, COLOR_BLACK);
+    tft->setCharBackgroundColor(COLOR_BLACK);
+    tft->setCursorInPixel(6, Y_START_SEQ + 46);
+    tft->setCharColor(COLOR_WHITE);
+    tft->print((int) seq->getNoteSteps(instrument));
+}
+
+static void drawTrackValNDiv(TftDisplay *tft, Sequencer *seq, int instrument) {
+    tft->fillArea(86, Y_START_SEQ + 46, 56, 20, COLOR_BLACK);
+    tft->setCharBackgroundColor(COLOR_BLACK);
+    tft->setCursorInPixel(86, Y_START_SEQ + 46);
+    tft->setCharColor(COLOR_GREEN);
+    tft->print('/');
+    tft->print((int) seq->getNoteClockDiv(instrument));
+}
+
+static void drawTrackValKTrp(TftDisplay *tft, Sequencer *seq, int instrument) {
+    tft->fillArea(166, Y_START_SEQ + 46, 68, 20, COLOR_BLACK);
+    tft->setCharBackgroundColor(COLOR_BLACK);
+    bool kTrp = seq->isKeyTranspose((uint8_t) instrument);
+    int8_t trp = seq->getTranspose((uint8_t) instrument);
+    tft->setCursorInPixel(166, Y_START_SEQ + 46);
+    if (kTrp) {
+        tft->setCharColor(COLOR_CYAN);
+        tft->print("On");
+        if (trp != 0) {
+            tft->setCharColor(COLOR_YELLOW);
+            tft->setCursorInPixel(194, Y_START_SEQ + 50);
+            if (trp > 0) tft->printSmallChar('+');
+            seqPrintSmallInt(tft, (int) trp);
+        }
+    } else {
+        tft->setCharColor(COLOR_GRAY);
+        tft->print("Off");
+    }
+}
+
+static void drawTrackValCCLen(TftDisplay *tft, Sequencer *seq, int instrument) {
+    tft->fillArea(6, Y_START_SEQ + 104, 56, 20, COLOR_BLACK);
+    tft->setCharBackgroundColor(COLOR_BLACK);
+    uint8_t mSteps = seq->getMotionSteps(instrument);
+    tft->setCursorInPixel(6, Y_START_SEQ + 104);
+    if (mSteps == 0) {
+        tft->setCharColor(COLOR_GRAY);
+        tft->print("Sync");
+    } else {
+        tft->setCharColor(COLOR_CYAN);
+        tft->print((int) mSteps);
+    }
+}
+
+static void drawTrackValRootScale(TftDisplay *tft, Sequencer *seq, int instrument) {
+    uint8_t rt = seq->getScaleRoot((uint8_t) instrument) % 12;
+    uint8_t st = seq->getScaleType((uint8_t) instrument);
+    tft->fillArea(86, Y_START_SEQ + 104, 146, 20, COLOR_BLACK);
+    tft->setCharBackgroundColor(COLOR_BLACK);
+    tft->setCursorInPixel(86, Y_START_SEQ + 104);
+    tft->setCharColor(st == 0 ? COLOR_GRAY : COLOR_YELLOW);
+    tft->print(seqNoteNames[rt]);
+
+    tft->setCursorInPixel(166, Y_START_SEQ + 104);
+    if (st == 0 || st >= SEQ_SCALE_COUNT) {
+        tft->setCharColor(COLOR_GRAY);
+        tft->print("Off");
+    } else {
+        tft->setCharColor(COLOR_CYAN);
+        tft->print(seqScaleNames[st]);
+    }
+}
+
 void FMDisplaySequencer::refreshPerfScreenByStep(int instrument, int &refreshStatus, int &endRefreshStatus) {
+    if (seqMode_ == SEQ_MODE_NORMAL && seqUi.viewingTrack) {
+        switch (refreshStatus) {
+            case 16:
+                tft_->fillArea(2, Y_START_SEQ + 2, 236, 166, COLOR_BLACK);
+                tft_->fillArea(6, Y_START_SEQ + 20, 228, 1, COLOR_DARK_YELLOW);
+                drawTrackBoxLabels(tft_);
+                break;
+            case 15: {
+                // Header: "Seq 1 ->Ch1" + timbre name
+                tft_->fillArea(2, Y_START_SEQ + 2, 236, 16, COLOR_BLACK);
+                tft_->setCharBackgroundColor(COLOR_BLACK);
+                tft_->setCharColor(COLOR_YELLOW);
+                tft_->setCursorInPixel(6, Y_START_SEQ + 4);
+                seqPrintSmallStr(tft_, "Seq ");
+                seqPrintSmallInt(tft_, instrument + 1);
+
+                uint8_t srcCh = synthState_->mixerState.instrumentState_[instrument].midiChannel;
+                tft_->setCursorInPixel(44, Y_START_SEQ + 4);
+                tft_->setCharColor(COLOR_LIGHT_GRAY);
+                seqPrintSmallStr(tft_, "->");
+                seqPrintMidiChannel(tft_, srcCh, false);
+
+                tft_->setCursorInPixel(126, Y_START_SEQ + 4);
+                tft_->setCharColor(COLOR_WHITE);
+                const char *tName = synthState_->getTimbreName(instrument);
+                for (int c = 0; c < 12 && tName[c] != '\0'; c++) {
+                    tft_->printSmallChar(tName[c]);
+                }
+                break;
+            }
+            case 14:
+                drawTrackValNLen(tft_, sequencer_, instrument);
+                drawTrackValNDiv(tft_, sequencer_, instrument);
+                drawTrackValKTrp(tft_, sequencer_, instrument);
+                break;
+            case 13:
+                drawTrackValCCLen(tft_, sequencer_, instrument);
+                drawTrackValRootScale(tft_, sequencer_, instrument);
+                break;
+            case 12: {
+                // Bottom status strip
+                tft_->fillArea(6, Y_START_SEQ + 148, 228, 14, COLOR_BLACK);
+                tft_->setCharBackgroundColor(COLOR_BLACK);
+
+                bool stepAct = sequencer_->isStepActivated(instrument);
+                tft_->setCursorInPixel(6, Y_START_SEQ + 150);
+                tft_->setCharColor(stepAct ? COLOR_CYAN : COLOR_DARK_GRAY);
+                tft_->printSmallChar((char) 127);
+
+                uint8_t mState = seqGetMotionVisualState(sequencer_, (uint8_t) instrument);
+                tft_->setCursorInPixel(18, Y_START_SEQ + 150);
+                tft_->setCharColor(mState == 2 ? COLOR_RED : (mState == 1 ? COLOR_CYAN : COLOR_DARK_GRAY));
+                seqPrintSmallStr(tft_, "CC");
+
+                tft_->setCursorInPixel(46, Y_START_SEQ + 150);
+                if (sequencer_->isMuted(instrument)) {
+                    tft_->setCharColor(COLOR_GRAY);
+                    seqPrintSmallStr(tft_, "Muted");
+                } else if (sequencer_->isRecording(instrument)) {
+                    tft_->setCharColor(COLOR_RED);
+                    seqPrintSmallStr(tft_, "RecCC");
+                } else {
+                    tft_->setCharColor(COLOR_GREEN);
+                    seqPrintSmallStr(tft_, "Active");
+                }
+
+                tft_->setCursorInPixel(164, Y_START_SEQ + 150);
+                tft_->setCharColor(COLOR_LIGHT_GRAY);
+                seqPrintSmallStr(tft_, "B1:Back");
+
+                // Skip empty cases 11..9 when continuing to case 8 (clear hints) & 6 (B1)
+                if (endRefreshStatus < 9) {
+                    refreshStatus = 9;
+                }
+                break;
+            }
+            default:
+                break;
+        }
+
+        if (refreshStatus == endRefreshStatus) {
+            endRefreshStatus = 0;
+            refreshStatus = 0;
+        }
+        return;
+    }
+
+    // Clean, airy 6-track Perf overview
     switch (refreshStatus) {
         case 16:
             tft_->fillArea(2, Y_START_SEQ + 2, 236, 166, COLOR_BLACK);
@@ -42,7 +212,7 @@ void FMDisplaySequencer::refreshPerfScreenByStep(int instrument, int &refreshSta
 
             tft_->setCharColor(inst == instrument ? COLOR_YELLOW : COLOR_LIGHT_GRAY);
             tft_->setCursorInPixel(X_PERF_NAME, yRow);
-            tft_->print(synthState_->getTimbreName(inst), 5);
+            tft_->print(synthState_->getTimbreName(inst), 8);
 
             tft_->setCursorInPixel(X_PERF_REC, yRow);
             tft_->setCharColor(sequencer_->isRecording(inst) ? COLOR_RED : COLOR_GRAY);
@@ -52,47 +222,17 @@ void FMDisplaySequencer::refreshPerfScreenByStep(int instrument, int &refreshSta
             tft_->setCharColor(sequencer_->isMuted(inst) ? COLOR_GRAY : COLOR_GREEN);
             tft_->print((char) 144);
 
-            // Clear length + clock div + transpose area (130..210)
-            tft_->fillArea(130, yRow, 81, 16, COLOR_BLACK);
-            uint8_t nSteps = sequencer_->getNoteSteps(inst);
-            uint8_t mSteps = sequencer_->getMotionSteps(inst);
-            tft_->setCursorInPixel(130, yRow + 2);
-            tft_->setCharColor(COLOR_WHITE);
-            seqPrintSmallInt(tft_, nSteps);
-            if (mSteps > 0) {
+            // Discreet KTrp indicator (only shown when Key Transpose is active on this track)
+            tft_->fillArea(X_PERF_KTRP, yRow, 32, 16, COLOR_BLACK);
+            if (sequencer_->isKeyTranspose(inst)) {
+                tft_->setCursorInPixel(X_PERF_KTRP, yRow + 2);
                 tft_->setCharColor(COLOR_CYAN);
-                tft_->printSmallChar('/');
-                seqPrintSmallInt(tft_, mSteps);
-            } else {
-                tft_->setCharColor(COLOR_GRAY);
-                tft_->printSmallChar('s');
-            }
-
-            uint8_t nDiv = sequencer_->getNoteClockDiv(inst);
-            if (nDiv > 1) {
-                tft_->setCursorInPixel(166, yRow + 2);
-                tft_->setCharColor(COLOR_GREEN);
-                tft_->printSmallChar('/');
-                seqPrintSmallInt(tft_, nDiv);
-            }
-
-            int8_t trp = sequencer_->getTranspose(inst);
-            bool kTrp = sequencer_->isKeyTranspose(inst);
-            if (kTrp || trp != 0) {
-                int trpX = (nDiv >= 10) ? 189 : (nDiv > 1 ? 182 : (kTrp ? 174 : 179));
-                tft_->setCursorInPixel(trpX, yRow + 2);
-                if (kTrp) {
-                    tft_->setCharColor(COLOR_CYAN);
-                    tft_->printSmallChar('K');
-                }
-                if (trp != 0 || nDiv <= 1) {
-                    if (nDiv < 10) {
-                        tft_->setCharColor(COLOR_YELLOW);
-                        if (trp > 0) {
-                            tft_->printSmallChar('+');
-                        }
-                        seqPrintSmallInt(tft_, trp);
-                    }
+                tft_->printSmallChar('K');
+                int8_t trp = sequencer_->getTranspose(inst);
+                if (trp != 0) {
+                    tft_->setCharColor(COLOR_YELLOW);
+                    if (trp > 0) tft_->printSmallChar('+');
+                    seqPrintSmallInt(tft_, (int) trp);
                 }
             }
 
@@ -115,7 +255,7 @@ void FMDisplaySequencer::noteOn(int instrument, bool show) {
     if (unlikely(*refreshStatusP_ != 0)) {
         return;
     }
-    if (likely(seqMode_ == SEQ_MODE_NORMAL || seqMode_ == SEQ_MODE_MUTE)) {
+    if (likely((seqMode_ == SEQ_MODE_NORMAL && !seqUi.viewingTrack) || seqMode_ == SEQ_MODE_MUTE)) {
         tft_->setCharBackgroundColor(COLOR_BLACK);
         tft_->setCursorInPixel(X_PERF_REC, Y_START_SEQ + 7 + instrument * 27);
         tft_->setCharColor(sequencer_->isRecording(instrument) ? COLOR_RED : COLOR_GRAY);
@@ -124,6 +264,73 @@ void FMDisplaySequencer::noteOn(int instrument, bool show) {
 }
 
 void FMDisplaySequencer::encoderTurnedPerf(int instrument, int encoder, int ticks) {
+    if (seqMode_ == SEQ_MODE_NORMAL && seqUi.viewingTrack) {
+        // Track Detail (6-box page): direct delta redraws per cell (instant, 0 full-screen clears)
+        switch (encoder) {
+            case 0: { // Enc 1: NLen (1..64)
+                int steps = (int) sequencer_->getNoteSteps(instrument) + ticks;
+                if (steps < 1) steps = 1;
+                if (steps > 64) steps = 64;
+                if (steps != (int) sequencer_->getNoteSteps(instrument)) {
+                    sequencer_->setNoteSteps(instrument, (uint8_t) steps);
+                    drawTrackValNLen(tft_, sequencer_, instrument);
+                }
+                break;
+            }
+            case 1: { // Enc 2: NDiv (1..32)
+                int div = (int) sequencer_->getNoteClockDiv(instrument) + (ticks > 0 ? 1 : -1);
+                if (div < 1) div = 1;
+                if (div > 32) div = 32;
+                if (div != (int) sequencer_->getNoteClockDiv(instrument)) {
+                    sequencer_->setNoteClockDiv(instrument, (uint8_t) div);
+                    drawTrackValNDiv(tft_, sequencer_, instrument);
+                }
+                break;
+            }
+            case 2: { // Enc 3: KTrp (Off / On)
+                bool cur = sequencer_->isKeyTranspose((uint8_t) instrument);
+                bool next = (ticks > 0);
+                if (cur != next) {
+                    sequencer_->setKeyTranspose((uint8_t) instrument, next);
+                    drawTrackValKTrp(tft_, sequencer_, instrument);
+                }
+                break;
+            }
+            case 3: { // Enc 4: CCLen (0=Sync, 1..64)
+                int cur = (int) sequencer_->getMotionSteps(instrument);
+                int base = (cur == 0) ? (int) sequencer_->getNoteSteps(instrument) : cur;
+                int mSteps = base + ticks;
+                if (mSteps < 0) mSteps = 0;
+                if (mSteps > 64) mSteps = 64;
+                if (mSteps != cur) {
+                    sequencer_->setMotionSteps(instrument, (uint8_t) mSteps);
+                    drawTrackValCCLen(tft_, sequencer_, instrument);
+                }
+                break;
+            }
+            case 4: { // Enc 5: Per-track Scale Root (C..B)
+                int root = ((int) sequencer_->getScaleRoot((uint8_t) instrument) + (ticks > 0 ? 1 : -1) + 12) % 12;
+                sequencer_->setScaleRoot((uint8_t) instrument, (uint8_t) root);
+                drawTrackValRootScale(tft_, sequencer_, instrument);
+                seqDrawHeaderScale(tft_, sequencer_, instrument);
+                break;
+            }
+            case 5: { // Enc 6: Per-track Scale type (0=Off, 1..SEQ_SCALE_COUNT-1)
+                int st = (int) sequencer_->getScaleType((uint8_t) instrument) + (ticks > 0 ? 1 : -1);
+                if (st < 0) st = 0;
+                if (st >= SEQ_SCALE_COUNT) st = SEQ_SCALE_COUNT - 1;
+                if (st != (int) sequencer_->getScaleType((uint8_t) instrument)) {
+                    sequencer_->setScaleType((uint8_t) instrument, (uint8_t) st);
+                    drawTrackValRootScale(tft_, sequencer_, instrument);
+                    seqDrawHeaderScale(tft_, sequencer_, instrument);
+                }
+                break;
+            }
+        }
+        return;
+    }
+
+    // Perf overview (global transport + selected track scale)
     switch (encoder) {
         case 0: { // Enc 1: Clock (Int / Ext)
             bool isExt = sequencer_->isExternalClockEnabled();
@@ -144,35 +351,19 @@ void FMDisplaySequencer::encoderTurnedPerf(int instrument, int encoder, int tick
             }
             break;
         }
-        case 3: { // Enc 4: NoteLen (1..64 steps)
-            int steps = (int) sequencer_->getNoteSteps(instrument) + ticks;
-            if (steps < 1) steps = 1;
-            if (steps > 64) steps = 64;
-            if (steps != (int) sequencer_->getNoteSteps(instrument)) {
-                sequencer_->setNoteSteps(instrument, (uint8_t) steps);
-                refreshInstrument(instrument);
-            }
+        case 2: { // Enc 3: Per-track Scale Root (C..B)
+            int root = ((int) sequencer_->getScaleRoot((uint8_t) instrument) + (ticks > 0 ? 1 : -1) + 12) % 12;
+            sequencer_->setScaleRoot((uint8_t) instrument, (uint8_t) root);
+            refresh(19, 19);
             break;
         }
-        case 4: { // Enc 5: CCLen (0=Sync, 1..64; leaving Sync starts from NoteSteps +/- 1)
-            int cur = (int) sequencer_->getMotionSteps(instrument);
-            int base = (cur == 0) ? (int) sequencer_->getNoteSteps(instrument) : cur;
-            int mSteps = base + ticks;
-            if (mSteps < 0) mSteps = 0;
-            if (mSteps > 64) mSteps = 64;
-            if (mSteps != cur) {
-                sequencer_->setMotionSteps(instrument, (uint8_t) mSteps);
-                refreshInstrument(instrument);
-            }
-            break;
-        }
-        case 5: { // Enc 6: Transpose (-24..+24)
-            int trp = (int) sequencer_->getTranspose(instrument) + ticks;
-            if (trp < -24) trp = -24;
-            if (trp > 24) trp = 24;
-            if (trp != (int) sequencer_->getTranspose(instrument)) {
-                sequencer_->setTranspose(instrument, (int16_t) trp);
-                refreshInstrument(instrument);
+        case 3: { // Enc 4: Per-track Scale Type (Off, Maj, Min, Dor, Phr, Lyd, Mix, HMn, Pm, PM)
+            int st = (int) sequencer_->getScaleType((uint8_t) instrument) + (ticks > 0 ? 1 : -1);
+            if (st < 0) st = 0;
+            if (st >= SEQ_SCALE_COUNT) st = SEQ_SCALE_COUNT - 1;
+            if (st != (int) sequencer_->getScaleType((uint8_t) instrument)) {
+                sequencer_->setScaleType((uint8_t) instrument, (uint8_t) st);
+                refresh(19, 19);
             }
             break;
         }
@@ -180,6 +371,10 @@ void FMDisplaySequencer::encoderTurnedPerf(int instrument, int encoder, int tick
 }
 
 void FMDisplaySequencer::tempoClickPerf() {
+    if (seqMode_ == SEQ_MODE_NORMAL && seqUi.viewingTrack) {
+        return;
+    }
+
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
         uint8_t mState = seqGetMotionVisualState(sequencer_, (uint8_t) i);
         if (mState != seqUi.motionStatusCache[i]) {

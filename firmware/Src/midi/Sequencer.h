@@ -39,10 +39,16 @@ enum SEQ_VERSION {
     SEQ_VERSION2,
     SEQ_VERSION3,
     SEQ_VERSION4,
-    SEQ_VERSION5
+    SEQ_VERSION5,
+    SEQ_VERSION6
 };
 
-#define SEQ_CURRENT_VERSION SEQ_VERSION5
+#define SEQ_CURRENT_VERSION SEQ_VERSION6
+
+#define SEQ_SUB_COUNT          6
+#define SEQ_STEP_SUB_BASE    128u  // values[3] = 128..133 encodes Hyperstep Sub1..Sub6 (values[2] = 64 + transpose)
+#define SEQ_SUB_TRANSP_ZERO   64u
+#define SEQ_SCALE_COUNT       10   // 0=Chrom, 1=Maj, 2=Min, 3=Dor, 4=Phr, 5=Lyd, 6=Mix, 7=HMin, 8=PMin, 9=PMaj
 
 enum SeqMidiActionType {
     SEQ_ACTION_NONE = 0,
@@ -208,10 +214,12 @@ public:
     void subChangeCurrentNote(int subIdx, int stepCursor, int stepSize, int ticks);
     void subChangeCurrentVelocity(int subIdx, int stepCursor, int stepSize, int ticks);
 
-    uint8_t getScaleRoot() const;
-    void setScaleRoot(uint8_t root);
-    uint8_t getScaleType() const;
-    void setScaleType(uint8_t type);
+    uint8_t getScaleRoot(uint8_t instrument) const;
+    void setScaleRoot(uint8_t instrument, uint8_t root);
+    uint8_t getScaleType(uint8_t instrument) const;
+    void setScaleType(uint8_t instrument, uint8_t type);
+    uint8_t getTrackScalePacked(uint8_t instrument) const;
+    void setTrackScalePacked(uint8_t instrument, uint8_t packed);
 
     bool isExternalClockEnabled() {
         return externalClock_;
@@ -272,9 +280,11 @@ private:
     }
     void loadStateVersion1(uint8_t* buffer);
     void loadStateVersion2(uint8_t* buffer);
+    uint32_t loadStateCommonV3(uint8_t* buffer);
     void loadStateVersion3(uint8_t* buffer);
     void loadStateVersion4(uint8_t* buffer);
     void loadStateVersion5(uint8_t* buffer);
+    void loadStateVersion6(uint8_t* buffer);
     bool createNewNoteIfNeeded(int instrument, int stepCursor, int stepSize);
     bool createNewNoteIfEmpty(int instrument, int stepCursor, int stepSize);
     char sequenceName_[13];
