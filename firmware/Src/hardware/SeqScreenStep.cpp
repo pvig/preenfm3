@@ -12,50 +12,56 @@ static inline int getActiveStepCount(Sequencer *seq, int instrument) {
     return isEditingSub() ? (int) seq->getSubSteps(seqUi.editingSub) : (int) seq->getNoteSteps(instrument);
 }
 
+static void drawStepGridBars(TftDisplay *tft, int totalSubSteps, bool subMode) {
+    uint8_t activeColor = subMode ? COLOR_ORANGE : COLOR_WHITE;
+    for (int m = 0; m < 4; m++) {
+        uint8_t x = X_START_STEP;
+        uint16_t y = Y_START_STEP + m * Y_HEIGHT;
+        int barStart = m * 64;
+        int activeInBar = totalSubSteps - barStart;
+        if (activeInBar < 0) activeInBar = 0;
+        if (activeInBar > 64) activeInBar = 64;
+
+        tft->fillArea(X_START_STEP, y, 192, 2, COLOR_DARK_GRAY);
+        if (activeInBar > 0) {
+            tft->fillArea(X_START_STEP, y, (uint8_t) (activeInBar * 3), 2, activeColor);
+        }
+        for (int b = 0; b < 4; b++) {
+            int x2 = x + b * 48;
+            uint8_t tickColor = ((b * 16) < activeInBar) ? activeColor : COLOR_DARK_GRAY;
+            tft->fillArea(x2, y + 2, 2, 4, tickColor);
+        }
+    }
+}
+
 void FMDisplaySequencer::refreshStepSequencerByStep(int instrument, int &refreshStatus, int &endRefreshStatus) {
     bool subMode = isEditingSub();
 
     switch (refreshStatus) {
         case 16: {
             tft_->fillArea(2, Y_START_SEQ + 2, 236, 166, COLOR_BLACK);
-            int totalSubSteps = getActiveStepCount(sequencer_, instrument) * 4;
-            for (int m = 0; m < 4; m++) {
-                uint8_t x = X_START_STEP;
-                uint16_t y = Y_START_STEP + m * Y_HEIGHT;
-                int barStart = m * 64;
-                int activeInBar = totalSubSteps - barStart;
-                if (activeInBar < 0) activeInBar = 0;
-                if (activeInBar > 64) activeInBar = 64;
-
-                tft_->fillArea(X_START_STEP, y, 192, 2, COLOR_DARK_GRAY);
-                if (activeInBar > 0) {
-                    tft_->fillArea(X_START_STEP, y, (uint8_t) (activeInBar * 3), 2, subMode ? COLOR_ORANGE : COLOR_WHITE);
-                }
-                for (int b = 0; b < 4; b++) {
-                    int x2 = x + b * 48;
-                    uint8_t tickColor = ((b * 16) < activeInBar) ? (subMode ? COLOR_ORANGE : COLOR_WHITE) : COLOR_DARK_GRAY;
-                    tft_->fillArea(x2, y + 2, 2, 4, tickColor);
-                }
-            }
+            drawStepGridBars(tft_, getActiveStepCount(sequencer_, instrument) * 4, subMode);
             break;
         }
         case 15: {
-            // Clear only header row 1 (y+2..y+23) so refresh(15, 15) on NDiv/SDiv never wipes Note/Velo/Sz row!
-            tft_->fillArea(2, Y_START_SEQ + 2, 236, 21, COLOR_BLACK);
+            // Clear title row + Enc 3 (Div) cell only so refresh(15, 15) on Div never wipes Curs/Sz/Note/Velo/Len
+            tft_->fillArea(2, Y_START_SEQ + 2, 236, 15, COLOR_BLACK);
+            tft_->fillArea(166, Y_START_SEQ + 18, 68, 12, COLOR_BLACK);
             tft_->setCharBackgroundColor(COLOR_BLACK);
 
+            // Title row (y+4): "1 ->Ch1 [123]" or "SUB 1" — unified small header across Step & CC
             if (subMode) {
                 tft_->setCharColor(COLOR_ORANGE);
-                tft_->setCursorInPixel(8, Y_START_SEQ + 6);
-                tft_->print("SUB ");
-                tft_->print((int) seqUi.editingSub + 1);
+                tft_->setCursorInPixel(6, Y_START_SEQ + 4);
+                seqPrintSmallStr(tft_, "SUB ");
+                seqPrintSmallInt(tft_, (int) seqUi.editingSub + 1);
             } else {
                 tft_->setCharColor(COLOR_YELLOW);
-                tft_->setCursorInPixel(8, Y_START_SEQ + 6);
-                tft_->print(instrument + 1);
+                tft_->setCursorInPixel(6, Y_START_SEQ + 4);
+                seqPrintSmallInt(tft_, instrument + 1);
 
                 uint8_t srcCh = synthState_->mixerState.instrumentState_[instrument].midiChannel;
-                tft_->setCursorInPixel(20, Y_START_SEQ + 8);
+                tft_->setCursorInPixel(16, Y_START_SEQ + 4);
                 tft_->setCharColor(COLOR_LIGHT_GRAY);
                 seqPrintSmallStr(tft_, "->");
                 seqPrintMidiChannel(tft_, srcCh, false);
@@ -78,33 +84,20 @@ void FMDisplaySequencer::refreshStepSequencerByStep(int instrument, int &refresh
 
             stepCurrentInstrument_ = instrument;
 
-            tft_->setCharColor(COLOR_WHITE);
-            tft_->setCursorInPixel(136, Y_START_SEQ + 8);
-            seqPrintSmallInt(tft_, getActiveStepCount(sequencer_, instrument));
-            tft_->printSmallChar('s');
-
+            // Enc 3 (col 3 = x 166, row 1 = y+18): Div
+            tft_->setCursorInPixel(166, Y_START_SEQ + 18);
+            tft_->setCharColor(COLOR_LIGHT_GRAY);
+            seqPrintSmallStr(tft_, "Div:");
             tft_->setCharColor(COLOR_GREEN);
-            tft_->setCursorInPixel(164, Y_START_SEQ + 8);
             tft_->printSmallChar('/');
             int curDiv = subMode ? (int) sequencer_->getSubClockDiv(seqUi.editingSub)
                                  : (int) sequencer_->getNoteClockDiv(instrument);
             seqPrintSmallInt(tft_, curDiv);
 
-            if (!subMode) {
-                tft_->setCharColor(COLOR_CYAN);
-                int seqNumber = sequencer_->getInstrumentStepSeq(instrument) + 1;
-                tft_->setCursorInPixel(198, Y_START_SEQ + 6);
-                tft_->print('#');
-                tft_->print(seqNumber);
-            }
+            // Unified thin separator at y+42 (matches CC screen)
+            tft_->fillArea(6, Y_START_SEQ + 42, 228, 1, COLOR_DARK_YELLOW);
 
             stepRedrawSequenceIndex_ = 0;
-
-            tft_->setCharColor(COLOR_LIGHT_GRAY);
-            tft_->setCursorInPixel(8, Y_START_SEQ + 25);
-            seqPrintSmallStr(tft_, "Note:");
-            tft_->setCursorInPixel(164, Y_START_SEQ + 25);
-            seqPrintSmallStr(tft_, "Sz:");
             break;
         }
         case 14: {
@@ -125,54 +118,20 @@ void FMDisplaySequencer::refreshStepSequencerByStep(int instrument, int &refresh
             int maxInRow = 64 - (stepCursor_ % 64);
             int drawLen = (stepSize_ < maxInRow) ? stepSize_ : maxInRow;
             tft_->fillArea(x, y - 15, drawLen * 3, 4, COLOR_YELLOW);
-            break;
-        }
-        case 12: {
-            tft_->fillArea(46, Y_START_SEQ + 25, 38, 12, COLOR_BLACK);
-            uint8_t v3 = ((uint8_t *) &stepCurrentData_)[3];
-            if (v3 >= 128 && v3 < 134) {
-                tft_->setCharColor(COLOR_ORANGE);
-                tft_->setCharBackgroundColor(COLOR_BLACK);
-                tft_->setCursorInPixel(46, Y_START_SEQ + 25);
-                seqPrintSmallStr(tft_, "Sub");
-                seqPrintSmallInt(tft_, (int) (v3 - 128) + 1);
-            } else if (v3 > 0) {
-                int octave = ((int) v3 / 12) - 1;
-                int noteIndex = (int) v3 % 12;
-                tft_->setCharColor(COLOR_YELLOW);
-                tft_->setCharBackgroundColor(COLOR_BLACK);
-                tft_->setCursorInPixel(46, Y_START_SEQ + 25);
-                seqPrintSmallStr(tft_, seqNoteNames[noteIndex]);
-                seqPrintSmallInt(tft_, octave);
-            }
-            break;
-        }
-        case 11: {
-            tft_->fillArea(88, Y_START_SEQ + 25, 74, 12, COLOR_BLACK);
-            uint8_t v3 = ((uint8_t *) &stepCurrentData_)[3];
-            uint8_t v2 = ((uint8_t *) &stepCurrentData_)[2];
+
+            // Enc 1 (col 1 = x 6): Curs & Enc 2 (col 2 = x 86): Sz
+            tft_->fillArea(6, Y_START_SEQ + 18, 158, 12, COLOR_BLACK);
             tft_->setCharBackgroundColor(COLOR_BLACK);
-            if (!subMode && v3 >= 128 && v3 < 134) {
-                int trp = (int) v2 - 64;
-                tft_->setCharColor(COLOR_LIGHT_GRAY);
-                tft_->setCursorInPixel(88, Y_START_SEQ + 25);
-                seqPrintSmallStr(tft_, "Trp:");
-                tft_->setCharColor(COLOR_ORANGE);
-                if (trp > 0) tft_->printSmallChar('+');
-                seqPrintSmallInt(tft_, trp);
-            } else {
-                tft_->setCharColor(COLOR_LIGHT_GRAY);
-                tft_->setCursorInPixel(88, Y_START_SEQ + 25);
-                seqPrintSmallStr(tft_, "Velo:");
-                if (v2 > 0 && v3 > 0) {
-                    tft_->setCharColor(COLOR_WHITE);
-                    tft_->setCursorInPixel(126, Y_START_SEQ + 25);
-                    seqPrintSmallInt(tft_, (int) v2);
-                }
-            }
-            tft_->fillArea(188, Y_START_SEQ + 25, 44, 12, COLOR_BLACK);
-            tft_->setCharColor(COLOR_CYAN);
-            tft_->setCursorInPixel(188, Y_START_SEQ + 25);
+            tft_->setCursorInPixel(6, Y_START_SEQ + 18);
+            tft_->setCharColor(COLOR_LIGHT_GRAY);
+            seqPrintSmallStr(tft_, "Curs:");
+            tft_->setCharColor(COLOR_YELLOW);
+            seqPrintSmallInt(tft_, (stepCursor_ / 4) + 1);
+
+            tft_->setCursorInPixel(86, Y_START_SEQ + 18);
+            tft_->setCharColor(COLOR_LIGHT_GRAY);
+            seqPrintSmallStr(tft_, "Sz:");
+            tft_->setCharColor(COLOR_WHITE);
             if (stepSize_ == 1) seqPrintSmallStr(tft_, "1/64");
             else if (stepSize_ == 2) seqPrintSmallStr(tft_, "1/32");
             else if (stepSize_ == 4) seqPrintSmallStr(tft_, "1/16");
@@ -180,6 +139,59 @@ void FMDisplaySequencer::refreshStepSequencerByStep(int instrument, int &refresh
             else if (stepSize_ == 16) seqPrintSmallStr(tft_, "1/4");
             else if (stepSize_ == 32) seqPrintSmallStr(tft_, "1/2");
             else seqPrintSmallStr(tft_, "1bar");
+            break;
+        }
+        case 12: {
+            // Enc 4 (col 1 = x 6): Note / Sub
+            tft_->fillArea(6, Y_START_SEQ + 30, 78, 12, COLOR_BLACK);
+            tft_->setCharBackgroundColor(COLOR_BLACK);
+            tft_->setCursorInPixel(6, Y_START_SEQ + 30);
+            tft_->setCharColor(COLOR_LIGHT_GRAY);
+            seqPrintSmallStr(tft_, "Note:");
+            uint8_t v3 = ((uint8_t *) &stepCurrentData_)[3];
+            if (v3 >= 128 && v3 < 134) {
+                tft_->setCharColor(COLOR_ORANGE);
+                seqPrintSmallStr(tft_, "Sub");
+                seqPrintSmallInt(tft_, (int) (v3 - 128) + 1);
+            } else if (v3 > 0) {
+                int octave = ((int) v3 / 12) - 1;
+                int noteIndex = (int) v3 % 12;
+                tft_->setCharColor(COLOR_YELLOW);
+                seqPrintSmallStr(tft_, seqNoteNames[noteIndex]);
+                seqPrintSmallInt(tft_, octave);
+            }
+            break;
+        }
+        case 11: {
+            // Enc 5 (bottom mid): Velo / Trp
+            tft_->fillArea(84, Y_START_SEQ + 30, 80, 12, COLOR_BLACK);
+            uint8_t v3 = ((uint8_t *) &stepCurrentData_)[3];
+            uint8_t v2 = ((uint8_t *) &stepCurrentData_)[2];
+            tft_->setCharBackgroundColor(COLOR_BLACK);
+            if (!subMode && v3 >= 128 && v3 < 134) {
+                int trp = (int) v2 - 64;
+                tft_->setCharColor(COLOR_LIGHT_GRAY);
+                tft_->setCursorInPixel(86, Y_START_SEQ + 30);
+                seqPrintSmallStr(tft_, "Trp:");
+                tft_->setCharColor(COLOR_ORANGE);
+                if (trp > 0) tft_->printSmallChar('+');
+                seqPrintSmallInt(tft_, trp);
+            } else {
+                tft_->setCharColor(COLOR_LIGHT_GRAY);
+                tft_->setCursorInPixel(86, Y_START_SEQ + 30);
+                seqPrintSmallStr(tft_, "Velo:");
+                if (v2 > 0 && v3 > 0) {
+                    tft_->setCharColor(COLOR_WHITE);
+                    seqPrintSmallInt(tft_, (int) v2);
+                }
+            }
+            // Enc 6 (bottom right): Len
+            tft_->fillArea(166, Y_START_SEQ + 30, 68, 12, COLOR_BLACK);
+            tft_->setCursorInPixel(166, Y_START_SEQ + 30);
+            tft_->setCharColor(COLOR_LIGHT_GRAY);
+            seqPrintSmallStr(tft_, "Len:");
+            tft_->setCharColor(COLOR_WHITE);
+            seqPrintSmallInt(tft_, getActiveStepCount(sequencer_, instrument));
             break;
         }
         default:
@@ -332,7 +344,9 @@ void FMDisplaySequencer::encoderTurnedStep(int instrument, int encoder, int tick
                 if (stepCursor_ >= newMaxSub) {
                     stepCursor_ = (newMaxSub > stepSize_) ? (newMaxSub - stepSize_) : 0;
                 }
-                refresh(16, 11);
+                // Update only the 4 thin bar lines + header/blocks (avoid clearing the full 236x166 area!)
+                drawStepGridBars(tft_, newMaxSub, subMode);
+                refresh(15, 11);
             }
             break;
         }

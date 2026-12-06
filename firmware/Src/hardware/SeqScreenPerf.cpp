@@ -14,9 +14,9 @@ void FMDisplaySequencer::refreshPerfScreenByStep(int instrument, int &refreshSta
             for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
                 uint8_t stepAct = sequencer_->isStepActivated(i) ? 1 : 0;
                 seqUi.activatedCache[i] = stepAct;
-                tft_->setCursorInPixel(8, Y_START_SEQ + 9 + i * 27);
+                tft_->setCursorInPixel(X_PERF_NOTE, Y_START_SEQ + 9 + i * 27);
                 tft_->setCharColor(stepAct ? COLOR_CYAN : COLOR_DARK_GRAY);
-                tft_->printSmallChar('S');
+                tft_->printSmallChar((char) 127); // Small 7x10 eighth-note glyph
             }
             break;
         case 14:
@@ -26,24 +26,23 @@ void FMDisplaySequencer::refreshPerfScreenByStep(int instrument, int &refreshSta
         case 10:
         case 9: {
             uint8_t inst = (uint8_t) (14 - refreshStatus);
+            if (inst == (uint8_t) instrument) {
+                seqUi.lastSelectedInstrument = inst;
+            }
             int yRow = Y_START_SEQ + 7 + inst * 27;
 
             tft_->setCharBackgroundColor(COLOR_BLACK);
             tft_->setCharColor(inst == instrument ? COLOR_YELLOW : COLOR_LIGHT_GRAY);
-            tft_->setCursorInPixel(20, yRow);
+            tft_->setCursorInPixel(X_PERF_NUM, yRow);
             tft_->print(inst + 1);
 
-            tft_->fillArea(34, yRow, 24, 16, COLOR_BLACK);
-            tft_->setCursorInPixel(34, yRow + 2);
+            tft_->fillArea(X_PERF_CH, yRow, 22, 16, COLOR_BLACK);
+            tft_->setCursorInPixel(X_PERF_CH, yRow + 2);
             seqPrintMidiChannel(tft_, synthState_->mixerState.instrumentState_[inst].midiChannel, true);
 
             tft_->setCharColor(inst == instrument ? COLOR_YELLOW : COLOR_LIGHT_GRAY);
-            tft_->setCursorInPixel(58, yRow);
+            tft_->setCursorInPixel(X_PERF_NAME, yRow);
             tft_->print(synthState_->getTimbreName(inst), 5);
-
-            uint8_t mState = seqGetMotionVisualState(sequencer_, inst);
-            seqUi.motionStatusCache[inst] = mState;
-            seqDrawMotionBadge(tft_, inst, mState);
 
             tft_->setCursorInPixel(X_PERF_REC, yRow);
             tft_->setCharColor(sequencer_->isRecording(inst) ? COLOR_RED : COLOR_GRAY);
@@ -53,11 +52,11 @@ void FMDisplaySequencer::refreshPerfScreenByStep(int instrument, int &refreshSta
             tft_->setCharColor(sequencer_->isMuted(inst) ? COLOR_GRAY : COLOR_GREEN);
             tft_->print((char) 144);
 
-            // Clear length + clock div + transpose area (166..236)
-            tft_->fillArea(166, yRow, 70, 16, COLOR_BLACK);
+            // Clear length + clock div + transpose area (130..210)
+            tft_->fillArea(130, yRow, 81, 16, COLOR_BLACK);
             uint8_t nSteps = sequencer_->getNoteSteps(inst);
             uint8_t mSteps = sequencer_->getMotionSteps(inst);
-            tft_->setCursorInPixel(166, yRow + 2);
+            tft_->setCursorInPixel(130, yRow + 2);
             tft_->setCharColor(COLOR_WHITE);
             seqPrintSmallInt(tft_, nSteps);
             if (mSteps > 0) {
@@ -71,7 +70,7 @@ void FMDisplaySequencer::refreshPerfScreenByStep(int instrument, int &refreshSta
 
             uint8_t nDiv = sequencer_->getNoteClockDiv(inst);
             if (nDiv > 1) {
-                tft_->setCursorInPixel(201, yRow + 2);
+                tft_->setCursorInPixel(166, yRow + 2);
                 tft_->setCharColor(COLOR_GREEN);
                 tft_->printSmallChar('/');
                 seqPrintSmallInt(tft_, nDiv);
@@ -80,7 +79,7 @@ void FMDisplaySequencer::refreshPerfScreenByStep(int instrument, int &refreshSta
             int8_t trp = sequencer_->getTranspose(inst);
             bool kTrp = sequencer_->isKeyTranspose(inst);
             if (kTrp || trp != 0) {
-                int trpX = (nDiv >= 10) ? 223 : (nDiv > 1 ? 216 : (kTrp ? 206 : 211));
+                int trpX = (nDiv >= 10) ? 189 : (nDiv > 1 ? 182 : (kTrp ? 174 : 179));
                 tft_->setCursorInPixel(trpX, yRow + 2);
                 if (kTrp) {
                     tft_->setCharColor(COLOR_CYAN);
@@ -96,6 +95,10 @@ void FMDisplaySequencer::refreshPerfScreenByStep(int instrument, int &refreshSta
                     }
                 }
             }
+
+            uint8_t mState = seqGetMotionVisualState(sequencer_, inst);
+            seqUi.motionStatusCache[inst] = mState;
+            seqDrawMotionBadge(tft_, inst, mState);
             break;
         }
         default:
@@ -187,9 +190,9 @@ void FMDisplaySequencer::tempoClickPerf() {
         if (stepAct != seqUi.activatedCache[i]) {
             seqUi.activatedCache[i] = stepAct;
             tft_->setCharBackgroundColor(COLOR_BLACK);
-            tft_->setCursorInPixel(8, Y_START_SEQ + 9 + i * 27);
+            tft_->setCursorInPixel(X_PERF_NOTE, Y_START_SEQ + 9 + i * 27);
             tft_->setCharColor(stepAct ? COLOR_CYAN : COLOR_DARK_GRAY);
-            tft_->printSmallChar('S');
+            tft_->printSmallChar((char) 127);
         }
     }
 
@@ -205,7 +208,7 @@ void FMDisplaySequencer::tempoClickPerf() {
                     seqUi.lastVolume[timbre] = volume;
                     seqUi.lastGainReduction[timbre] = gr;
                     bool isCompressed = synthState_->mixerState.instrumentState_[timbre].compressorType > 0;
-                    tft_->drawLevelMetter(22, Y_START_SEQ + 7 + timbre * 27 + 20, 214, 3, 5, volume, isCompressed, gr);
+                    tft_->drawLevelMetter(X_PERF_NUM, Y_START_SEQ + 7 + timbre * 27 + 20, 230, 3, 5, volume, isCompressed, gr);
                 }
             }
         }

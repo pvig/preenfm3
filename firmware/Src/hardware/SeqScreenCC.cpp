@@ -10,41 +10,71 @@ void FMDisplaySequencer::refreshCCSequencerByStep(int instrument, int &refreshSt
             tft_->fillArea(2, Y_START_SEQ + 2, 236, 166, COLOR_BLACK);
             break;
         case 15: {
-            tft_->fillArea(2, Y_START_SEQ + 2, 236, 38, COLOR_BLACK);
+            tft_->fillArea(2, Y_START_SEQ + 2, 236, 42, COLOR_BLACK);
             tft_->setCharBackgroundColor(COLOR_BLACK);
+
+            // Title row (y+4): unified small header matching Step & SUB screens
             tft_->setCharColor(COLOR_YELLOW);
-            tft_->setCursorInPixel(8, Y_START_SEQ + 6);
-            tft_->print('T');
-            tft_->print(instrument + 1);
-            tft_->print(' ');
-            tft_->print(synthState_->getTimbreName(instrument), 8);
+            tft_->setCursorInPixel(6, Y_START_SEQ + 4);
+            tft_->printSmallChar('T');
+            seqPrintSmallInt(tft_, instrument + 1);
+            tft_->printSmallChar(' ');
+            tft_->setCharColor(COLOR_LIGHT_GRAY);
+            tft_->printSmallChars(synthState_->getTimbreName(instrument), 8);
 
-            tft_->setCursorInPixel(6, Y_START_SEQ + 25);
+            // Row 1 (y+18: Enc 1 = NLen, Enc 2 = CCLen, Enc 3 = Layer)
+            tft_->setCursorInPixel(6, Y_START_SEQ + 18);
+            tft_->setCharColor(COLOR_LIGHT_GRAY);
+            seqPrintSmallStr(tft_, "NLen:");
             tft_->setCharColor(COLOR_WHITE);
-            seqPrintSmallStr(tft_, "Nlen:");
             seqPrintSmallInt(tft_, sequencer_->getNoteSteps(instrument));
-            tft_->setCharColor(COLOR_GREEN);
-            tft_->printSmallChar('/');
-            seqPrintSmallInt(tft_, sequencer_->getNoteClockDiv(instrument));
 
-            tft_->setCursorInPixel(108, Y_START_SEQ + 25);
+            tft_->setCursorInPixel(86, Y_START_SEQ + 18);
+            tft_->setCharColor(COLOR_LIGHT_GRAY);
+            seqPrintSmallStr(tft_, "CCLen:");
             tft_->setCharColor(COLOR_CYAN);
-            seqPrintSmallStr(tft_, "CClen:");
             uint8_t mSteps = sequencer_->getMotionSteps(instrument);
             if (mSteps == 0) {
                 seqPrintSmallStr(tft_, "Sync");
             } else {
                 seqPrintSmallInt(tft_, mSteps);
             }
+
+            tft_->setCursorInPixel(166, Y_START_SEQ + 18);
+            tft_->setCharColor(COLOR_LIGHT_GRAY);
+            seqPrintSmallStr(tft_, "Lyr:");
+            tft_->setCharColor(COLOR_YELLOW);
+            if (seqUi.ccSelectedLayer == 0) {
+                seqPrintSmallStr(tft_, "MW");
+            } else if (seqUi.ccSelectedLayer <= 4) {
+                tft_->printSmallChar('U');
+                seqPrintSmallInt(tft_, (int) seqUi.ccSelectedLayer);
+            } else {
+                seqPrintSmallStr(tft_, "All");
+            }
+
+            // Row 2 (y+30: Enc 4 = NDiv, Enc 5 = CCDiv)
+            tft_->setCursorInPixel(6, Y_START_SEQ + 30);
+            tft_->setCharColor(COLOR_LIGHT_GRAY);
+            seqPrintSmallStr(tft_, "NDiv:");
+            tft_->setCharColor(COLOR_GREEN);
+            tft_->printSmallChar('/');
+            seqPrintSmallInt(tft_, sequencer_->getNoteClockDiv(instrument));
+
+            tft_->setCursorInPixel(86, Y_START_SEQ + 30);
+            tft_->setCharColor(COLOR_LIGHT_GRAY);
+            seqPrintSmallStr(tft_, "CCDiv:");
             tft_->setCharColor(COLOR_GREEN);
             uint8_t mDiv = sequencer_->getMotionClockDiv(instrument);
             if (mDiv == 0) {
-                seqPrintSmallStr(tft_, " =");
+                seqPrintSmallStr(tft_, "Sync");
             } else {
                 tft_->printSmallChar('/');
                 seqPrintSmallInt(tft_, mDiv);
             }
-            tft_->fillArea(6, Y_START_SEQ + 39, 228, 1, COLOR_DARK_YELLOW);
+
+            // Unified thin separator at y+42 (matches Step screen)
+            tft_->fillArea(6, Y_START_SEQ + 42, 228, 1, COLOR_DARK_YELLOW);
             break;
         }
         case 14:
@@ -54,7 +84,7 @@ void FMDisplaySequencer::refreshCCSequencerByStep(int instrument, int &refreshSt
         case 10:
         case 9: {
             uint8_t row = (uint8_t) (14 - refreshStatus); // 0=ModW, 1..4=UserCC1..4, 5=All
-            int y = Y_START_SEQ + 46 + row * 20;
+            int y = Y_START_SEQ + 48 + row * 19;
             bool selected = (row == seqUi.ccSelectedLayer);
             tft_->fillArea(4, y, 232, 16, COLOR_BLACK);
             tft_->setCharBackgroundColor(COLOR_BLACK);
@@ -147,7 +177,7 @@ void FMDisplaySequencer::encoderTurnedCC(int instrument, int encoder, int ticks)
             if (layer > 5) layer = 5;
             if (layer != (int) seqUi.ccSelectedLayer) {
                 seqUi.ccSelectedLayer = (uint8_t) layer;
-                refresh(14, 9);
+                refresh(15, 9);
             }
             break;
         }

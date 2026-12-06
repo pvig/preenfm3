@@ -14,10 +14,15 @@
 
 #define Y_START_SEQ   72
 #define X_START_STEP  24
-#define Y_START_STEP  (Y_START_SEQ + 56)
-#define Y_HEIGHT      30
-#define X_PERF_REC    133
-#define X_PERF_MUTE   151
+#define Y_START_STEP  (Y_START_SEQ + 65)
+#define Y_HEIGHT      28
+#define X_PERF_NUM    6
+#define X_PERF_CH     19
+#define X_PERF_NAME   42
+#define X_PERF_REC    100
+#define X_PERF_MUTE   115
+#define X_PERF_NOTE   213
+#define X_PERF_CC     222
 
 struct SeqUiState {
     uint8_t motionStatusCache[NUMBER_OF_TIMBRES];
@@ -27,6 +32,7 @@ struct SeqUiState {
     uint8_t stepClearAllConfirm;  // 2-click confirmation on B5 in Step screen
     int8_t  editingSub;           // -1 = normal track Step screen, 0..5 = editing Hyperstep Sub1..Sub6
     int     parentStepCursor;     // Saved cursor position when entering Sub editor
+    uint8_t lastSelectedInstrument;
     float   lastVolume[NUMBER_OF_TIMBRES];
     float   lastGainReduction[NUMBER_OF_TIMBRES];
 };
@@ -43,7 +49,7 @@ static inline uint8_t seqGetMotionVisualState(Sequencer *seq, uint8_t inst) {
 
 static inline void seqDrawMotionBadge(TftDisplay *tft, uint8_t inst, uint8_t state) {
     tft->setCharBackgroundColor(COLOR_BLACK);
-    tft->setCursorInPixel(122, Y_START_SEQ + 9 + inst * 27);
+    tft->setCursorInPixel(X_PERF_CC, Y_START_SEQ + 9 + inst * 27);
     if (state == 2) {
         tft->setCharColor(COLOR_RED);
     } else if (state == 1) {
@@ -51,7 +57,8 @@ static inline void seqDrawMotionBadge(TftDisplay *tft, uint8_t inst, uint8_t sta
     } else {
         tft->setCharColor(COLOR_DARK_GRAY);
     }
-    tft->printSmallChar('M');
+    tft->printSmallChar('C');
+    tft->printSmallChar('C');
 }
 
 static inline void seqFormatCCNumber(char *buf, uint8_t cc) {
