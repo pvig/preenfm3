@@ -165,11 +165,25 @@ void Sequencer::insertNote(uint8_t instrument, uint8_t note, uint8_t velocity) {
     }
 
     if (velocity > 0) {
-        if (stepNumberOfNotesOn_ < 5) {
-            if (stepNumberOfNotesOn_ == 0) {
-                tmpStepValue_.values[2] = velocity;
+        if (stepNumberOfNotesOn_ == 0) {
+            tmpStepValue_.full = 0l;
+            tmpStepValue_.values[2] = velocity;
+        }
+        // Avoid duplicating a pitch already captured in this step
+        bool alreadyPresent = false;
+        int freeSlot = -1;
+        for (int n = 0; n < 5; n++) {
+            uint8_t v = tmpStepValue_.values[3 + n];
+            if (v == note) {
+                alreadyPresent = true;
+                break;
             }
-            tmpStepValue_.values[3 + stepNumberOfNotesOn_] = note;
+            if (v == 0 && freeSlot < 0) {
+                freeSlot = n;
+            }
+        }
+        if (!alreadyPresent && freeSlot >= 0) {
+            tmpStepValue_.values[3 + freeSlot] = note;
         }
         stepNumberOfNotesOn_++;
     } else {

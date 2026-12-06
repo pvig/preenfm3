@@ -101,15 +101,15 @@ void Sequencer::processStepTrack(int instrument, uint16_t endTimer) {
         return;
     }
 
-    // Normal note or empty step: stop any active Hyperstep on this track
+    // Normal note(s) or empty step: stop any active Hyperstep on this track
     seqExtra.activeSub[instrument] = 0xFFu;
 
-    if (v3 > 0) {
-        uint8_t vel = stepNotes[seqNumber][currentIndex].values[2];
+    uint8_t vel = stepNotes[seqNumber][currentIndex].values[2];
+    if (vel > 0) {
         int emitted = 0;
-        for (int n = 0; n < 5 && stepNotes[seqNumber][currentIndex].values[3 + n] != 0; n++) {
+        for (int n = 0; n < 5; n++) {
             uint8_t raw = stepNotes[seqNumber][currentIndex].values[3 + n];
-            if (raw >= SEQ_STEP_SUB_BASE) {
+            if (raw == 0 || raw >= SEQ_STEP_SUB_BASE) {
                 continue;
             }
             uint8_t pitch = applyTrackPitch((uint8_t) instrument, raw, 0);
@@ -152,14 +152,13 @@ void Sequencer::processSubTrack(int instrument) {
 
     emitTrackNoteOff((uint8_t) instrument);
 
-    uint8_t v3 = stepNotes[subSeqSlot][curIdx].values[3];
-    if (v3 > 0 && v3 < SEQ_STEP_SUB_BASE) {
-        uint8_t vel = stepNotes[subSeqSlot][curIdx].values[2];
+    uint8_t vel = stepNotes[subSeqSlot][curIdx].values[2];
+    if (vel > 0) {
         int8_t subTrp = seqExtra.activeSubTranspose[instrument];
         int emitted = 0;
-        for (int n = 0; n < 5 && stepNotes[subSeqSlot][curIdx].values[3 + n] != 0; n++) {
+        for (int n = 0; n < 5; n++) {
             uint8_t raw = stepNotes[subSeqSlot][curIdx].values[3 + n];
-            if (raw >= SEQ_STEP_SUB_BASE) {
+            if (raw == 0 || raw >= SEQ_STEP_SUB_BASE) {
                 continue;
             }
             uint8_t pitch = applyTrackPitch((uint8_t) instrument, raw, subTrp);
@@ -585,4 +584,115 @@ void Sequencer::subChangeCurrentVelocity(int subIdx, int stepCursor, int stepSiz
     }
     displaySequencer_->updateCurrentData();
     displaySequencer_->refresh(11, 11);
+}
+
+void Sequencer::changeStepNoteSlot(int instrument, int subIdx, int stepCursor, int stepSize, int noteSlot, int ticks) {
+    if (noteSlot < 0 || noteSlot >= 5 || stepCursor < 0 || stepCursor >= 256) {
+        return;
+    }
+    bool isSub = (subIdx >= 0 && subIdx < SEQ_SUB_COUNT);
+    int seqSlot = isSub ? (NUMBER_OF_TIMBRES + subIdx) : instrumentStepSeq_[instrument];
+
+    uint8_t cur = stepNotes[seqSlot][stepCursor].values[3 + noteSlot];
+    if (cur >= SEQ_STEP_SUB_BASE) {
+        // Convert Hyperstep cell to empty before editing as a normal note
+        cur = 0;
+    }
+
+    int newNote;
+    if (cur == 0) {
+        if (ticks <= 0) {
+            return;
+        }
+        // Start from a musical chord interval above the highest existing note on this step, or C4 (60)
+        int ref = 0;
+        for (int n = 0; n < 5; n++) {
+            uint8_t v = stepNotes[seqSlot][stepCursor].values[3 + n];
+            if (v > 0 && v < SEQ_STEP_SUB_BASE && (int) v > ref) {
+                ref = (int) v;
+            }
+        }
+        newNote = (ref > 0) ? (ref + 3) : 60;
+        if (newNote > 127) newNote = 127;
+    } else {
+        newNote = (int) cur + ticks;
+        if (newNote <= 0) newNote = 0;
+        else if (newNote > 127) newNote = 127;
+    }
+
+    // Ensure a valid unique id and velocity when activating a step
+    uint16_t uid = stepNotes[seqSlot][stepCursor].unique;
+    bool needNewUid = (uid == 0);
+    if (!needNewUid && stepCursor > 0 && stepNotes[seqSlot][stepCursor - 1].unique == uid) {
+        needNewUid = true;
+    }
+    if (!needNewUid && (stepCursor + stepSize) <= 255 && stepNotes[seqSlot][stepCursor + stepSize].unique == uid) {
+        needNewUid = true;
+    }
+    if (needNewUid) {
+        int uidIdx = isSub ? subIdx : instrument;
+        uid = stepUniqueValue_[uidIdx]++;
+        if (uid == 0) uid = stepUniqueValue_[uidIdx]++;
+    }
+
+    uint8_t vel = stepNotes[seqSlot][stepCursor].values[2];
+    if (vel == 0 && newNote > 0) {
+        vel = 100;
+    }
+
+    bool anyNoteLeft = false;
+    for (int n = 0; n < 5; n++) {
+        uint8_t v = (n == noteSlot) ? (uint8_t) newNote : stepNotes[seqSlot][stepCursor].values[3 + n];
+        if (v > 0 && v < SEQ_STEP_SUB_BASE) {
+            anyNoteLeft = true;
+        }
+    }
+
+    for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
+        if (!anyNoteLeft) {
+            stepNotes[seqSlot][s].full = 0l;
+            stepNotes[seqSlot][s].unique = uid;
+        } else {
+            if (stepNotes[seqSlot][s].values[3] >= SEQ_STEP_SUB_BASE) {
+                stepNotes[seqSlot][s].full = 0l;
+            }
+            stepNotes[seqSlot][s].unique = uid;
+            stepNotes[seqSlot][s].values[2] = vel;
+            stepNotes[seqSlot][s].values[3 + noteSlot] = (uint8_t) newNote;
+        }
+    }
+
+    if (!isSub && anyNoteLeft && unlikely(!stepActivated_[seqSlot])) {
+        stepActivated_[seqSlot] = true;
+    }
+    displaySequencer_->updateCurrentData();
+}
+
+void Sequencer::changeStepVelocity(int instrument, int subIdx, int stepCursor, int stepSize, int ticks) {
+    if (stepCursor < 0 || stepCursor >= 256) {
+        return;
+    }
+    bool isSub = (subIdx >= 0 && subIdx < SEQ_SUB_COUNT);
+    int seqSlot = isSub ? (NUMBER_OF_TIMBRES + subIdx) : instrumentStepSeq_[instrument];
+
+    bool anyNote = false;
+    for (int n = 0; n < 5; n++) {
+        uint8_t v = stepNotes[seqSlot][stepCursor].values[3 + n];
+        if (v > 0 && v < SEQ_STEP_SUB_BASE) {
+            anyNote = true;
+            break;
+        }
+    }
+    if (!anyNote) {
+        return;
+    }
+
+    int newVel = (int) stepNotes[seqSlot][stepCursor].values[2] + ticks;
+    if (newVel < 1) newVel = 1;
+    else if (newVel > 127) newVel = 127;
+
+    for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
+        stepNotes[seqSlot][s].values[2] = (uint8_t) newVel;
+    }
+    displaySequencer_->updateCurrentData();
 }

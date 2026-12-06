@@ -113,9 +113,6 @@ void Synth::noteOn(int timbre, char note, char velocity) {
     if (sequencer_->handleKeyTransposeNote((uint8_t) timbre, (uint8_t) note, true)) {
         return;
     }
-    if (synthState_->fullState.synthMode == SYNTH_MODE_SEQUENCER) {
-        sequencer_->insertNote(timbre, note, velocity);
-    }
     timbres_[timbre].noteOn(note, velocity);
 
 }
@@ -123,9 +120,6 @@ void Synth::noteOn(int timbre, char note, char velocity) {
 void Synth::noteOff(int timbre, char note) {
     if (sequencer_->handleKeyTransposeNote((uint8_t) timbre, (uint8_t) note, false)) {
         return;
-    }
-    if (synthState_->fullState.synthMode == SYNTH_MODE_SEQUENCER) {
-        sequencer_->insertNote(timbre, note, 0);
     }
     timbres_[timbre].noteOff(note);
 }

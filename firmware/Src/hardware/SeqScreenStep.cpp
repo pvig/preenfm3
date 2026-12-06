@@ -34,8 +34,152 @@ static void drawStepGridBars(TftDisplay *tft, int totalSubSteps, bool subMode) {
     }
 }
 
+static void drawStepDetailNoteCell(TftDisplay *tft, int x, int y, const char *label, uint8_t noteVal) {
+    tft->fillArea(x, y, 74, 38, COLOR_BLACK);
+    tft->setCharBackgroundColor(COLOR_BLACK);
+    tft->setCursorInPixel(x, y);
+    tft->setCharColor(COLOR_LIGHT_GRAY);
+    seqPrintSmallStr(tft, label);
+
+    tft->setCursorInPixel(x, y + 14);
+    if (noteVal > 0 && noteVal < 128) {
+        int octave = ((int) noteVal / 12) - 1;
+        int noteIndex = (int) noteVal % 12;
+        tft->setCharColor(COLOR_YELLOW);
+        tft->print(seqNoteNames[noteIndex]);
+        tft->print(octave);
+    } else if (noteVal >= 128 && noteVal < 134) {
+        tft->setCharColor(COLOR_ORANGE);
+        tft->print("Sub");
+        tft->print((int) (noteVal - 128) + 1);
+    } else {
+        tft->setCharColor(COLOR_GRAY);
+        tft->print("---");
+    }
+}
+
+static void drawStepSizeLabel(TftDisplay *tft, int stepSize) {
+    if (stepSize == 1) seqPrintSmallStr(tft, "1/64");
+    else if (stepSize == 2) seqPrintSmallStr(tft, "1/32");
+    else if (stepSize == 4) seqPrintSmallStr(tft, "1/16");
+    else if (stepSize == 8) seqPrintSmallStr(tft, "1/8");
+    else if (stepSize == 16) seqPrintSmallStr(tft, "1/4");
+    else if (stepSize == 32) seqPrintSmallStr(tft, "1/2");
+    else seqPrintSmallStr(tft, "1bar");
+}
+
 void FMDisplaySequencer::refreshStepSequencerByStep(int instrument, int &refreshStatus, int &endRefreshStatus) {
     bool subMode = isEditingSub();
+
+    if (seqUi.editingStep) {
+        switch (refreshStatus) {
+            case 16:
+                tft_->fillArea(2, Y_START_SEQ + 2, 236, 166, COLOR_BLACK);
+                tft_->fillArea(6, Y_START_SEQ + 20, 228, 1, COLOR_DARK_YELLOW);
+                break;
+            case 15: {
+                tft_->fillArea(2, Y_START_SEQ + 2, 236, 16, COLOR_BLACK);
+                tft_->setCharBackgroundColor(COLOR_BLACK);
+                if (subMode) {
+                    tft_->setCharColor(COLOR_ORANGE);
+                    tft_->setCursorInPixel(6, Y_START_SEQ + 4);
+                    seqPrintSmallStr(tft_, "SUB ");
+                    seqPrintSmallInt(tft_, (int) seqUi.editingSub + 1);
+                } else {
+                    tft_->setCharColor(COLOR_YELLOW);
+                    tft_->setCursorInPixel(6, Y_START_SEQ + 4);
+                    seqPrintSmallInt(tft_, instrument + 1);
+
+                    uint8_t srcCh = synthState_->mixerState.instrumentState_[instrument].midiChannel;
+                    tft_->setCursorInPixel(16, Y_START_SEQ + 4);
+                    tft_->setCharColor(COLOR_LIGHT_GRAY);
+                    seqPrintSmallStr(tft_, "->");
+                    seqPrintMidiChannel(tft_, srcCh, false);
+                }
+                stepCurrentInstrument_ = instrument;
+
+                tft_->setCursorInPixel(112, Y_START_SEQ + 4);
+                tft_->setCharColor(COLOR_LIGHT_GRAY);
+                seqPrintSmallStr(tft_, "Step ");
+                tft_->setCharColor(COLOR_YELLOW);
+                seqPrintSmallInt(tft_, (stepCursor_ / 4) + 1);
+
+                tft_->setCursorInPixel(176, Y_START_SEQ + 4);
+                tft_->setCharColor(COLOR_LIGHT_GRAY);
+                seqPrintSmallStr(tft_, "Sz:");
+                tft_->setCharColor(COLOR_WHITE);
+                drawStepSizeLabel(tft_, stepSize_);
+                break;
+            }
+            case 14:
+                stepCurrentData_ = subMode
+                    ? sequencer_->getSubStepData(seqUi.editingSub, stepCursor_)
+                    : sequencer_->getStepData(stepCurrentInstrument_, stepCursor_);
+                break;
+            case 13: {
+                uint8_t *v = (uint8_t *) &stepCurrentData_;
+                drawStepDetailNoteCell(tft_, 6,   Y_START_SEQ + 32, "Note 1", v[3]);
+                drawStepDetailNoteCell(tft_, 86,  Y_START_SEQ + 32, "Note 2", v[4]);
+                drawStepDetailNoteCell(tft_, 166, Y_START_SEQ + 32, "Note 3", v[5]);
+                break;
+            }
+            case 12: {
+                uint8_t *v = (uint8_t *) &stepCurrentData_;
+                drawStepDetailNoteCell(tft_, 6,   Y_START_SEQ + 90, "Note 4", v[6]);
+                drawStepDetailNoteCell(tft_, 86,  Y_START_SEQ + 90, "Note 5", v[7]);
+
+                // Enc 6: Velocity
+                tft_->fillArea(166, Y_START_SEQ + 90, 70, 38, COLOR_BLACK);
+                tft_->setCharBackgroundColor(COLOR_BLACK);
+                tft_->setCursorInPixel(166, Y_START_SEQ + 90);
+                tft_->setCharColor(COLOR_LIGHT_GRAY);
+                seqPrintSmallStr(tft_, "Velo");
+                tft_->setCursorInPixel(166, Y_START_SEQ + 104);
+                bool anyNote = false;
+                for (int n = 3; n <= 7; n++) {
+                    if (v[n] > 0 && v[n] < 128) anyNote = true;
+                }
+                if (anyNote && v[2] > 0) {
+                    tft_->setCharColor(COLOR_CYAN);
+                    tft_->print((int) v[2]);
+                } else {
+                    tft_->setCharColor(COLOR_GRAY);
+                    tft_->print("---");
+                }
+                break;
+            }
+            case 11: {
+                uint8_t *v = (uint8_t *) &stepCurrentData_;
+                int count = 0;
+                for (int n = 3; n <= 7; n++) {
+                    if (v[n] > 0 && v[n] < 128) count++;
+                }
+                tft_->fillArea(6, Y_START_SEQ + 148, 228, 14, COLOR_BLACK);
+                tft_->setCharBackgroundColor(COLOR_BLACK);
+                tft_->setCursorInPixel(6, Y_START_SEQ + 150);
+                if (count > 0) {
+                    tft_->setCharColor(COLOR_CYAN);
+                    seqPrintSmallInt(tft_, count);
+                    seqPrintSmallStr(tft_, count > 1 ? " notes" : " note");
+                } else {
+                    tft_->setCharColor(COLOR_GRAY);
+                    seqPrintSmallStr(tft_, "Empty step");
+                }
+                tft_->setCursorInPixel(142, Y_START_SEQ + 150);
+                tft_->setCharColor(COLOR_LIGHT_GRAY);
+                seqPrintSmallStr(tft_, "B1:Back B2:+");
+                break;
+            }
+            default:
+                break;
+        }
+
+        if (refreshStatus == endRefreshStatus) {
+            endRefreshStatus = 0;
+            refreshStatus = 0;
+        }
+        return;
+    }
 
     switch (refreshStatus) {
         case 16: {
@@ -148,25 +292,45 @@ void FMDisplaySequencer::refreshStepSequencerByStep(int instrument, int &refresh
             tft_->setCursorInPixel(6, Y_START_SEQ + 30);
             tft_->setCharColor(COLOR_LIGHT_GRAY);
             seqPrintSmallStr(tft_, "Note:");
-            uint8_t v3 = ((uint8_t *) &stepCurrentData_)[3];
-            if (v3 >= 128 && v3 < 134) {
+            uint8_t *v = (uint8_t *) &stepCurrentData_;
+            uint8_t v3 = v[3];
+            bool onSub = (!subMode && v3 >= 128 && v3 < 134);
+            if (onSub) {
                 tft_->setCharColor(COLOR_ORANGE);
                 seqPrintSmallStr(tft_, "Sub");
                 seqPrintSmallInt(tft_, (int) (v3 - 128) + 1);
-            } else if (v3 > 0) {
-                int octave = ((int) v3 / 12) - 1;
-                int noteIndex = (int) v3 % 12;
-                tft_->setCharColor(COLOR_YELLOW);
-                seqPrintSmallStr(tft_, seqNoteNames[noteIndex]);
-                seqPrintSmallInt(tft_, octave);
+            } else {
+                uint8_t firstNote = 0;
+                for (int n = 3; n <= 7; n++) {
+                    if (v[n] > 0 && v[n] < 128) {
+                        firstNote = v[n];
+                        break;
+                    }
+                }
+                if (firstNote > 0) {
+                    int octave = ((int) firstNote / 12) - 1;
+                    int noteIndex = (int) firstNote % 12;
+                    tft_->setCharColor(COLOR_YELLOW);
+                    seqPrintSmallStr(tft_, seqNoteNames[noteIndex]);
+                    seqPrintSmallInt(tft_, octave);
+                }
+            }
+            if (!subMode && (onSub ? 1 : 0) != seqUi.cursorOnSubCache) {
+                seqUi.cursorOnSubCache = onSub ? 1 : 0;
+                if (onSub) {
+                    tft_->drawSimpleButton("Sub>", 270, 29, 1, COLOR_ORANGE, COLOR_DARK_YELLOW);
+                } else {
+                    tft_->drawSimpleButton("Edit", 270, 29, 1, COLOR_YELLOW, COLOR_DARK_YELLOW);
+                }
             }
             break;
         }
         case 11: {
             // Enc 5 (bottom mid): Velo / Trp
             tft_->fillArea(84, Y_START_SEQ + 30, 80, 12, COLOR_BLACK);
-            uint8_t v3 = ((uint8_t *) &stepCurrentData_)[3];
-            uint8_t v2 = ((uint8_t *) &stepCurrentData_)[2];
+            uint8_t *v = (uint8_t *) &stepCurrentData_;
+            uint8_t v3 = v[3];
+            uint8_t v2 = v[2];
             tft_->setCharBackgroundColor(COLOR_BLACK);
             if (!subMode && v3 >= 128 && v3 < 134) {
                 int trp = (int) v2 - 64;
@@ -180,7 +344,11 @@ void FMDisplaySequencer::refreshStepSequencerByStep(int instrument, int &refresh
                 tft_->setCharColor(COLOR_LIGHT_GRAY);
                 tft_->setCursorInPixel(86, Y_START_SEQ + 30);
                 seqPrintSmallStr(tft_, "Velo:");
-                if (v2 > 0 && v3 > 0) {
+                bool anyNote = false;
+                for (int n = 3; n <= 7; n++) {
+                    if (v[n] > 0 && v[n] < 128) anyNote = true;
+                }
+                if (v2 > 0 && anyNote) {
                     tft_->setCharColor(COLOR_WHITE);
                     seqPrintSmallInt(tft_, (int) v2);
                 }
@@ -204,6 +372,14 @@ void FMDisplaySequencer::refreshStepSequencerByStep(int instrument, int &refresh
     }
 }
 
+static inline int countStepNotes(const StepSeqValue &cell) {
+    int count = 0;
+    for (int n = 3; n <= 7; n++) {
+        if (cell.values[n] != 0) count++;
+    }
+    return count;
+}
+
 bool FMDisplaySequencer::refreshSequence(int instrument) {
     bool subMode = isEditingSub();
     StepSeqValue *sequence = subMode ? sequencer_->subGetSequence(seqUi.editingSub)
@@ -211,18 +387,19 @@ bool FMDisplaySequencer::refreshSequence(int instrument) {
     int numberOfBlocks = 0;
     int activeSubSteps = getActiveStepCount(sequencer_, instrument) * 4;
     while (stepRedrawSequenceIndex_ < 256 && numberOfBlocks < 10) {
-        if (sequence[stepRedrawSequenceIndex_].values[3] == 0) {
+        int noteCount = countStepNotes(sequence[stepRedrawSequenceIndex_]);
+        if (noteCount == 0) {
             stepRedrawSequenceIndex_++;
         } else {
             int startBlock = stepRedrawSequenceIndex_;
             uint8_t v3 = sequence[startBlock].values[3];
             bool isHyperstep = (!subMode && v3 >= 128 && v3 < 134);
-            bool moreThanOneNote = (!isHyperstep && sequence[startBlock].values[4] > 0);
+            bool moreThanOneNote = (!isHyperstep && noteCount > 1);
             int size = 0;
             uint16_t unique = sequence[startBlock].unique;
             int rowEnd = ((startBlock / 64) + 1) * 64;
             while (stepRedrawSequenceIndex_ < rowEnd && stepRedrawSequenceIndex_ < 256
-                    && sequence[stepRedrawSequenceIndex_].values[3] != 0
+                    && countStepNotes(sequence[stepRedrawSequenceIndex_]) > 0
                     && sequence[stepRedrawSequenceIndex_].unique == unique) {
                 size += 3;
                 stepRedrawSequenceIndex_++;
@@ -286,6 +463,16 @@ void FMDisplaySequencer::encoderTurnedStep(int instrument, int encoder, int tick
     if (seqUi.stepClearAllConfirm) {
         seqUi.stepClearAllConfirm = 0;
         refresh(2, 2);
+    }
+    if (seqUi.editingStep) {
+        if (encoder >= 0 && encoder <= 4) {
+            sequencer_->changeStepNoteSlot(instrument, seqUi.editingSub, stepCursor_, stepSize_, encoder, ticks);
+            refresh(14, 11);
+        } else if (encoder == 5) {
+            sequencer_->changeStepVelocity(instrument, seqUi.editingSub, stepCursor_, stepSize_, ticks);
+            refresh(14, 11);
+        }
+        return;
     }
     bool subMode = isEditingSub();
     int maxSub = getActiveStepCount(sequencer_, instrument) * 4;
@@ -372,6 +559,10 @@ void FMDisplaySequencer::newNoteEntered(int instrumentNO) {
     bool moreThanOneNote = subMode
         ? sequencer_->subRecordNotes(seqUi.editingSub, stepCursor_, stepSize_)
         : sequencer_->stepRecordNotes(stepCurrentInstrument_, stepCursor_, stepSize_);
+    if (seqUi.editingStep) {
+        refresh(14, 11);
+        return;
+    }
     newNoteInSequence(stepCurrentInstrument_, stepCursor_, stepCursor_ + stepSize_, moreThanOneNote);
     stepCursor_ += stepSize_;
     if (stepCursor_ >= maxSub) {

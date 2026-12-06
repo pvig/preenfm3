@@ -31,6 +31,8 @@ struct SeqUiState {
     uint8_t ccSelectedLayer;      // 0=ModW, 1..4=UserCC1..4, 5=All
     uint8_t stepClearAllConfirm;  // 2-click confirmation on B5 in Step screen
     int8_t  editingSub;           // -1 = normal track Step screen, 0..5 = editing Hyperstep Sub1..Sub6
+    uint8_t editingStep;          // 0 = Step grid, 1 = Step Detail (5 notes + Velocity)
+    uint8_t cursorOnSubCache;     // Cached flag so B2 flips smoothly between Edit and Sub>
     int     parentStepCursor;     // Saved cursor position when entering Sub editor
     uint8_t lastSelectedInstrument;
     float   lastVolume[NUMBER_OF_TIMBRES];

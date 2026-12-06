@@ -43,6 +43,8 @@ FMDisplaySequencer::FMDisplaySequencer() {
     seqUi.ccSelectedLayer = 0;
     seqUi.stepClearAllConfirm = 0;
     seqUi.editingSub = -1;
+    seqUi.editingStep = 0;
+    seqUi.cursorOnSubCache = 0;
     seqUi.parentStepCursor = 0;
     seqUi.lastSelectedInstrument = 0;
 }
@@ -54,6 +56,7 @@ void FMDisplaySequencer::setSequencer(Sequencer *sequencer) {
 void FMDisplaySequencer::newTimbre(int instrument, int &refreshStatus, int &endRefreshStatus) {
     seqUi.stepClearAllConfirm = 0;
     seqUi.editingSub = -1;
+    seqUi.editingStep = 0;
     if (seqMode_ == SEQ_MODE_STEP) {
         int maxSub = sequencer_->getNoteSteps(instrument) * 4;
         if (stepCursor_ >= maxSub) {
@@ -194,6 +197,8 @@ void FMDisplaySequencer::refreshSequencerByStep(int instrument, int &refreshStat
                 tft_->drawSimpleButton("KTrp", 270, 29, 0,
                     kTrp ? COLOR_BLACK : COLOR_WHITE,
                     kTrp ? COLOR_YELLOW : COLOR_DARK_YELLOW);
+            } else if (seqMode_ == SEQ_MODE_STEP && seqUi.editingStep) {
+                tft_->drawSimpleButton("Back", 270, 29, 0, COLOR_BLACK, COLOR_YELLOW);
             } else if (seqMode_ == SEQ_MODE_STEP && seqUi.editingSub >= 0) {
                 tft_->drawSimpleButton("Back", 270, 29, 0, COLOR_BLACK, COLOR_ORANGE);
             } else {
@@ -205,10 +210,19 @@ void FMDisplaySequencer::refreshSequencerByStep(int instrument, int &refreshStat
                 tft_->drawSimpleButton("2", 270, 29, 1,
                     sequencer_->isMuted(1) ? COLOR_GRAY : COLOR_GREEN, COLOR_DARK_YELLOW);
             } else if (seqMode_ == SEQ_MODE_STEP) {
-                if (seqUi.editingSub >= 0) {
-                    tft_->drawSimpleButton("Sub+", 270, 29, 1, COLOR_BLACK, COLOR_ORANGE);
+                if (seqUi.editingStep) {
+                    tft_->drawSimpleButton("Step+", 270, 29, 1, COLOR_BLACK, COLOR_YELLOW);
+                } else if (seqUi.editingSub >= 0) {
+                    tft_->drawSimpleButton("Edit", 270, 29, 1, COLOR_ORANGE, COLOR_DARK_YELLOW);
                 } else {
-                    tft_->drawSimpleButton("Sub>", 270, 29, 1, COLOR_ORANGE, COLOR_DARK_YELLOW);
+                    uint8_t v3 = ((uint8_t *) &stepCurrentData_)[3];
+                    bool onSub = (v3 >= 128 && v3 < 134);
+                    seqUi.cursorOnSubCache = onSub ? 1 : 0;
+                    if (onSub) {
+                        tft_->drawSimpleButton("Sub>", 270, 29, 1, COLOR_ORANGE, COLOR_DARK_YELLOW);
+                    } else {
+                        tft_->drawSimpleButton("Edit", 270, 29, 1, COLOR_YELLOW, COLOR_DARK_YELLOW);
+                    }
                 }
             } else {
                 tft_->drawSimpleButton("Step", 270, 29, 1, COLOR_WHITE, COLOR_DARK_YELLOW);
@@ -297,8 +311,8 @@ void FMDisplaySequencer::displayBeat() {
 }
 
 void FMDisplaySequencer::encoderTurned(int instrument, int encoder, int ticks) {
-    // Enc 3 (encoder == 2): Clock Divider (1..32) on Perf, Step, and Sub editor
-    if (encoder == 2 && seqMode_ != SEQ_MODE_CC) {
+    // Enc 3 (encoder == 2): Clock Divider (1..32) on Perf, Step grid, and Sub grid (not in Step Detail or CC)
+    if (encoder == 2 && seqMode_ != SEQ_MODE_CC && !(seqMode_ == SEQ_MODE_STEP && seqUi.editingStep)) {
         if (seqMode_ == SEQ_MODE_STEP && seqUi.editingSub >= 0) {
             int div = (int) sequencer_->getSubClockDiv(seqUi.editingSub) + (ticks > 0 ? 1 : -1);
             if (div < 1) div = 1;
@@ -343,12 +357,27 @@ void FMDisplaySequencer::buttonLongPressed(int instrument, int button) {
 
     switch (button) {
         case BUTTON_PFM3_1:
+            seqUi.editingStep = 0;
             sequencer_->setStepMode(false);
             seqMode_ = SEQ_MODE_MUTE;
             refresh(16, 0);
             break;
         case BUTTON_PFM3_2:
-            if (seqMode_ != SEQ_MODE_STEP) {
+            if (seqMode_ == SEQ_MODE_STEP && !seqUi.editingStep) {
+                if (seqUi.editingSub >= 0) {
+                    // Long press B2 inside SUB editor: cycle SUB 1..6
+                    seqUi.editingSub = (int8_t) ((seqUi.editingSub + 1) % 6);
+                    int maxSub = sequencer_->getSubSteps(seqUi.editingSub) * 4;
+                    if (stepCursor_ >= maxSub) stepCursor_ = 0;
+                    refresh(16, 0);
+                } else {
+                    // Long press B2 on Step grid: jump directly into SUB 1 editor
+                    seqUi.parentStepCursor = stepCursor_;
+                    seqUi.editingSub = 0;
+                    stepCursor_ = 0;
+                    refresh(16, 0);
+                }
+            } else if (seqMode_ != SEQ_MODE_STEP) {
                 stepCursor_ = 0;
                 sequencer_->stepClearAll(instrument);
                 refresh(15, 15);
@@ -385,8 +414,13 @@ void FMDisplaySequencer::buttonLongPressed(int instrument, int button) {
 }
 
 void FMDisplaySequencer::buttonPressed(int instrument, int button) {
-    // Hardware SEQ button acts as menu-up (Sub editor -> parent Step, or Step/CC/Mute -> Perf)
+    // Hardware SEQ button acts as menu-up (Step Detail -> grid, Sub editor -> parent Step, or Step/CC/Mute -> Perf)
     if (button == BUTTON_PFM3_SEQUENCER) {
+        if (seqMode_ == SEQ_MODE_STEP && seqUi.editingStep) {
+            seqUi.editingStep = 0;
+            refresh(16, 0);
+            return;
+        }
         if (seqMode_ == SEQ_MODE_STEP && seqUi.editingSub >= 0) {
             seqUi.stepClearAllConfirm = 0;
             seqUi.editingSub = -1;
@@ -397,6 +431,7 @@ void FMDisplaySequencer::buttonPressed(int instrument, int button) {
         if (seqMode_ != SEQ_MODE_NORMAL) {
             seqUi.stepClearAllConfirm = 0;
             seqUi.editingSub = -1;
+            seqUi.editingStep = 0;
             seqMode_ = SEQ_MODE_NORMAL;
             sequencer_->setStepMode(false);
             refresh(16, 0);
@@ -429,13 +464,18 @@ void FMDisplaySequencer::buttonPressed(int instrument, int button) {
 
     switch (button) {
         case BUTTON_PFM3_1:
-            if (seqMode_ == SEQ_MODE_STEP && seqUi.editingSub >= 0) {
+            if (seqMode_ == SEQ_MODE_STEP && seqUi.editingStep) {
+                // Back from Step Detail to Step/Sub grid
+                seqUi.editingStep = 0;
+                refresh(16, 0);
+            } else if (seqMode_ == SEQ_MODE_STEP && seqUi.editingSub >= 0) {
                 // Back from Sub editor to parent track Step screen
                 seqUi.editingSub = -1;
                 stepCursor_ = seqUi.parentStepCursor;
                 refresh(16, 0);
             } else if (seqMode_ != SEQ_MODE_NORMAL) {
                 seqUi.editingSub = -1;
+                seqUi.editingStep = 0;
                 seqMode_ = SEQ_MODE_NORMAL;
                 sequencer_->setStepMode(false);
                 refresh(16, 0);
@@ -448,30 +488,42 @@ void FMDisplaySequencer::buttonPressed(int instrument, int button) {
         case BUTTON_PFM3_2:
             if (seqMode_ != SEQ_MODE_STEP) {
                 seqUi.editingSub = -1;
+                seqUi.editingStep = 0;
                 seqMode_ = SEQ_MODE_STEP;
                 sequencer_->setStepMode(true);
                 int maxSub = sequencer_->getNoteSteps(instrument) * 4;
                 if (stepCursor_ >= maxSub) stepCursor_ = 0;
                 refresh(16, 0);
+            } else if (seqUi.editingStep) {
+                // In Step Detail, B2 (Step+) advances to next step while staying in Step Detail
+                int maxSub = (seqUi.editingSub >= 0 ? sequencer_->getSubSteps(seqUi.editingSub)
+                                                    : sequencer_->getNoteSteps(instrument)) * 4;
+                if (maxSub < 4) maxSub = 4;
+                stepCursor_ += stepSize_;
+                if (stepCursor_ >= maxSub) stepCursor_ -= maxSub;
+                refresh(15, 11);
             } else if (seqUi.editingSub >= 0) {
-                // In Sub editor, B2 (Sub+) cycles SUB 1 -> SUB 6
-                seqUi.editingSub = (int8_t) ((seqUi.editingSub + 1) % 6);
-                int maxSub = sequencer_->getSubSteps(seqUi.editingSub) * 4;
-                if (stepCursor_ >= maxSub) stepCursor_ = 0;
+                // In Sub grid, B2 (Edit) enters Step Detail for the substep's current step
+                seqUi.editingStep = 1;
                 refresh(16, 0);
             } else {
-                // On Step screen, B2 (Sub>) directly enters the Sub editor (Sub under cursor, or SUB 1)
+                // On Step grid, B2 is contextual: Sub> if cursor is on a Hyperstep, Edit otherwise
                 uint64_t data = sequencer_->getStepData(instrument, stepCursor_);
                 uint8_t v3 = ((uint8_t *) &data)[3];
-                seqUi.parentStepCursor = stepCursor_;
-                seqUi.editingSub = (v3 >= 128 && v3 < 134) ? (int8_t) (v3 - 128) : 0;
-                stepCursor_ = 0;
+                if (v3 >= 128 && v3 < 134) {
+                    seqUi.parentStepCursor = stepCursor_;
+                    seqUi.editingSub = (int8_t) (v3 - 128);
+                    stepCursor_ = 0;
+                } else {
+                    seqUi.editingStep = 1;
+                }
                 refresh(16, 0);
             }
             break;
         case BUTTON_PFM3_3:
             if (seqMode_ != SEQ_MODE_CC) {
                 seqUi.editingSub = -1;
+                seqUi.editingStep = 0;
                 seqMode_ = SEQ_MODE_CC;
                 sequencer_->setStepMode(false);
                 refresh(16, 0);
@@ -495,23 +547,23 @@ void FMDisplaySequencer::buttonPressed(int instrument, int button) {
             break;
         case BUTTON_PFM3_5:
             if (seqMode_ == SEQ_MODE_STEP) {
-                // Short press B5 on Step/Sub screen: Clear current step and advance
+                // Short press B5 on Step/Sub screen: Clear current step
                 if (seqUi.editingSub >= 0) {
-                    int maxSub = sequencer_->getSubSteps(seqUi.editingSub) * 4;
-                    if (maxSub < 4) maxSub = 4;
                     sequencer_->subClearPart(seqUi.editingSub, stepCursor_, stepSize_);
-                    clearSequence(stepCursor_, stepCursor_ + stepSize_);
-                    stepCursor_ += stepSize_;
-                    if (stepCursor_ >= maxSub) stepCursor_ -= maxSub;
                 } else {
-                    int maxSub = sequencer_->getNoteSteps(instrument) * 4;
-                    if (maxSub < 4) maxSub = 4;
                     sequencer_->stepClearPart(instrument, stepCursor_, stepSize_);
+                }
+                if (seqUi.editingStep) {
+                    refresh(14, 11);
+                } else {
+                    int maxSub = (seqUi.editingSub >= 0 ? sequencer_->getSubSteps(seqUi.editingSub)
+                                                        : sequencer_->getNoteSteps(instrument)) * 4;
+                    if (maxSub < 4) maxSub = 4;
                     clearSequence(stepCursor_, stepCursor_ + stepSize_);
                     stepCursor_ += stepSize_;
                     if (stepCursor_ >= maxSub) stepCursor_ -= maxSub;
+                    refreshStepCursor();
                 }
-                refreshStepCursor();
             } else {
                 sequencer_->toggleRecording((uint8_t) instrument);
                 if (seqMode_ == SEQ_MODE_NORMAL) {

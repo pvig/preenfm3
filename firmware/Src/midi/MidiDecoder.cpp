@@ -288,6 +288,12 @@ void MidiDecoder::midiEventReceived(MidiEvent& midiEvent) {
 
     switch (midiEvent.eventType) {
     case MIDI_NOTE_OFF:
+        if (this->synthState_->fullState.synthMode == SYNTH_MODE_SEQUENCER && this->synth != 0) {
+            Sequencer *seq = this->synth->getSequencer();
+            if (seq != 0) {
+                seq->insertNote((uint8_t) currentTimbre, (uint8_t) midiEvent.value[0], 0);
+            }
+        }
         for (int tk = 0; tk < timbreIndex; tk++) {
             int timbre = timbres[tk];
             char note = midiEvent.value[0] + this->synthState_->mixerState.instrumentState_[timbre].shiftNote;
@@ -300,6 +306,12 @@ void MidiDecoder::midiEventReceived(MidiEvent& midiEvent) {
         }
         break;
     case MIDI_NOTE_ON:
+        if (this->synthState_->fullState.synthMode == SYNTH_MODE_SEQUENCER && this->synth != 0) {
+            Sequencer *seq = this->synth->getSequencer();
+            if (seq != 0) {
+                seq->insertNote((uint8_t) currentTimbre, (uint8_t) midiEvent.value[0], (uint8_t) midiEvent.value[1]);
+            }
+        }
         // Some keyboards send note-off this way
         for (int tk = 0; tk < timbreIndex; tk++) {
             int timbre = timbres[tk];

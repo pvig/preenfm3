@@ -117,6 +117,8 @@ public:
     void clearCC(uint8_t instrument, uint8_t ccFilter = 0xFF);
     void changeCurrentNote(int instrument, int stepCursor, int stepSize, int ticks);
     void changeCurrentVelocity(int instrument, int stepCursor, int stepSize, int ticks);
+    void changeStepNoteSlot(int instrument, int subIdx, int stepCursor, int stepSize, int noteSlot, int ticks);
+    void changeStepVelocity(int instrument, int subIdx, int stepCursor, int stepSize, int ticks);
     uint64_t getStepData(int instrument, int stepCursor);
 
     bool isMuted(uint8_t instrument) {
