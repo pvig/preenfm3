@@ -117,6 +117,16 @@ void Sequencer::processStepTrack(int instrument, uint16_t endTimer) {
                 continue;
             }
             uint8_t pitch = applyTrackPitch((uint8_t) instrument, raw, 0);
+            bool dup = false;
+            for (int k = 0; k < emitted; k++) {
+                if (seqExtra.soundingNotes[instrument][k] == pitch) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (dup) {
+                continue;
+            }
             seqExtra.soundingNotes[instrument][emitted++] = pitch;
             synth_->noteOnFromSequencer((uint8_t) instrument, (int16_t) pitch, vel);
         }
@@ -166,6 +176,16 @@ void Sequencer::processSubTrack(int instrument) {
                 continue;
             }
             uint8_t pitch = applyTrackPitch((uint8_t) instrument, raw, subTrp);
+            bool dup = false;
+            for (int k = 0; k < emitted; k++) {
+                if (seqExtra.soundingNotes[instrument][k] == pitch) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (dup) {
+                continue;
+            }
             seqExtra.soundingNotes[instrument][emitted++] = pitch;
             synth_->noteOnFromSequencer((uint8_t) instrument, (int16_t) pitch, vel);
         }
@@ -210,7 +230,11 @@ uint8_t Sequencer::getScaleRoot(uint8_t instrument) const {
 void Sequencer::setScaleRoot(uint8_t instrument, uint8_t root) {
     if (instrument >= NUMBER_OF_TIMBRES) return;
     uint8_t st = seqExtra.trackScale[instrument] & 0x0Fu;
-    seqExtra.trackScale[instrument] = (uint8_t) (((root % 12u) << 4) | st);
+    uint8_t next = (uint8_t) (((root % 12u) << 4) | st);
+    if (seqExtra.trackScale[instrument] != next) {
+        emitTrackNoteOff(instrument);
+        seqExtra.trackScale[instrument] = next;
+    }
 }
 
 uint8_t Sequencer::getScaleType(uint8_t instrument) const {
@@ -223,7 +247,11 @@ void Sequencer::setScaleType(uint8_t instrument, uint8_t type) {
     if (instrument >= NUMBER_OF_TIMBRES) return;
     uint8_t root = ((seqExtra.trackScale[instrument] >> 4) & 0x0Fu) % 12u;
     uint8_t st = (type < SEQ_SCALE_COUNT) ? type : 0;
-    seqExtra.trackScale[instrument] = (uint8_t) ((root << 4) | st);
+    uint8_t next = (uint8_t) ((root << 4) | st);
+    if (seqExtra.trackScale[instrument] != next) {
+        emitTrackNoteOff(instrument);
+        seqExtra.trackScale[instrument] = next;
+    }
 }
 
 uint8_t Sequencer::getTrackScalePacked(uint8_t instrument) const {

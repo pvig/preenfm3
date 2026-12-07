@@ -134,6 +134,9 @@ void Synth::noteOnFromSequencer(uint8_t timbre, int16_t note, uint8_t velocity) 
         // Omni source track: route only to its own timbre to avoid triggering all 6 timbres unintentionally
         const MixerInstrumentState &inst = synthState_->mixerState.instrumentState_[timbre];
         if (inst.numberOfVoices > 0 && n >= inst.firstNote && n <= inst.lastNote) {
+            if (seqTimbreNoteRef[timbre][n] > 0u) {
+                timbres_[timbre].noteOff((char) n);
+            }
             if (seqTimbreNoteRef[timbre][n] < 255u) {
                 seqTimbreNoteRef[timbre][n]++;
             }
@@ -152,6 +155,9 @@ void Synth::noteOnFromSequencer(uint8_t timbre, int16_t note, uint8_t velocity) 
         }
         if (n < inst.firstNote || n > inst.lastNote) {
             continue;
+        }
+        if (seqTimbreNoteRef[t][n] > 0u) {
+            timbres_[t].noteOff((char) n);
         }
         if (seqTimbreNoteRef[t][n] < 255u) {
             seqTimbreNoteRef[t][n]++;

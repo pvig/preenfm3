@@ -54,9 +54,12 @@ void Sequencer::getFullDefaultState(uint8_t* buffer, uint32_t *size, uint8_t seq
     for (int s = 0; s < SEQ_SUB_COUNT; s++) {
         buffer[index++] = 1;  // subClockDiv
     }
-    // SEQ_VERSION6: per-track Scale Quantizer (1 byte per track, M8 nibble packing)
+    // SEQ_VERSION6: per-track Scale Quantizer (1 byte M8 packing) + Key Transpose (KTrp) flags
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         buffer[index++] = 0; // Off/Chromatic
+    }
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        buffer[index++] = 0; // KTrp Off
     }
 
     *size = index;
@@ -106,9 +109,12 @@ void Sequencer::getFullState(uint8_t* buffer, uint32_t *size) {
     for (int s = 0; s < SEQ_SUB_COUNT; s++) {
         buffer[index++] = getSubClockDiv(s);
     }
-    // SEQ_VERSION6: per-track Scale Quantizer (1 byte per track, M8 nibble packing)
+    // SEQ_VERSION6: per-track Scale Quantizer (1 byte M8 packing) + Key Transpose (KTrp) flags
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         buffer[index++] = getTrackScalePacked((uint8_t) t);
+    }
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        buffer[index++] = isKeyTranspose((uint8_t) t) ? 1 : 0;
     }
 
     *size = index;
@@ -121,6 +127,8 @@ void Sequencer::setFullState(uint8_t* buffer) {
     }
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         setTrackScalePacked((uint8_t) t, 0);
+        setKeyTranspose((uint8_t) t, false);
+        transpose_[t] = 0;
     }
 
     SEQ_VERSION version = (SEQ_VERSION) buffer[0];
@@ -310,6 +318,9 @@ void Sequencer::loadStateVersion6(uint8_t* buffer) {
     }
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         setTrackScalePacked((uint8_t) t, buffer[index++]);
+    }
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        setKeyTranspose((uint8_t) t, buffer[index++] != 0);
     }
 }
 
