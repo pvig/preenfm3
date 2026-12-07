@@ -58,10 +58,7 @@ void FMDisplaySequencer::newTimbre(int instrument, int &refreshStatus, int &endR
     seqUi.editingSub = -1;
     seqUi.editingStep = 0;
     if (seqMode_ == SEQ_MODE_STEP) {
-        int maxSub = sequencer_->getNoteSteps(instrument) * 4;
-        if (stepCursor_ >= maxSub) {
-            stepCursor_ = 0;
-        }
+        alignStepCursor(instrument);
         refreshStatus = 16;
         endRefreshStatus = 1;
     } else if (seqMode_ == SEQ_MODE_NORMAL && seqUi.viewingTrack) {
@@ -371,8 +368,7 @@ void FMDisplaySequencer::buttonLongPressed(int instrument, int button) {
                 if (seqUi.editingSub >= 0) {
                     // Long press B2 inside SUB editor: cycle SUB 1..6
                     seqUi.editingSub = (int8_t) ((seqUi.editingSub + 1) % 6);
-                    int maxSub = sequencer_->getSubSteps(seqUi.editingSub) * 4;
-                    if (stepCursor_ >= maxSub) stepCursor_ = 0;
+                    alignStepCursor(instrument);
                     refresh(16, 0);
                 } else {
                     // Long press B2 on Step grid: jump directly into SUB 1 editor
@@ -493,16 +489,11 @@ void FMDisplaySequencer::buttonPressed(int instrument, int button) {
                 seqUi.viewingTrack = 0;
                 seqMode_ = SEQ_MODE_STEP;
                 sequencer_->setStepMode(true);
-                int maxSub = sequencer_->getNoteSteps(instrument) * 4;
-                if (stepCursor_ >= maxSub) stepCursor_ = 0;
+                alignStepCursor(instrument);
                 refresh(16, 0);
             } else if (seqUi.editingStep) {
                 // In Step Detail, B2 (Step+) advances to next step while staying in Step Detail
-                int maxSub = (seqUi.editingSub >= 0 ? sequencer_->getSubSteps(seqUi.editingSub)
-                                                    : sequencer_->getNoteSteps(instrument)) * 4;
-                if (maxSub < 4) maxSub = 4;
-                stepCursor_ += stepSize_;
-                if (stepCursor_ >= maxSub) stepCursor_ -= maxSub;
+                moveStepCursor(instrument, 1);
                 refresh(15, 11);
             } else if (seqUi.editingSub >= 0) {
                 // In Sub grid, B2 (Edit) enters Step Detail for the substep's current step
@@ -563,12 +554,8 @@ void FMDisplaySequencer::buttonPressed(int instrument, int button) {
                 if (seqUi.editingStep) {
                     refresh(14, 11);
                 } else {
-                    int maxSub = (seqUi.editingSub >= 0 ? sequencer_->getSubSteps(seqUi.editingSub)
-                                                        : sequencer_->getNoteSteps(instrument)) * 4;
-                    if (maxSub < 4) maxSub = 4;
                     clearSequence(stepCursor_, stepCursor_ + stepSize_);
-                    stepCursor_ += stepSize_;
-                    if (stepCursor_ >= maxSub) stepCursor_ -= maxSub;
+                    moveStepCursor(instrument, 1);
                     refreshStepCursor();
                 }
             } else {

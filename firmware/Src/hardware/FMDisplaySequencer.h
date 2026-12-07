@@ -112,12 +112,17 @@ private:
     // Per-screen handlers (implemented in SeqScreenPerf.cpp, SeqScreenStep.cpp, SeqScreenCC.cpp)
     void refreshPerfScreenByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
     void refreshStepSequencerByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
+    void refreshStepDetailByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
     void refreshCCSequencerByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
     void encoderTurnedPerf(int instrument, int encoder, int ticks);
     void encoderTurnedStep(int instrument, int encoder, int ticks);
     void encoderTurnedCC(int instrument, int encoder, int ticks);
     void tempoClickPerf();
     void tempoClickCC();
+    int getActiveMaxSubSteps(int instrument) const;
+    void alignStepCursor(int instrument);
+    void moveStepCursor(int instrument, int stepDelta);
+    bool resizeStepCursor(int instrument, int ticks);
     bool refreshSequence(int instrument);
     void clearSequence(int start, int end);
     void newNoteInSequence(int instrument, int start, int end, bool moreThanOneNote);
