@@ -1,10 +1,80 @@
 /*
- * SeqScreenCC.cpp — Motion CC layers, polymetric dephasing (CCLen) & CC clock divider (CCDiv)
+ * SeqScreenCC.cpp — Motion CC layers (ModW, U-CC1, U-CC2, Arp, Arp Latch, All),
+ *                   polymetric CCLen/CCDiv, & ModWheel-to-layer capture
  */
 
 #include "FMDisplaySequencerInternal.h"
 
+static const char * const seqArpClockNames[3] = {"Off", "Int", "Ext"};
+
+static inline uint8_t getArpClockState(SynthState *synthState) {
+    int clk = (int) synthState->params->engineArp1.clock;
+    if (clk < 0) clk = 0;
+    if (clk > 2) clk = 2;
+    return (uint8_t) clk;
+}
+
+static inline bool isArpLatchOn(SynthState *synthState) {
+    return (synthState->params->engineArp2.latche > 0.5f);
+}
+
+static void drawCCLayerRow(TftDisplay *tft, SynthState *synthState, Sequencer *seq, int instrument, uint8_t row, int y) {
+    bool selected = (row == seqUi.ccSelectedLayer);
+    tft->fillArea(4, y, 232, 16, COLOR_BLACK);
+    tft->setCharBackgroundColor(COLOR_BLACK);
+
+    tft->setCursorInPixel(8, y);
+    tft->setCharColor(selected ? COLOR_YELLOW : COLOR_BLACK);
+    tft->print(selected ? '>' : ' ');
+
+    uint8_t ccNum = seqGetCCLayerFilter(synthState, row);
+    bool has = seq->hasMotion((uint8_t) instrument, ccNum);
+    bool recLive = seq->isMotionCapturing((uint8_t) instrument);
+
+    tft->setCursorInPixel(24, y + 2);
+    tft->setCharColor(selected ? COLOR_YELLOW : (has ? COLOR_WHITE : COLOR_GRAY));
+    if (row == 0) {
+        seqPrintSmallStr(tft, "ModW (CC1)");
+    } else if (row == 1 || row == 2) {
+        char ccStr[8];
+        seqFormatCCNumber(ccStr, ccNum);
+        seqPrintSmallStr(tft, row == 1 ? "U-CC1 (" : "U-CC2 (");
+        seqPrintSmallStr(tft, ccStr);
+        tft->printSmallChar(')');
+    } else if (row == 3) {
+        seqPrintSmallStr(tft, "Arp");
+        uint8_t clk = getArpClockState(synthState);
+        tft->setCursorInPixel(126, y + 2);
+        tft->setCharColor(clk == 0 ? COLOR_GRAY : (clk == 1 ? COLOR_GREEN : COLOR_CYAN));
+        seqPrintSmallStr(tft, seqArpClockNames[clk]);
+    } else if (row == 4) {
+        seqPrintSmallStr(tft, "Arp Latch");
+        bool latch = isArpLatchOn(synthState);
+        tft->setCursorInPixel(126, y + 2);
+        tft->setCharColor(latch ? COLOR_YELLOW : COLOR_GRAY);
+        seqPrintSmallStr(tft, latch ? "On " : "Off");
+    } else {
+        seqPrintSmallStr(tft, "All CC");
+    }
+
+    tft->setCursorInPixel(184, y + 2);
+    if (recLive && (row == 5 || selected || has)) {
+        tft->setCharColor(COLOR_RED);
+        seqPrintSmallStr(tft, "REC");
+    } else if (has) {
+        tft->setCharColor(COLOR_CYAN);
+        seqPrintSmallStr(tft, "ON ");
+    } else {
+        tft->setCharColor(COLOR_DARK_GRAY);
+        seqPrintSmallStr(tft, "-- ");
+    }
+}
+
 void FMDisplaySequencer::refreshCCSequencerByStep(int instrument, int &refreshStatus, int &endRefreshStatus) {
+    if (seqUi.ccSelectedLayer > 5) {
+        seqUi.ccSelectedLayer = 5;
+    }
+
     switch (refreshStatus) {
         case 16:
             tft_->fillArea(2, Y_START_SEQ + 2, 236, 166, COLOR_BLACK);
@@ -22,6 +92,17 @@ void FMDisplaySequencer::refreshCCSequencerByStep(int instrument, int &refreshSt
             tft_->setCharColor(COLOR_LIGHT_GRAY);
             tft_->printSmallChars(synthState_->getTimbreName(instrument), 8);
 
+            // ModWheel routing hint on top right when a non-ModW layer is selected
+            if (seqUi.ccSelectedLayer >= 1 && seqUi.ccSelectedLayer <= 4) {
+                tft_->setCursorInPixel(146, Y_START_SEQ + 4);
+                tft_->setCharColor(COLOR_CYAN);
+                seqPrintSmallStr(tft_, "MW->");
+                if (seqUi.ccSelectedLayer == 1) seqPrintSmallStr(tft_, "U1");
+                else if (seqUi.ccSelectedLayer == 2) seqPrintSmallStr(tft_, "U2");
+                else if (seqUi.ccSelectedLayer == 3) seqPrintSmallStr(tft_, "Arp");
+                else seqPrintSmallStr(tft_, "Ltch");
+            }
+
             // Row 1 (y+18: Enc 1 = NLen, Enc 2 = CCLen, Enc 3 = Layer)
             tft_->setCursorInPixel(6, Y_START_SEQ + 18);
             tft_->setCharColor(COLOR_LIGHT_GRAY);
@@ -31,7 +112,7 @@ void FMDisplaySequencer::refreshCCSequencerByStep(int instrument, int &refreshSt
 
             tft_->setCursorInPixel(86, Y_START_SEQ + 18);
             tft_->setCharColor(COLOR_LIGHT_GRAY);
-            seqPrintSmallStr(tft_, "CCLen:");
+            seqPrintSmallStr(tft_, "CCLn:");
             tft_->setCharColor(COLOR_CYAN);
             uint8_t mSteps = sequencer_->getMotionSteps(instrument);
             if (mSteps == 0) {
@@ -44,16 +125,14 @@ void FMDisplaySequencer::refreshCCSequencerByStep(int instrument, int &refreshSt
             tft_->setCharColor(COLOR_LIGHT_GRAY);
             seqPrintSmallStr(tft_, "Lyr:");
             tft_->setCharColor(COLOR_YELLOW);
-            if (seqUi.ccSelectedLayer == 0) {
-                seqPrintSmallStr(tft_, "MW");
-            } else if (seqUi.ccSelectedLayer <= 4) {
-                tft_->printSmallChar('U');
-                seqPrintSmallInt(tft_, (int) seqUi.ccSelectedLayer);
-            } else {
-                seqPrintSmallStr(tft_, "All");
-            }
+            if (seqUi.ccSelectedLayer == 0) seqPrintSmallStr(tft_, "MW");
+            else if (seqUi.ccSelectedLayer == 1) seqPrintSmallStr(tft_, "U1");
+            else if (seqUi.ccSelectedLayer == 2) seqPrintSmallStr(tft_, "U2");
+            else if (seqUi.ccSelectedLayer == 3) seqPrintSmallStr(tft_, "Arp");
+            else if (seqUi.ccSelectedLayer == 4) seqPrintSmallStr(tft_, "Ltch");
+            else seqPrintSmallStr(tft_, "All");
 
-            // Row 2 (y+30: Enc 4 = NDiv, Enc 5 = CCDiv)
+            // Row 2 (y+30: Enc 4 = NDiv, Enc 5 = CCDiv, Enc 6 = Arp/Latch direct toggle when selected)
             tft_->setCursorInPixel(6, Y_START_SEQ + 30);
             tft_->setCharColor(COLOR_LIGHT_GRAY);
             seqPrintSmallStr(tft_, "NDiv:");
@@ -63,7 +142,7 @@ void FMDisplaySequencer::refreshCCSequencerByStep(int instrument, int &refreshSt
 
             tft_->setCursorInPixel(86, Y_START_SEQ + 30);
             tft_->setCharColor(COLOR_LIGHT_GRAY);
-            seqPrintSmallStr(tft_, "CCDiv:");
+            seqPrintSmallStr(tft_, "CCDv:");
             tft_->setCharColor(COLOR_GREEN);
             uint8_t mDiv = sequencer_->getMotionClockDiv(instrument);
             if (mDiv == 0) {
@@ -71,6 +150,22 @@ void FMDisplaySequencer::refreshCCSequencerByStep(int instrument, int &refreshSt
             } else {
                 tft_->printSmallChar('/');
                 seqPrintSmallInt(tft_, mDiv);
+            }
+
+            if (seqUi.ccSelectedLayer == 3) {
+                uint8_t clk = getArpClockState(synthState_);
+                tft_->setCursorInPixel(166, Y_START_SEQ + 30);
+                tft_->setCharColor(COLOR_LIGHT_GRAY);
+                seqPrintSmallStr(tft_, "Val:");
+                tft_->setCharColor(clk == 0 ? COLOR_GRAY : (clk == 1 ? COLOR_GREEN : COLOR_CYAN));
+                seqPrintSmallStr(tft_, seqArpClockNames[clk]);
+            } else if (seqUi.ccSelectedLayer == 4) {
+                bool latch = isArpLatchOn(synthState_);
+                tft_->setCursorInPixel(166, Y_START_SEQ + 30);
+                tft_->setCharColor(COLOR_LIGHT_GRAY);
+                seqPrintSmallStr(tft_, "Val:");
+                tft_->setCharColor(latch ? COLOR_YELLOW : COLOR_GRAY);
+                seqPrintSmallStr(tft_, latch ? "On" : "Off");
             }
 
             // Unified thin separator at y+42 (matches Step screen)
@@ -83,58 +178,9 @@ void FMDisplaySequencer::refreshCCSequencerByStep(int instrument, int &refreshSt
         case 11:
         case 10:
         case 9: {
-            uint8_t row = (uint8_t) (14 - refreshStatus); // 0=ModW, 1..4=UserCC1..4, 5=All
+            uint8_t row = (uint8_t) (14 - refreshStatus); // 0=ModW, 1=U-CC1, 2=U-CC2, 3=Arp, 4=Arp Latch, 5=All
             int y = Y_START_SEQ + 48 + row * 19;
-            bool selected = (row == seqUi.ccSelectedLayer);
-            tft_->fillArea(4, y, 232, 16, COLOR_BLACK);
-            tft_->setCharBackgroundColor(COLOR_BLACK);
-
-            tft_->setCursorInPixel(8, y);
-            tft_->setCharColor(selected ? COLOR_YELLOW : COLOR_BLACK);
-            tft_->print(selected ? '>' : ' ');
-
-            uint8_t ccNum = 0xFF;
-            char nameBuf[12];
-            if (row == 0) {
-                ccNum = 1;
-                nameBuf[0] = 'M'; nameBuf[1] = 'o'; nameBuf[2] = 'd'; nameBuf[3] = 'W';
-                nameBuf[4] = ' '; nameBuf[5] = '('; nameBuf[6] = 'C'; nameBuf[7] = 'C';
-                nameBuf[8] = '1'; nameBuf[9] = ')'; nameBuf[10] = '\0';
-            } else if (row <= 4) {
-                ccNum = synthState_->mixerState.userCC_[row - 1];
-                nameBuf[0] = 'U'; nameBuf[1] = '-'; nameBuf[2] = 'C'; nameBuf[3] = 'C';
-                nameBuf[4] = (char) ('0' + row); nameBuf[5] = ' '; nameBuf[6] = '(';
-                char ccStr[8];
-                seqFormatCCNumber(ccStr, ccNum);
-                int p = 7;
-                for (int k = 0; ccStr[k] != '\0' && p < 10; ++k) {
-                    nameBuf[p++] = ccStr[k];
-                }
-                nameBuf[p++] = ')';
-                nameBuf[p] = '\0';
-            } else {
-                nameBuf[0] = 'A'; nameBuf[1] = 'l'; nameBuf[2] = 'l';
-                nameBuf[3] = ' '; nameBuf[4] = 'C'; nameBuf[5] = 'C'; nameBuf[6] = '\0';
-            }
-
-            bool has = sequencer_->hasMotion((uint8_t) instrument, ccNum);
-            bool recLive = sequencer_->isMotionCapturing((uint8_t) instrument);
-
-            tft_->setCursorInPixel(24, y + 2);
-            tft_->setCharColor(selected ? COLOR_YELLOW : (has ? COLOR_WHITE : COLOR_GRAY));
-            seqPrintSmallStr(tft_, nameBuf);
-
-            tft_->setCursorInPixel(184, y + 2);
-            if (recLive && (row == 5 || has)) {
-                tft_->setCharColor(COLOR_RED);
-                seqPrintSmallStr(tft_, "REC");
-            } else if (has) {
-                tft_->setCharColor(COLOR_CYAN);
-                seqPrintSmallStr(tft_, "ON ");
-            } else {
-                tft_->setCharColor(COLOR_DARK_GRAY);
-                seqPrintSmallStr(tft_, "-- ");
-            }
+            drawCCLayerRow(tft_, synthState_, sequencer_, instrument, row, y);
             break;
         }
         default:
@@ -171,12 +217,13 @@ void FMDisplaySequencer::encoderTurnedCC(int instrument, int encoder, int ticks)
             }
             break;
         }
-        case 2: { // Enc 3: Select CC Layer (0..5)
+        case 2: { // Enc 3: Select CC Layer (0..5) + route ModWheel to it
             int layer = (int) seqUi.ccSelectedLayer + (ticks > 0 ? 1 : -1);
             if (layer < 0) layer = 0;
             if (layer > 5) layer = 5;
             if (layer != (int) seqUi.ccSelectedLayer) {
                 seqUi.ccSelectedLayer = (uint8_t) layer;
+                seqSyncModWheelTarget(sequencer_, synthState_, true);
                 refresh(15, 9);
             }
             break;
@@ -199,6 +246,42 @@ void FMDisplaySequencer::encoderTurnedCC(int instrument, int encoder, int ticks)
             if (div != cur) {
                 sequencer_->setMotionClockDiv(instrument, (uint8_t) div);
                 refresh(15, 15);
+            }
+            break;
+        }
+        case 5: { // Enc 6: Direct value toggle & Motion recording when Arp or Arp Latch is selected
+            if (seqUi.ccSelectedLayer == 3) {
+                float oldVal = synthState_->params->engineArp1.clock;
+                int next = (int) oldVal + (ticks > 0 ? 1 : -1);
+                if (next < 0) next = 0;
+                if (next > 2) next = 2;
+                if ((float) next != oldVal) {
+                    synthState_->params->engineArp1.clock = (float) next;
+                    synthState_->propagateNewParamValue(
+                        instrument, ROW_ARPEGGIATOR1, ENCODER_ARPEGGIATOR_CLOCK,
+                        &(allParameterRows.row[ROW_ARPEGGIATOR1]->params[ENCODER_ARPEGGIATOR_CLOCK]),
+                        oldVal, (float) next);
+                    if (sequencer_->isMotionRecording((uint8_t) instrument)) {
+                        sequencer_->insertCC((uint8_t) instrument, SEQ_CC_ARP_CLOCK, (next > 0) ? 127u : 0u);
+                    }
+                    refresh(15, 15);
+                    drawCCLayerRow(tft_, synthState_, sequencer_, instrument, 3, Y_START_SEQ + 48 + 3 * 19);
+                }
+            } else if (seqUi.ccSelectedLayer == 4) {
+                float oldVal = synthState_->params->engineArp2.latche;
+                float next = (ticks > 0) ? 1.0f : 0.0f;
+                if (next != oldVal) {
+                    synthState_->params->engineArp2.latche = next;
+                    synthState_->propagateNewParamValue(
+                        instrument, ROW_ARPEGGIATOR2, ENCODER_ARPEGGIATOR_LATCH,
+                        &(allParameterRows.row[ROW_ARPEGGIATOR2]->params[ENCODER_ARPEGGIATOR_LATCH]),
+                        oldVal, next);
+                    if (sequencer_->isMotionRecording((uint8_t) instrument)) {
+                        sequencer_->insertCC((uint8_t) instrument, SEQ_CC_ARP_LATCH, (next > 0.5f) ? 127u : 0u);
+                    }
+                    refresh(15, 15);
+                    drawCCLayerRow(tft_, synthState_, sequencer_, instrument, 4, Y_START_SEQ + 48 + 4 * 19);
+                }
             }
             break;
         }

@@ -467,7 +467,26 @@ void MidiDecoder::midiEventForInstrument1MPE(MidiEvent& midiEvent) {
 
 
 void MidiDecoder::applyCCFromSequencer(uint8_t timbre, uint8_t cc, uint8_t value) {
-    if (timbre >= NUMBER_OF_TIMBRES) {
+    if (timbre >= NUMBER_OF_TIMBRES || this->synth == 0) {
+        return;
+    }
+    if (cc == SEQ_CC_ARP_CLOCK) {
+        Timbre *t = this->synth->getTimbre(timbre);
+        float next = (value >= 64) ? (float) CLOCK_INTERNAL : (float) CLOCK_OFF;
+        if (t->getParamRaw()->engineArp1.clock != next) {
+            t->getParamRaw()->engineArp1.clock = next;
+            this->synth->allNoteOff(timbre);
+            t->setArpeggiatorClock(next);
+        }
+        return;
+    }
+    if (cc == SEQ_CC_ARP_LATCH) {
+        Timbre *t = this->synth->getTimbre(timbre);
+        float next = (value >= 64) ? 1.0f : 0.0f;
+        if (t->getParamRaw()->engineArp2.latche != next) {
+            t->getParamRaw()->engineArp2.latche = next;
+            t->setLatchMode((uint8_t) next);
+        }
         return;
     }
     MidiEvent ev;
@@ -520,6 +539,27 @@ void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent, bool allowNrpn
 void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent, bool allowNrpnDump, bool fromSequencer) {
     if (!fromSequencer && this->synth != 0) {
         Sequencer *seq = this->synth->getSequencer();
+        // On Sequencer CC screen, ModWheel (CC1) can drive & record the selected CC/Arp layer
+        if (seq != 0 && midiEvent.value[0] == CC_MODWHEEL
+                && this->synthState_->fullState.synthMode == SYNTH_MODE_SEQUENCER
+                && timbre == currentTimbre) {
+            uint8_t mappedCC = seq->getModWheelTargetCC();
+            if (mappedCC == SEQ_CC_ARP_CLOCK || mappedCC == SEQ_CC_ARP_LATCH) {
+                uint8_t sw = (midiEvent.value[1] >= 64) ? 127u : 0u;
+                if (seq->isMotionRecording((uint8_t) timbre)) {
+                    seq->insertCC((uint8_t) timbre, mappedCC, sw);
+                }
+                applyCCFromSequencer((uint8_t) timbre, mappedCC, sw);
+                return;
+            }
+            if (mappedCC != CC_MODWHEEL) {
+                if (seq->isMotionRecording((uint8_t) timbre)) {
+                    seq->insertCC((uint8_t) timbre, mappedCC, midiEvent.value[1]);
+                }
+                applyCCFromSequencer((uint8_t) timbre, mappedCC, midiEvent.value[1]);
+                return;
+            }
+        }
         if (seq != 0 && seq->isMotionRecording((uint8_t) timbre)) {
             uint8_t ccNum = midiEvent.value[0];
             bool isMotionSource = (ccNum == CC_MODWHEEL

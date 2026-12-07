@@ -9,6 +9,9 @@
 #include "FMDisplaySequencer.h"
 
 static inline bool isBlacklistedMotionCC(uint8_t cc) {
+    if (cc == SEQ_CC_ARP_CLOCK || cc == SEQ_CC_ARP_LATCH) {
+        return false;
+    }
     if (cc == 0 || cc == 32 || (cc >= 98 && cc <= 101) || cc >= 120) {
         return true;
     }
@@ -16,7 +19,8 @@ static inline bool isBlacklistedMotionCC(uint8_t cc) {
 }
 
 static inline bool isDiscreteHoldCC(uint8_t cc) {
-    return (cc == MOTION_CC_SUSTAIN || cc == 16 || cc == 43);
+    return (cc == MOTION_CC_SUSTAIN || cc == 16 || cc == 43
+            || cc == SEQ_CC_ARP_CLOCK || cc == SEQ_CC_ARP_LATCH);
 }
 
 static inline uint16_t forwardDeltaTicks(uint16_t fromWhen, uint16_t toWhen, uint16_t loopLen) {
@@ -192,6 +196,15 @@ void Sequencer::initMotionState() {
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
         seqExtra.trackScale[i] = 0;
     }
+    seqExtra.modWheelTargetCC = 1; // CC_MODWHEEL
+}
+
+uint8_t Sequencer::getModWheelTargetCC() const {
+    return (seqExtra.modWheelTargetCC == 0) ? 1u : seqExtra.modWheelTargetCC;
+}
+
+void Sequencer::setModWheelTargetCC(uint8_t cc) {
+    seqExtra.modWheelTargetCC = (cc == 0) ? 1u : cc;
 }
 
 void Sequencer::resetMotionState() {

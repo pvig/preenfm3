@@ -361,6 +361,7 @@ void FMDisplaySequencer::buttonLongPressed(int instrument, int button) {
             seqUi.viewingTrack = 0;
             sequencer_->setStepMode(false);
             seqMode_ = SEQ_MODE_MUTE;
+            seqSyncModWheelTarget(sequencer_, synthState_, false);
             refresh(16, 0);
             break;
         case BUTTON_PFM3_2:
@@ -437,6 +438,7 @@ void FMDisplaySequencer::buttonPressed(int instrument, int button) {
             seqUi.editingStep = 0;
             seqMode_ = SEQ_MODE_NORMAL;
             sequencer_->setStepMode(false);
+            seqSyncModWheelTarget(sequencer_, synthState_, false);
             refresh(16, 0);
         }
         return;
@@ -475,6 +477,7 @@ void FMDisplaySequencer::buttonPressed(int instrument, int button) {
                 seqUi.viewingTrack = 0;
                 seqMode_ = SEQ_MODE_NORMAL;
                 sequencer_->setStepMode(false);
+                seqSyncModWheelTarget(sequencer_, synthState_, false);
                 refresh(16, 0);
             } else {
                 // Toggle between Perf overview and Track Detail page (B2..B6 are identical, only B1 changes!)
@@ -489,6 +492,7 @@ void FMDisplaySequencer::buttonPressed(int instrument, int button) {
                 seqUi.viewingTrack = 0;
                 seqMode_ = SEQ_MODE_STEP;
                 sequencer_->setStepMode(true);
+                seqSyncModWheelTarget(sequencer_, synthState_, false);
                 alignStepCursor(instrument);
                 refresh(16, 0);
             } else if (seqUi.editingStep) {
@@ -520,14 +524,10 @@ void FMDisplaySequencer::buttonPressed(int instrument, int button) {
                 seqUi.viewingTrack = 0;
                 seqMode_ = SEQ_MODE_CC;
                 sequencer_->setStepMode(false);
+                seqSyncModWheelTarget(sequencer_, synthState_, true);
                 refresh(16, 0);
             } else {
-                uint8_t ccFilter = 0xFF;
-                if (seqUi.ccSelectedLayer == 0) {
-                    ccFilter = 1;
-                } else if (seqUi.ccSelectedLayer >= 1 && seqUi.ccSelectedLayer <= 4) {
-                    ccFilter = synthState_->mixerState.userCC_[seqUi.ccSelectedLayer - 1];
-                }
+                uint8_t ccFilter = seqGetCCLayerFilter(synthState_, seqUi.ccSelectedLayer);
                 sequencer_->clearCC((uint8_t) instrument, ccFilter);
                 refresh(14, 9);
             }

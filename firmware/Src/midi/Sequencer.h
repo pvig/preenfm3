@@ -49,6 +49,8 @@ enum SEQ_VERSION {
 #define SEQ_STEP_SUB_BASE    128u  // values[3] = 128..133 encodes Hyperstep Sub1..Sub6 (values[2] = 64 + transpose)
 #define SEQ_SUB_TRANSP_ZERO   64u
 #define SEQ_SCALE_COUNT       10   // 0=Chrom, 1=Maj, 2=Min, 3=Dor, 4=Phr, 5=Lyd, 6=Mix, 7=HMin, 8=PMin, 9=PMaj
+#define SEQ_CC_ARP_CLOCK     126u  // Internal discrete Motion CC for Arp On/Off
+#define SEQ_CC_ARP_LATCH     127u  // Internal discrete Motion CC for Arp Latch On/Off
 
 enum SeqMidiActionType {
     SEQ_ACTION_NONE = 0,
@@ -121,6 +123,8 @@ public:
     bool hasMotion(uint8_t instrument, uint8_t ccFilter = 0xFF) const;
     bool isMotionCapturing(uint8_t instrument) const;
     void clearCC(uint8_t instrument, uint8_t ccFilter = 0xFF);
+    uint8_t getModWheelTargetCC() const;
+    void setModWheelTargetCC(uint8_t cc);
     void changeCurrentNote(int instrument, int stepCursor, int stepSize, int ticks);
     void changeCurrentVelocity(int instrument, int stepCursor, int stepSize, int ticks);
     void changeStepNoteSlot(int instrument, int subIdx, int stepCursor, int stepSize, int noteSlot, int ticks);

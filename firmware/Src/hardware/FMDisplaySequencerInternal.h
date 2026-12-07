@@ -29,7 +29,7 @@ struct SeqUiState {
     uint8_t motionStatusCache[NUMBER_OF_TIMBRES];
     uint8_t activatedCache[NUMBER_OF_TIMBRES];
     uint8_t memoryCache;
-    uint8_t ccSelectedLayer;      // 0=ModW, 1..4=UserCC1..4, 5=All
+    uint8_t ccSelectedLayer;      // 0=ModW, 1=U-CC1, 2=U-CC2, 3=Arp, 4=Arp Latch, 5=All
     int8_t  editingSub;           // -1 = normal track Step screen, 0..5 = editing Hyperstep Sub1..Sub6
     uint8_t editingStep;          // 0 = Step grid, 1 = Step Detail (5 notes + Velocity)
     uint8_t viewingTrack;         // 0 = Perf 6-track overview, 1 = Track Detail (6-box page)
@@ -43,6 +43,25 @@ struct SeqUiState {
 extern SeqUiState seqUi;
 extern const char * const seqNoteNames[12];
 extern const char * const seqScaleNames[SEQ_SCALE_COUNT];
+
+static inline uint8_t seqGetCCLayerFilter(SynthState *synthState, uint8_t layer) {
+    switch (layer) {
+        case 0: return 1; // ModW (CC1)
+        case 1: return synthState->mixerState.userCC_[0];
+        case 2: return synthState->mixerState.userCC_[1];
+        case 3: return SEQ_CC_ARP_CLOCK;
+        case 4: return SEQ_CC_ARP_LATCH;
+        default: return 0xFF; // All CC
+    }
+}
+
+static inline void seqSyncModWheelTarget(Sequencer *seq, SynthState *synthState, bool inCCScreen) {
+    if (!inCCScreen || seqUi.ccSelectedLayer >= 5) {
+        seq->setModWheelTargetCC(1);
+    } else {
+        seq->setModWheelTargetCC(seqGetCCLayerFilter(synthState, seqUi.ccSelectedLayer));
+    }
+}
 
 static inline bool seqIsHyperstep(uint8_t v3) {
     return (v3 >= SEQ_STEP_SUB_BASE && v3 < (SEQ_STEP_SUB_BASE + SEQ_SUB_COUNT));
