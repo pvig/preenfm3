@@ -262,7 +262,8 @@ void FMDisplaySequencer::encoderTurnedCC(int instrument, int encoder, int ticks)
                         &(allParameterRows.row[ROW_ARPEGGIATOR1]->params[ENCODER_ARPEGGIATOR_CLOCK]),
                         oldVal, (float) next);
                     if (sequencer_->isMotionRecording((uint8_t) instrument)) {
-                        sequencer_->insertCC((uint8_t) instrument, SEQ_CC_ARP_CLOCK, (next > 0) ? 127u : 0u);
+                        uint8_t encoded = (next == 0) ? 0u : ((next == 1) ? 64u : 127u);
+                        sequencer_->insertCC((uint8_t) instrument, SEQ_CC_ARP_CLOCK, encoded);
                     }
                     refresh(15, 15);
                     drawCCLayerRow(tft_, synthState_, sequencer_, instrument, 3, Y_START_SEQ + 48 + 3 * 19);
@@ -295,6 +296,16 @@ void FMDisplaySequencer::tempoClickCC() {
         if (mState != seqUi.motionStatusCache[i]) {
             seqUi.motionStatusCache[i] = mState;
             anyMotionChanged = true;
+        }
+    }
+    uint8_t arpPacked = (uint8_t) ((getArpClockState(synthState_) << 1) | (isArpLatchOn(synthState_) ? 1u : 0u));
+    if (arpPacked != seqUi.arpUiCache) {
+        seqUi.arpUiCache = arpPacked;
+        int inst = synthState_->getCurrentTimbre();
+        drawCCLayerRow(tft_, synthState_, sequencer_, inst, 3, Y_START_SEQ + 48 + 3 * 19);
+        drawCCLayerRow(tft_, synthState_, sequencer_, inst, 4, Y_START_SEQ + 48 + 4 * 19);
+        if (seqUi.ccSelectedLayer == 3 || seqUi.ccSelectedLayer == 4) {
+            refresh(15, 15);
         }
     }
     if (anyMotionChanged) {

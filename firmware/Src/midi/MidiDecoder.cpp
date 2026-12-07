@@ -472,7 +472,8 @@ void MidiDecoder::applyCCFromSequencer(uint8_t timbre, uint8_t cc, uint8_t value
     }
     if (cc == SEQ_CC_ARP_CLOCK) {
         Timbre *t = this->synth->getTimbre(timbre);
-        float next = (value >= 64) ? (float) CLOCK_INTERNAL : (float) CLOCK_OFF;
+        float next = (value < 43) ? (float) CLOCK_OFF
+                   : ((value < 86) ? (float) CLOCK_INTERNAL : (float) CLOCK_EXTERNAL);
         if (t->getParamRaw()->engineArp1.clock != next) {
             t->getParamRaw()->engineArp1.clock = next;
             this->synth->allNoteOff(timbre);
@@ -544,8 +545,32 @@ void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent, bool allowNrpn
                 && this->synthState_->fullState.synthMode == SYNTH_MODE_SEQUENCER
                 && timbre == currentTimbre) {
             uint8_t mappedCC = seq->getModWheelTargetCC();
-            if (mappedCC == SEQ_CC_ARP_CLOCK || mappedCC == SEQ_CC_ARP_LATCH) {
-                uint8_t sw = (midiEvent.value[1] >= 64) ? 127u : 0u;
+            if (mappedCC == SEQ_CC_ARP_CLOCK) {
+                uint8_t rawVal = midiEvent.value[1];
+                // 3-zone Schmitt trigger: <=38 Off (0), 48..80 Int (64), >=90 Ext (127)
+                uint8_t encoded;
+                if (rawVal <= 38) {
+                    encoded = 0u;
+                } else if (rawVal >= 48 && rawVal <= 80) {
+                    encoded = 64u;
+                } else if (rawVal >= 90) {
+                    encoded = 127u;
+                } else {
+                    return;
+                }
+                if (seq->isMotionRecording((uint8_t) timbre)) {
+                    seq->insertCC((uint8_t) timbre, mappedCC, encoded);
+                }
+                applyCCFromSequencer((uint8_t) timbre, mappedCC, encoded);
+                return;
+            }
+            if (mappedCC == SEQ_CC_ARP_LATCH) {
+                uint8_t rawVal = midiEvent.value[1];
+                // 2-zone Schmitt trigger: <=56 Off (0), >=72 On (127)
+                if (rawVal > 56 && rawVal < 72) {
+                    return;
+                }
+                uint8_t sw = (rawVal >= 72) ? 127u : 0u;
                 if (seq->isMotionRecording((uint8_t) timbre)) {
                     seq->insertCC((uint8_t) timbre, mappedCC, sw);
                 }

@@ -406,7 +406,9 @@ void Sequencer::insertCC(uint8_t instrument, uint8_t cc, uint8_t value) {
         seqExtra.motionCursorOutOfSync[instrument] = 1;
     }
 
-    if (absDvStep == 0 && dtStep == 0) {
+    if (absDvStep == 0 && (dtStep == 0 || isDiscreteHoldCC(cc))) {
+        s.lastWhen = nowWhen;
+        s.lastUpdateTick = seqExtra.motionTickClock;
         return;
     }
 
@@ -546,7 +548,7 @@ void Sequencer::flushMotionRecorders(bool forceAll) {
         bool stopRec = forceAll || !isMotionRecording(s.instrument);
 
         if (stopRec || idleTicks >= MOTION_PLATEAU_TICKS) {
-            if (s.lastWhen != s.startWhen || s.lastVal != s.startVal) {
+            if (!isDiscreteHoldCC(s.cc) && (s.lastWhen != s.startWhen || s.lastVal != s.startVal)) {
                 if (s.startActionIdx < SEQ_ACTION_SIZE) {
                     actions[s.startActionIdx].curve = computeBezierCurveByte(s, loopLen);
                 }

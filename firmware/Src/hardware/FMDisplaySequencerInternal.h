@@ -30,6 +30,7 @@ struct SeqUiState {
     uint8_t activatedCache[NUMBER_OF_TIMBRES];
     uint8_t memoryCache;
     uint8_t ccSelectedLayer;      // 0=ModW, 1=U-CC1, 2=U-CC2, 3=Arp, 4=Arp Latch, 5=All
+    uint8_t arpUiCache;           // Cached (arpClock << 1) | latch for live CC screen refresh
     int8_t  editingSub;           // -1 = normal track Step screen, 0..5 = editing Hyperstep Sub1..Sub6
     uint8_t editingStep;          // 0 = Step grid, 1 = Step Detail (5 notes + Velocity)
     uint8_t viewingTrack;         // 0 = Perf 6-track overview, 1 = Track Detail (6-box page)
