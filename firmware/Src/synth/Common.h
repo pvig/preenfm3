@@ -379,6 +379,8 @@ enum CounterpointPartMode {
     CPT_PART_ODD,
     CPT_PART_ABOVE,
     CPT_PART_DIVISI,
+    CPT_PART_RISE,
+    CPT_PART_FALL,
     CPT_PART_COUNT
 };
 

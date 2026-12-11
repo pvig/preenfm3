@@ -26,10 +26,12 @@ struct CounterpointTimbreState {
     float    arpegiatorStep;
     uint16_t chanPitchClassMask;
     uint16_t idleBlocks;
+    uint16_t chanNoteCount;
     uint8_t  chanRawNotes[12];
     uint8_t  chanRawHead;
     uint8_t  chanRawCount;
     uint8_t  chanLastNote;
+    uint8_t  chanPrevNote;
     uint8_t  activeNote;
     uint8_t  prevNote;
     uint8_t  clockMode;
@@ -79,7 +81,11 @@ static inline int popcount16(uint16_t x) {
 }
 
 static void pushChannelRawNote(CounterpointTimbreState &masterCpt, uint8_t note) {
+    if (masterCpt.chanLastNote > 0) {
+        masterCpt.chanPrevNote = masterCpt.chanLastNote;
+    }
     masterCpt.chanLastNote = note;
+    masterCpt.chanNoteCount++;
     masterCpt.chanRawNotes[masterCpt.chanRawHead] = note;
     masterCpt.chanRawHead = (uint8_t) ((masterCpt.chanRawHead + 1u) % 12u);
     if (masterCpt.chanRawCount < 12) {
@@ -221,12 +227,14 @@ void Timbre::initVoicingState() {
     cpt.arpegiatorStep = 0.0f;
     cpt.chanPitchClassMask = 0;
     cpt.idleBlocks = 0;
+    cpt.chanNoteCount = 0;
     for (int k = 0; k < 12; k++) {
         cpt.chanRawNotes[k] = 0;
     }
     cpt.chanRawHead = 0;
     cpt.chanRawCount = 0;
     cpt.chanLastNote = 0;
+    cpt.chanPrevNote = 0;
     cpt.activeNote = 0;
     cpt.prevNote = 0;
     cpt.clockMode = 0;
@@ -266,6 +274,8 @@ void Timbre::resetVoicingState() {
     cpt.chanRawHead = 0;
     cpt.chanRawCount = 0;
     cpt.chanLastNote = 0;
+    cpt.chanPrevNote = 0;
+    cpt.chanNoteCount = 0;
     cpt.idleBlocks = 0;
 }
 
@@ -491,6 +501,8 @@ void Timbre::tickVoicingBlock() {
                 myCpt.retroIndex = 0;
                 myCpt.mirrorAxis = 0;
                 myCpt.lastOutputNote = 0;
+                myCpt.chanPrevNote = 0;
+                myCpt.chanNoteCount = 0;
             } else if (myCpt.idleBlocks == 9000) {
                 // ~6 s of complete silence: clear channel key detector for a fresh tonality on next piece
                 myCpt.chanPitchClassMask = 0;
@@ -623,7 +635,17 @@ int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) c
             }
             return count;
         }
-        // Strict Divisi: timbre of rank r only enters when at least (r + 1) notes are held.
+        // Hybrid mono Hocket: when playing 1 note at a time (e.g. external KeyStep arp),
+        // distribute successive notes round-robin across the channel stack.
+        if (n == 1 && !arpOn) {
+            uint16_t seqIdx = cptTimbreBus[master].chanNoteCount;
+            int turn = (seqIdx > 0) ? (int) ((seqIdx - 1u) % (uint16_t) total) : 0;
+            if (turn == rank) {
+                outIndices[count++] = validIndices[0];
+            }
+            return count;
+        }
+        // Polyphonic strict Divisi: timbre of rank r enters when at least (r + 1) notes are held.
         if (n <= rank) {
             return 0;
         }
@@ -744,11 +766,27 @@ int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) c
         break;
     }
     case CPT_PART_EVEN:
+        if (n == 1 && !arpOn) {
+            int chanMaster = getChannelMasterTimbre();
+            uint16_t seqIdx = cptTimbreBus[chanMaster].chanNoteCount;
+            if (seqIdx == 0 || ((seqIdx - 1u) & 1u) == 0u) {
+                outIndices[count++] = validIndices[0];
+            }
+            break;
+        }
         for (int i = 0; i < n && count < 16; i += 2) {
             outIndices[count++] = validIndices[i];
         }
         break;
     case CPT_PART_ODD:
+        if (n == 1 && !arpOn) {
+            int chanMaster = getChannelMasterTimbre();
+            uint16_t seqIdx = cptTimbreBus[chanMaster].chanNoteCount;
+            if (seqIdx > 0 && ((seqIdx - 1u) & 1u) == 1u) {
+                outIndices[count++] = validIndices[0];
+            }
+            break;
+        }
         // Strict Divisi: interleaved odd indices enter from the 2nd held note.
         if (n < 2) {
             return 0;
@@ -757,6 +795,42 @@ int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) c
             outIndices[count++] = validIndices[i];
         }
         break;
+    case CPT_PART_RISE: {
+        int chanMaster = getChannelMasterTimbre();
+        uint8_t prev = cptTimbreBus[chanMaster].chanPrevNote;
+        if (n == 1 && !arpOn) {
+            uint8_t cur = stack.sorted_note(validIndices[0]).note;
+            if (prev == 0 || cur > prev) {
+                outIndices[count++] = validIndices[0];
+            }
+            break;
+        }
+        for (int i = 0; i < n && count < 16; ++i) {
+            uint8_t cur = stack.sorted_note(validIndices[i]).note;
+            if (prev == 0 || cur > prev) {
+                outIndices[count++] = validIndices[i];
+            }
+        }
+        break;
+    }
+    case CPT_PART_FALL: {
+        int chanMaster = getChannelMasterTimbre();
+        uint8_t prev = cptTimbreBus[chanMaster].chanPrevNote;
+        if (n == 1 && !arpOn) {
+            uint8_t cur = stack.sorted_note(validIndices[0]).note;
+            if (prev > 0 && cur < prev) {
+                outIndices[count++] = validIndices[0];
+            }
+            break;
+        }
+        for (int i = 0; i < n && count < 16; ++i) {
+            uint8_t cur = stack.sorted_note(validIndices[i]).note;
+            if (prev > 0 && cur < prev) {
+                outIndices[count++] = validIndices[i];
+            }
+        }
+        break;
+    }
     case CPT_PART_ABOVE: {
         uint8_t anchor = cptTimbreBus[timbreNumber_].aboveAnchorTop;
         if (anchor == 0) {
