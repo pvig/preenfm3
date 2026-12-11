@@ -26,7 +26,9 @@ struct CounterpointTimbreState {
     float    arpegiatorStep;
     uint16_t chanPitchClassMask;
     uint16_t idleBlocks;
+    uint16_t blocksSinceLastNoteOn;
     uint16_t chanNoteCount;
+    uint8_t  chanIsMonoStream;
     uint8_t  chanRawNotes[12];
     uint8_t  chanRawHead;
     uint8_t  chanRawCount;
@@ -81,11 +83,20 @@ static inline int popcount16(uint16_t x) {
 }
 
 static void pushChannelRawNote(CounterpointTimbreState &masterCpt, uint8_t note) {
-    if (masterCpt.chanLastNote > 0) {
-        masterCpt.chanPrevNote = masterCpt.chanLastNote;
+    // Notes arriving within ~16 ms (24 blocks at 1500 Hz) belong to the same chord attack;
+    // spaced notes (including legato mono arpeggios) advance the rhythmic event counter once.
+    bool isSameChord = (masterCpt.blocksSinceLastNoteOn <= 24u);
+    masterCpt.blocksSinceLastNoteOn = 0;
+    if (!isSameChord) {
+        masterCpt.chanIsMonoStream = 1;
+        if (masterCpt.chanLastNote > 0) {
+            masterCpt.chanPrevNote = masterCpt.chanLastNote;
+        }
+        masterCpt.chanNoteCount++;
+    } else {
+        masterCpt.chanIsMonoStream = 0;
     }
     masterCpt.chanLastNote = note;
-    masterCpt.chanNoteCount++;
     masterCpt.chanRawNotes[masterCpt.chanRawHead] = note;
     masterCpt.chanRawHead = (uint8_t) ((masterCpt.chanRawHead + 1u) % 12u);
     if (masterCpt.chanRawCount < 12) {
@@ -221,13 +232,87 @@ static bool isNoteCoveredByOtherTimbre(const MixerState *mixerState, int myTimbr
     return false;
 }
 
+static bool hasPartnerCptPartOnChannel(const MixerState *mixerState, int myTimbre, uint8_t partnerPart) {
+    if (unlikely(mixerState == 0)) {
+        return false;
+    }
+    uint8_t myChan = mixerState->instrumentState_[myTimbre].midiChannel;
+    for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+        if (t == myTimbre) {
+            continue;
+        }
+        const MixerInstrumentState &other = mixerState->instrumentState_[t];
+        if (other.numberOfVoices == 0 || other.volume <= 0.001f) {
+            continue;
+        }
+        uint8_t tChan = other.midiChannel;
+        if ((tChan == myChan || tChan == 0 || myChan == 0) && other.cptPart == partnerPart) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void getNoteHocketInfo(
+        const MixerState *mixerState,
+        int myTimbre,
+        uint8_t shiftedNote,
+        int *outRank,
+        int *outTotal) {
+    *outRank = 0;
+    *outTotal = 1;
+    if (unlikely(mixerState == 0)) {
+        return;
+    }
+    const MixerInstrumentState &me = mixerState->instrumentState_[myTimbre];
+    int rawNote = (int) shiftedNote - (int) me.shiftNote;
+    if (rawNote < 0) rawNote = 0;
+    else if (rawNote > 127) rawNote = 127;
+    uint8_t myChan = me.midiChannel;
+
+    int rank = 0;
+    int total = 0;
+    for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+        const MixerInstrumentState &other = mixerState->instrumentState_[t];
+        if (other.numberOfVoices == 0 || (t != myTimbre && other.volume <= 0.001f)) {
+            continue;
+        }
+        uint8_t tChan = other.midiChannel;
+        if (tChan == myChan || tChan == 0 || myChan == 0) {
+            if (rawNote >= (int) other.firstNote && rawNote <= (int) other.lastNote) {
+                if (t == myTimbre) {
+                    rank = total;
+                }
+                total++;
+            }
+        }
+    }
+    *outRank = rank;
+    *outTotal = (total > 0) ? total : 1;
+}
+
+static uint8_t findMostRecentValidIndex(const NoteStack &stack, const uint8_t *validIndices, int n) {
+    int rawN = (int) stack.size();
+    for (int r = 0; r < rawN; ++r) {
+        uint8_t recentNote = stack.recent_note(r).note;
+        for (int i = 0; i < n; ++i) {
+            if (stack.sorted_note(validIndices[i]).note == recentNote) {
+                return validIndices[i];
+            }
+        }
+    }
+    return validIndices[0];
+}
+
 void Timbre::initVoicingState() {
     CounterpointTimbreState &cpt = cptTimbreBus[timbreNumber_];
     cpt.ticksEveryNCalls = 31.25f;
     cpt.arpegiatorStep = 0.0f;
     cpt.chanPitchClassMask = 0;
     cpt.idleBlocks = 0;
+    cpt.blocksSinceLastNoteOn = 60000;
     cpt.chanNoteCount = 0;
+    cpt.chanIsMonoStream = 1;
     for (int k = 0; k < 12; k++) {
         cpt.chanRawNotes[k] = 0;
     }
@@ -276,6 +361,8 @@ void Timbre::resetVoicingState() {
     cpt.chanLastNote = 0;
     cpt.chanPrevNote = 0;
     cpt.chanNoteCount = 0;
+    cpt.chanIsMonoStream = 1;
+    cpt.blocksSinceLastNoteOn = 60000;
     cpt.idleBlocks = 0;
 }
 
@@ -323,11 +410,21 @@ bool Timbre::onVoicingDirectNoteOn(char note, char velocity) {
                 myCpt.reconcileDebounceBlocks = 12;
             }
         } else {
-            // Ensemble micro-humanization: ~8 ms capture + subtle +2 ms (3 blocks) per channel rank
-            int rank = 0, total = 1, master = timbreNumber_;
-            getChannelStackInfo(&rank, &total, &master);
-            int jitter = (total > 1) ? ((int) (fabsf(noise[0]) * 1.99f)) : 0;
-            myCpt.reconcileDebounceBlocks = (uint8_t) (12 + rank * 3 + jitter);
+            int chanMaster = getChannelMasterTimbre();
+            uint8_t rawPart = getCptPartMode();
+            bool isTightMonoRole = (cptTimbreBus[chanMaster].chanIsMonoStream != 0)
+                && (rawPart == CPT_PART_DIVISI || rawPart == CPT_PART_EVEN || rawPart == CPT_PART_ODD
+                    || rawPart == CPT_PART_RISE || rawPart == CPT_PART_FALL);
+            if (isTightMonoRole) {
+                // Tight flat ~8 ms chord-detection window without per-rank delay or jitter for crisp mono arps
+                myCpt.reconcileDebounceBlocks = 12;
+            } else {
+                // Ensemble micro-humanization: ~8 ms capture + subtle +2 ms (3 blocks) per channel rank
+                int rank = 0, total = 1, master = timbreNumber_;
+                getChannelStackInfo(&rank, &total, &master);
+                int jitter = (total > 1) ? ((int) (fabsf(noise[0]) * 1.99f)) : 0;
+                myCpt.reconcileDebounceBlocks = (uint8_t) (12 + rank * 3 + jitter);
+            }
         }
         return true;
     }
@@ -485,6 +582,9 @@ uint8_t Timbre::computeArpMirrorSingleNote(uint8_t rawNote) const {
 
 void Timbre::tickVoicingBlock() {
     CounterpointTimbreState &myCpt = cptTimbreBus[timbreNumber_];
+    if (myCpt.blocksSinceLastNoteOn < 60000u) {
+        myCpt.blocksSinceLastNoteOn++;
+    }
     if (unlikely(myCpt.reconcileDebounceBlocks > 0)) {
         myCpt.reconcileDebounceBlocks--;
         if (myCpt.reconcileDebounceBlocks == 0 && params_.engineArp1.clock == 0.0f) {
@@ -503,6 +603,7 @@ void Timbre::tickVoicingBlock() {
                 myCpt.lastOutputNote = 0;
                 myCpt.chanPrevNote = 0;
                 myCpt.chanNoteCount = 0;
+                myCpt.chanIsMonoStream = 1;
             } else if (myCpt.idleBlocks == 9000) {
                 // ~6 s of complete silence: clear channel key detector for a fresh tonality on next piece
                 myCpt.chanPitchClassMask = 0;
@@ -626,6 +727,9 @@ int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) c
     }
     int count = 0;
 
+    int chanMaster = getChannelMasterTimbre();
+    bool monoStream = (!arpOn && cptTimbreBus[chanMaster].chanIsMonoStream != 0);
+
     if (rawPart == CPT_PART_DIVISI) {
         int rank = 0, total = 1, master = timbreNumber_;
         getChannelStackInfo(&rank, &total, &master);
@@ -635,13 +739,17 @@ int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) c
             }
             return count;
         }
-        // Hybrid mono Hocket: when playing 1 note at a time (e.g. external KeyStep arp),
-        // distribute successive notes round-robin across the channel stack.
-        if (n == 1 && !arpOn) {
-            uint16_t seqIdx = cptTimbreBus[master].chanNoteCount;
-            int turn = (seqIdx > 0) ? (int) ((seqIdx - 1u) % (uint16_t) total) : 0;
-            if (turn == rank) {
-                outIndices[count++] = validIndices[0];
+        // Hybrid mono Hocket: in a mono stream (even with legato overlap), distribute successive notes
+        // round-robin ONLY across timbres covering this note's key range (no silent holes on splits).
+        if (monoStream) {
+            uint8_t latestIdx = findMostRecentValidIndex(stack, validIndices, n);
+            uint8_t latestNote = stack.sorted_note(latestIdx).note;
+            int hRank = 0, hTotal = 1;
+            getNoteHocketInfo(mixerState_, timbreNumber_, latestNote, &hRank, &hTotal);
+            uint16_t seqIdx = cptTimbreBus[chanMaster].chanNoteCount;
+            int turn = (seqIdx > 0) ? (int) ((seqIdx - 1u) % (uint16_t) hTotal) : 0;
+            if (turn == hRank) {
+                outIndices[count++] = latestIdx;
             }
             return count;
         }
@@ -766,11 +874,10 @@ int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) c
         break;
     }
     case CPT_PART_EVEN:
-        if (n == 1 && !arpOn) {
-            int chanMaster = getChannelMasterTimbre();
+        if (monoStream && hasPartnerCptPartOnChannel(mixerState_, timbreNumber_, CPT_PART_ODD)) {
             uint16_t seqIdx = cptTimbreBus[chanMaster].chanNoteCount;
             if (seqIdx == 0 || ((seqIdx - 1u) & 1u) == 0u) {
-                outIndices[count++] = validIndices[0];
+                outIndices[count++] = findMostRecentValidIndex(stack, validIndices, n);
             }
             break;
         }
@@ -779,11 +886,10 @@ int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) c
         }
         break;
     case CPT_PART_ODD:
-        if (n == 1 && !arpOn) {
-            int chanMaster = getChannelMasterTimbre();
+        if (monoStream && hasPartnerCptPartOnChannel(mixerState_, timbreNumber_, CPT_PART_EVEN)) {
             uint16_t seqIdx = cptTimbreBus[chanMaster].chanNoteCount;
             if (seqIdx > 0 && ((seqIdx - 1u) & 1u) == 1u) {
-                outIndices[count++] = validIndices[0];
+                outIndices[count++] = findMostRecentValidIndex(stack, validIndices, n);
             }
             break;
         }
@@ -796,30 +902,31 @@ int Timbre::buildCounterpointPool(const NoteStack &stack, uint8_t *outIndices) c
         }
         break;
     case CPT_PART_RISE: {
-        int chanMaster = getChannelMasterTimbre();
         uint8_t prev = cptTimbreBus[chanMaster].chanPrevNote;
-        if (n == 1 && !arpOn) {
-            uint8_t cur = stack.sorted_note(validIndices[0]).note;
-            if (prev == 0 || cur > prev) {
-                outIndices[count++] = validIndices[0];
+        if (monoStream) {
+            uint8_t latestIdx = findMostRecentValidIndex(stack, validIndices, n);
+            uint8_t cur = stack.sorted_note(latestIdx).note;
+            // Convention >= so repeated notes are played cleanly by Rise rather than dropped
+            if (prev == 0 || cur >= prev) {
+                outIndices[count++] = latestIdx;
             }
             break;
         }
         for (int i = 0; i < n && count < 16; ++i) {
             uint8_t cur = stack.sorted_note(validIndices[i]).note;
-            if (prev == 0 || cur > prev) {
+            if (prev == 0 || cur >= prev) {
                 outIndices[count++] = validIndices[i];
             }
         }
         break;
     }
     case CPT_PART_FALL: {
-        int chanMaster = getChannelMasterTimbre();
         uint8_t prev = cptTimbreBus[chanMaster].chanPrevNote;
-        if (n == 1 && !arpOn) {
-            uint8_t cur = stack.sorted_note(validIndices[0]).note;
+        if (monoStream) {
+            uint8_t latestIdx = findMostRecentValidIndex(stack, validIndices, n);
+            uint8_t cur = stack.sorted_note(latestIdx).note;
             if (prev > 0 && cur < prev) {
-                outIndices[count++] = validIndices[0];
+                outIndices[count++] = latestIdx;
             }
             break;
         }
