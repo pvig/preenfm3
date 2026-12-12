@@ -29,8 +29,8 @@ struct SeqUiState {
     uint8_t motionStatusCache[NUMBER_OF_TIMBRES];
     uint8_t activatedCache[NUMBER_OF_TIMBRES];
     uint8_t memoryCache;
-    uint8_t ccSelectedLayer;      // 0=ModW, 1=U-CC1, 2=U-CC2, 3=Arp, 4=Arp Latch, 5=All
-    uint8_t arpUiCache;           // Cached (arpClock << 1) | latch for live CC screen refresh
+    uint8_t ccSelectedLayer;      // 0=ModW, 1=U-CC1, 2=U-CC2, 3=V-Role, 4=V-Rule, 5=All
+    uint8_t voiceUiCache;         // Cached (cptPart << 4) | cptRule for live CC screen refresh
     int8_t  editingSub;           // -1 = normal track Step screen, 0..5 = editing Hyperstep Sub1..Sub6
     uint8_t editingStep;          // 0 = Step grid, 1 = Step Detail (5 notes + Velocity)
     uint8_t viewingTrack;         // 0 = Perf 6-track overview, 1 = Track Detail (6-box page)
@@ -44,14 +44,16 @@ struct SeqUiState {
 extern SeqUiState seqUi;
 extern const char * const seqNoteNames[12];
 extern const char * const seqScaleNames[SEQ_SCALE_COUNT];
+extern const char* cptPartDisplay[];
+extern const char* cptRuleDisplay[];
 
 static inline uint8_t seqGetCCLayerFilter(SynthState *synthState, uint8_t layer) {
     switch (layer) {
         case 0: return 1; // ModW (CC1)
         case 1: return synthState->mixerState.userCC_[0];
         case 2: return synthState->mixerState.userCC_[1];
-        case 3: return SEQ_CC_ARP_CLOCK;
-        case 4: return SEQ_CC_ARP_LATCH;
+        case 3: return SEQ_CC_VOICE_ROLE;
+        case 4: return SEQ_CC_VOICE_RULE;
         default: return 0xFF; // All CC
     }
 }

@@ -9,7 +9,7 @@
 #include "FMDisplaySequencer.h"
 
 static inline bool isBlacklistedMotionCC(uint8_t cc) {
-    if (cc == SEQ_CC_ARP_CLOCK || cc == SEQ_CC_ARP_LATCH) {
+    if (cc == SEQ_CC_VOICE_ROLE || cc == SEQ_CC_VOICE_RULE) {
         return false;
     }
     if (cc == 0 || cc == 32 || (cc >= 98 && cc <= 101) || cc >= 120) {
@@ -20,7 +20,7 @@ static inline bool isBlacklistedMotionCC(uint8_t cc) {
 
 static inline bool isDiscreteHoldCC(uint8_t cc) {
     return (cc == MOTION_CC_SUSTAIN || cc == 16 || cc == 43
-            || cc == SEQ_CC_ARP_CLOCK || cc == SEQ_CC_ARP_LATCH);
+            || cc == SEQ_CC_VOICE_ROLE || cc == SEQ_CC_VOICE_RULE);
 }
 
 static inline uint16_t forwardDeltaTicks(uint16_t fromWhen, uint16_t toWhen, uint16_t loopLen) {

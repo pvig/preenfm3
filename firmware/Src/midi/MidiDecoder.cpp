@@ -470,23 +470,19 @@ void MidiDecoder::applyCCFromSequencer(uint8_t timbre, uint8_t cc, uint8_t value
     if (timbre >= NUMBER_OF_TIMBRES || this->synth == 0) {
         return;
     }
-    if (cc == SEQ_CC_ARP_CLOCK) {
-        Timbre *t = this->synth->getTimbre(timbre);
-        float next = (value < 43) ? (float) CLOCK_OFF
-                   : ((value < 86) ? (float) CLOCK_INTERNAL : (float) CLOCK_EXTERNAL);
-        if (t->getParamRaw()->engineArp1.clock != next) {
-            t->getParamRaw()->engineArp1.clock = next;
-            this->synth->allNoteOff(timbre);
-            t->setArpeggiatorClock(next);
+    if (cc == SEQ_CC_VOICE_ROLE) {
+        uint8_t next = (value < CPT_PART_COUNT) ? value : (uint8_t) (CPT_PART_COUNT - 1);
+        if (this->synthState_->mixerState.instrumentState_[timbre].cptPart != next) {
+            this->synthState_->mixerState.instrumentState_[timbre].cptPart = next;
+            this->synth->getTimbre(timbre)->updateCounterpointMode();
         }
         return;
     }
-    if (cc == SEQ_CC_ARP_LATCH) {
-        Timbre *t = this->synth->getTimbre(timbre);
-        float next = (value >= 64) ? 1.0f : 0.0f;
-        if (t->getParamRaw()->engineArp2.latche != next) {
-            t->getParamRaw()->engineArp2.latche = next;
-            t->setLatchMode((uint8_t) next);
+    if (cc == SEQ_CC_VOICE_RULE) {
+        uint8_t next = (value < CPT_RULE_COUNT) ? value : (uint8_t) (CPT_RULE_COUNT - 1);
+        if (this->synthState_->mixerState.instrumentState_[timbre].cptRule != next) {
+            this->synthState_->mixerState.instrumentState_[timbre].cptRule = next;
+            this->synth->getTimbre(timbre)->updateCounterpointMode();
         }
         return;
     }
@@ -545,36 +541,22 @@ void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent, bool allowNrpn
                 && this->synthState_->fullState.synthMode == SYNTH_MODE_SEQUENCER
                 && timbre == currentTimbre) {
             uint8_t mappedCC = seq->getModWheelTargetCC();
-            if (mappedCC == SEQ_CC_ARP_CLOCK) {
-                uint8_t rawVal = midiEvent.value[1];
-                // 3-zone Schmitt trigger: <=38 Off (0), 48..80 Int (64), >=90 Ext (127)
-                uint8_t encoded;
-                if (rawVal <= 38) {
-                    encoded = 0u;
-                } else if (rawVal >= 48 && rawVal <= 80) {
-                    encoded = 64u;
-                } else if (rawVal >= 90) {
-                    encoded = 127u;
-                } else {
-                    return;
-                }
+            if (mappedCC == SEQ_CC_VOICE_ROLE) {
+                uint8_t idx = (uint8_t) (((int) midiEvent.value[1] * CPT_PART_COUNT) / 128);
+                if (idx >= CPT_PART_COUNT) idx = (uint8_t) (CPT_PART_COUNT - 1);
                 if (seq->isMotionRecording((uint8_t) timbre)) {
-                    seq->insertCC((uint8_t) timbre, mappedCC, encoded);
+                    seq->insertCC((uint8_t) timbre, mappedCC, idx);
                 }
-                applyCCFromSequencer((uint8_t) timbre, mappedCC, encoded);
+                applyCCFromSequencer((uint8_t) timbre, mappedCC, idx);
                 return;
             }
-            if (mappedCC == SEQ_CC_ARP_LATCH) {
-                uint8_t rawVal = midiEvent.value[1];
-                // 2-zone Schmitt trigger: <=56 Off (0), >=72 On (127)
-                if (rawVal > 56 && rawVal < 72) {
-                    return;
-                }
-                uint8_t sw = (rawVal >= 72) ? 127u : 0u;
+            if (mappedCC == SEQ_CC_VOICE_RULE) {
+                uint8_t idx = (uint8_t) (((int) midiEvent.value[1] * CPT_RULE_COUNT) / 128);
+                if (idx >= CPT_RULE_COUNT) idx = (uint8_t) (CPT_RULE_COUNT - 1);
                 if (seq->isMotionRecording((uint8_t) timbre)) {
-                    seq->insertCC((uint8_t) timbre, mappedCC, sw);
+                    seq->insertCC((uint8_t) timbre, mappedCC, idx);
                 }
-                applyCCFromSequencer((uint8_t) timbre, mappedCC, sw);
+                applyCCFromSequencer((uint8_t) timbre, mappedCC, idx);
                 return;
             }
             if (mappedCC != CC_MODWHEEL) {

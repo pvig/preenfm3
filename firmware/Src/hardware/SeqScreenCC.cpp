@@ -1,21 +1,18 @@
 /*
- * SeqScreenCC.cpp — Motion CC layers (ModW, U-CC1, U-CC2, Arp, Arp Latch, All),
+ * SeqScreenCC.cpp — Motion CC layers (ModW, U-CC1, U-CC2, V-Role, V-Rule, All),
  *                   polymetric CCLen/CCDiv, & ModWheel-to-layer capture
  */
 
 #include "FMDisplaySequencerInternal.h"
 
-static const char * const seqArpClockNames[3] = {"Off", "Int", "Ext"};
-
-static inline uint8_t getArpClockState(SynthState *synthState) {
-    int clk = (int) synthState->params->engineArp1.clock;
-    if (clk < 0) clk = 0;
-    if (clk > 2) clk = 2;
-    return (uint8_t) clk;
+static inline uint8_t getVoiceRoleState(SynthState *synthState, int instrument) {
+    uint8_t v = synthState->mixerState.instrumentState_[instrument].cptPart;
+    return (v < CPT_PART_COUNT) ? v : 0;
 }
 
-static inline bool isArpLatchOn(SynthState *synthState) {
-    return (synthState->params->engineArp2.latche > 0.5f);
+static inline uint8_t getVoiceRuleState(SynthState *synthState, int instrument) {
+    uint8_t v = synthState->mixerState.instrumentState_[instrument].cptRule;
+    return (v < CPT_RULE_COUNT) ? v : 0;
 }
 
 static void drawCCLayerRow(TftDisplay *tft, SynthState *synthState, Sequencer *seq, int instrument, uint8_t row, int y) {
@@ -42,17 +39,17 @@ static void drawCCLayerRow(TftDisplay *tft, SynthState *synthState, Sequencer *s
         seqPrintSmallStr(tft, ccStr);
         tft->printSmallChar(')');
     } else if (row == 3) {
-        seqPrintSmallStr(tft, "Arp");
-        uint8_t clk = getArpClockState(synthState);
-        tft->setCursorInPixel(126, y + 2);
-        tft->setCharColor(clk == 0 ? COLOR_GRAY : (clk == 1 ? COLOR_GREEN : COLOR_CYAN));
-        seqPrintSmallStr(tft, seqArpClockNames[clk]);
+        seqPrintSmallStr(tft, "V-Role");
+        uint8_t role = getVoiceRoleState(synthState, instrument);
+        tft->setCursorInPixel(112, y + 2);
+        tft->setCharColor(role == 0 ? COLOR_GRAY : COLOR_GREEN);
+        seqPrintSmallStr(tft, cptPartDisplay[role]);
     } else if (row == 4) {
-        seqPrintSmallStr(tft, "Arp Latch");
-        bool latch = isArpLatchOn(synthState);
-        tft->setCursorInPixel(126, y + 2);
-        tft->setCharColor(latch ? COLOR_YELLOW : COLOR_GRAY);
-        seqPrintSmallStr(tft, latch ? "On " : "Off");
+        seqPrintSmallStr(tft, "V-Rule");
+        uint8_t rule = getVoiceRuleState(synthState, instrument);
+        tft->setCursorInPixel(112, y + 2);
+        tft->setCharColor(rule == 0 ? COLOR_GRAY : COLOR_CYAN);
+        seqPrintSmallStr(tft, cptRuleDisplay[rule]);
     } else {
         seqPrintSmallStr(tft, "All CC");
     }
@@ -99,8 +96,8 @@ void FMDisplaySequencer::refreshCCSequencerByStep(int instrument, int &refreshSt
                 seqPrintSmallStr(tft_, "MW->");
                 if (seqUi.ccSelectedLayer == 1) seqPrintSmallStr(tft_, "U1");
                 else if (seqUi.ccSelectedLayer == 2) seqPrintSmallStr(tft_, "U2");
-                else if (seqUi.ccSelectedLayer == 3) seqPrintSmallStr(tft_, "Arp");
-                else seqPrintSmallStr(tft_, "Ltch");
+                else if (seqUi.ccSelectedLayer == 3) seqPrintSmallStr(tft_, "Role");
+                else seqPrintSmallStr(tft_, "Rule");
             }
 
             // Row 1 (y+18: Enc 1 = NLen, Enc 2 = CCLen, Enc 3 = Layer)
@@ -128,11 +125,11 @@ void FMDisplaySequencer::refreshCCSequencerByStep(int instrument, int &refreshSt
             if (seqUi.ccSelectedLayer == 0) seqPrintSmallStr(tft_, "MW");
             else if (seqUi.ccSelectedLayer == 1) seqPrintSmallStr(tft_, "U1");
             else if (seqUi.ccSelectedLayer == 2) seqPrintSmallStr(tft_, "U2");
-            else if (seqUi.ccSelectedLayer == 3) seqPrintSmallStr(tft_, "Arp");
-            else if (seqUi.ccSelectedLayer == 4) seqPrintSmallStr(tft_, "Ltch");
+            else if (seqUi.ccSelectedLayer == 3) seqPrintSmallStr(tft_, "Role");
+            else if (seqUi.ccSelectedLayer == 4) seqPrintSmallStr(tft_, "Rule");
             else seqPrintSmallStr(tft_, "All");
 
-            // Row 2 (y+30: Enc 4 = NDiv, Enc 5 = CCDiv, Enc 6 = Arp/Latch direct toggle when selected)
+            // Row 2 (y+30: Enc 4 = NDiv, Enc 5 = CCDiv, Enc 6 = Voice Role/Rule value when selected)
             tft_->setCursorInPixel(6, Y_START_SEQ + 30);
             tft_->setCharColor(COLOR_LIGHT_GRAY);
             seqPrintSmallStr(tft_, "NDiv:");
@@ -153,19 +150,19 @@ void FMDisplaySequencer::refreshCCSequencerByStep(int instrument, int &refreshSt
             }
 
             if (seqUi.ccSelectedLayer == 3) {
-                uint8_t clk = getArpClockState(synthState_);
+                uint8_t role = getVoiceRoleState(synthState_, instrument);
                 tft_->setCursorInPixel(166, Y_START_SEQ + 30);
                 tft_->setCharColor(COLOR_LIGHT_GRAY);
                 seqPrintSmallStr(tft_, "Val:");
-                tft_->setCharColor(clk == 0 ? COLOR_GRAY : (clk == 1 ? COLOR_GREEN : COLOR_CYAN));
-                seqPrintSmallStr(tft_, seqArpClockNames[clk]);
+                tft_->setCharColor(role == 0 ? COLOR_GRAY : COLOR_GREEN);
+                seqPrintSmallStr(tft_, cptPartDisplay[role]);
             } else if (seqUi.ccSelectedLayer == 4) {
-                bool latch = isArpLatchOn(synthState_);
+                uint8_t rule = getVoiceRuleState(synthState_, instrument);
                 tft_->setCursorInPixel(166, Y_START_SEQ + 30);
                 tft_->setCharColor(COLOR_LIGHT_GRAY);
                 seqPrintSmallStr(tft_, "Val:");
-                tft_->setCharColor(latch ? COLOR_YELLOW : COLOR_GRAY);
-                seqPrintSmallStr(tft_, latch ? "On" : "Off");
+                tft_->setCharColor(rule == 0 ? COLOR_GRAY : COLOR_CYAN);
+                seqPrintSmallStr(tft_, cptRuleDisplay[rule]);
             }
 
             // Unified thin separator at y+42 (matches Step screen)
@@ -178,7 +175,7 @@ void FMDisplaySequencer::refreshCCSequencerByStep(int instrument, int &refreshSt
         case 11:
         case 10:
         case 9: {
-            uint8_t row = (uint8_t) (14 - refreshStatus); // 0=ModW, 1=U-CC1, 2=U-CC2, 3=Arp, 4=Arp Latch, 5=All
+            uint8_t row = (uint8_t) (14 - refreshStatus); // 0=ModW, 1=U-CC1, 2=U-CC2, 3=V-Role, 4=V-Rule, 5=All
             int y = Y_START_SEQ + 48 + row * 19;
             drawCCLayerRow(tft_, synthState_, sequencer_, instrument, row, y);
             break;
@@ -249,36 +246,31 @@ void FMDisplaySequencer::encoderTurnedCC(int instrument, int encoder, int ticks)
             }
             break;
         }
-        case 5: { // Enc 6: Direct value toggle & Motion recording when Arp or Arp Latch is selected
+        case 5: { // Enc 6: Step Voice Role or Voice Rule + record Motion when RecCC is armed
             if (seqUi.ccSelectedLayer == 3) {
-                float oldVal = synthState_->params->engineArp1.clock;
+                uint8_t oldVal = getVoiceRoleState(synthState_, instrument);
                 int next = (int) oldVal + (ticks > 0 ? 1 : -1);
                 if (next < 0) next = 0;
-                if (next > 2) next = 2;
-                if ((float) next != oldVal) {
-                    synthState_->params->engineArp1.clock = (float) next;
-                    synthState_->propagateNewParamValue(
-                        instrument, ROW_ARPEGGIATOR1, ENCODER_ARPEGGIATOR_CLOCK,
-                        &(allParameterRows.row[ROW_ARPEGGIATOR1]->params[ENCODER_ARPEGGIATOR_CLOCK]),
-                        oldVal, (float) next);
+                if (next >= CPT_PART_COUNT) next = CPT_PART_COUNT - 1;
+                if (next != (int) oldVal) {
+                    synthState_->mixerState.instrumentState_[instrument].cptPart = (uint8_t) next;
+                    synthState_->propagateNewMixerValue(MIXER_VALUE_CPT_PART, instrument, (float) oldVal, (float) next);
                     if (sequencer_->isMotionRecording((uint8_t) instrument)) {
-                        uint8_t encoded = (next == 0) ? 0u : ((next == 1) ? 64u : 127u);
-                        sequencer_->insertCC((uint8_t) instrument, SEQ_CC_ARP_CLOCK, encoded);
+                        sequencer_->insertCC((uint8_t) instrument, SEQ_CC_VOICE_ROLE, (uint8_t) next);
                     }
                     refresh(15, 15);
                     drawCCLayerRow(tft_, synthState_, sequencer_, instrument, 3, Y_START_SEQ + 48 + 3 * 19);
                 }
             } else if (seqUi.ccSelectedLayer == 4) {
-                float oldVal = synthState_->params->engineArp2.latche;
-                float next = (ticks > 0) ? 1.0f : 0.0f;
-                if (next != oldVal) {
-                    synthState_->params->engineArp2.latche = next;
-                    synthState_->propagateNewParamValue(
-                        instrument, ROW_ARPEGGIATOR2, ENCODER_ARPEGGIATOR_LATCH,
-                        &(allParameterRows.row[ROW_ARPEGGIATOR2]->params[ENCODER_ARPEGGIATOR_LATCH]),
-                        oldVal, next);
+                uint8_t oldVal = getVoiceRuleState(synthState_, instrument);
+                int next = (int) oldVal + (ticks > 0 ? 1 : -1);
+                if (next < 0) next = 0;
+                if (next >= CPT_RULE_COUNT) next = CPT_RULE_COUNT - 1;
+                if (next != (int) oldVal) {
+                    synthState_->mixerState.instrumentState_[instrument].cptRule = (uint8_t) next;
+                    synthState_->propagateNewMixerValue(MIXER_VALUE_CPT_RULE, instrument, (float) oldVal, (float) next);
                     if (sequencer_->isMotionRecording((uint8_t) instrument)) {
-                        sequencer_->insertCC((uint8_t) instrument, SEQ_CC_ARP_LATCH, (next > 0.5f) ? 127u : 0u);
+                        sequencer_->insertCC((uint8_t) instrument, SEQ_CC_VOICE_RULE, (uint8_t) next);
                     }
                     refresh(15, 15);
                     drawCCLayerRow(tft_, synthState_, sequencer_, instrument, 4, Y_START_SEQ + 48 + 4 * 19);
@@ -298,10 +290,10 @@ void FMDisplaySequencer::tempoClickCC() {
             anyMotionChanged = true;
         }
     }
-    uint8_t arpPacked = (uint8_t) ((getArpClockState(synthState_) << 1) | (isArpLatchOn(synthState_) ? 1u : 0u));
-    if (arpPacked != seqUi.arpUiCache) {
-        seqUi.arpUiCache = arpPacked;
-        int inst = synthState_->getCurrentTimbre();
+    int inst = synthState_->getCurrentTimbre();
+    uint8_t voicePacked = (uint8_t) ((getVoiceRoleState(synthState_, inst) << 4) | getVoiceRuleState(synthState_, inst));
+    if (voicePacked != seqUi.voiceUiCache) {
+        seqUi.voiceUiCache = voicePacked;
         drawCCLayerRow(tft_, synthState_, sequencer_, inst, 3, Y_START_SEQ + 48 + 3 * 19);
         drawCCLayerRow(tft_, synthState_, sequencer_, inst, 4, Y_START_SEQ + 48 + 4 * 19);
         if (seqUi.ccSelectedLayer == 3 || seqUi.ccSelectedLayer == 4) {
