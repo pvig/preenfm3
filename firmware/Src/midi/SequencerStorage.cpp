@@ -1,5 +1,5 @@
 /*
- * SequencerStorage.cpp — .seq bank serialization (V1..V6 backward-compatible)
+ * SequencerStorage.cpp — .seq bank serialization (V1/V2 legacy + V3 current)
  */
 
 #include "SequencerInternal.h"
@@ -36,31 +36,46 @@ void Sequencer::getFullDefaultState(uint8_t* buffer, uint32_t *size, uint8_t seq
         buffer[index++] = 0; // stepActivated
     }
 
-    // SEQ_VERSION3: independent motion CC loop lengths (0 = Sync with noteSteps)
+    // SEQ_VERSION3 extended header: motion lengths, dividers, Sub 1..6, global scale/modifiers & 4 Scenes
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        buffer[index++] = 0;
+        buffer[index++] = 0; // motionSteps (0 = Sync)
     }
-    // SEQ_VERSION4: per-track Note and CC clock dividers
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         buffer[index++] = 1; // NoteDiv /1
     }
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         buffer[index++] = 0; // CCDiv Sync
     }
-    // SEQ_VERSION5: Sub 1..6 lengths/dividers
     for (int s = 0; s < SEQ_SUB_COUNT; s++) {
         buffer[index++] = 16; // subSteps
     }
     for (int s = 0; s < SEQ_SUB_COUNT; s++) {
         buffer[index++] = 1;  // subClockDiv
     }
-    // SEQ_VERSION7: global Scale Quantizer (1 byte M8 packing) + Key Transpose (KTrp) + per-track Harm follow flags
     buffer[index++] = 0; // globalScale = Off/Chromatic
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         buffer[index++] = 0; // KTrp Off
     }
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         buffer[index++] = 1; // Harm follow On
+    }
+    buffer[index++] = 0;      // globalTranspose
+    buffer[index++] = 50;     // globalSwing (%)
+    buffer[index++] = 100;    // globalVelPct (%)
+    buffer[index++] = 1;      // globalTempoRatio (x1)
+    buffer[index++] = 0;      // sceneSyncMode (Imm)
+    buffer[index++] = 0xFFu;  // activeScene (none)
+    for (int sc = 0; sc < SEQ_SCENE_COUNT; sc++) {
+        buffer[index++] = 0;   // scalePacked
+        buffer[index++] = 0;   // transpose
+        buffer[index++] = 50;  // swing
+        buffer[index++] = 100; // velPct
+        buffer[index++] = 1;   // tempoRatio
+        buffer[index++] = 0;   // muteMask
+        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+            buffer[index++] = 0; // voiceRole (All)
+        }
+        buffer[index++] = 0;   // valid
     }
 
     *size = index;
@@ -92,31 +107,47 @@ void Sequencer::getFullState(uint8_t* buffer, uint32_t *size) {
         buffer[index++] = (stepActivated_[s] ? 1 : 0);
     }
 
-    // SEQ_VERSION3: independent motion CC loop lengths (0 = Sync)
+    // SEQ_VERSION3 extended header
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         buffer[index++] = getMotionSteps(t);
     }
-    // SEQ_VERSION4: independent Note & CC clock dividers
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         buffer[index++] = getNoteClockDiv(t);
     }
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         buffer[index++] = getMotionClockDiv(t);
     }
-    // SEQ_VERSION5: Sub 1..6 lengths/dividers
     for (int s = 0; s < SEQ_SUB_COUNT; s++) {
         buffer[index++] = getSubSteps(s);
     }
     for (int s = 0; s < SEQ_SUB_COUNT; s++) {
         buffer[index++] = getSubClockDiv(s);
     }
-    // SEQ_VERSION7: global Scale Quantizer (1 byte M8 packing) + Key Transpose (KTrp) + per-track Harm follow flags
     buffer[index++] = getGlobalScalePacked();
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         buffer[index++] = isKeyTranspose((uint8_t) t) ? 1 : 0;
     }
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         buffer[index++] = isTrackHarmFollow((uint8_t) t) ? 1 : 0;
+    }
+    buffer[index++] = (uint8_t) getGlobalTranspose();
+    buffer[index++] = getGlobalSwing();
+    buffer[index++] = getGlobalVelPct();
+    buffer[index++] = getGlobalTempoRatio();
+    buffer[index++] = getSceneSyncMode();
+    buffer[index++] = getActiveScene();
+    for (int sc = 0; sc < SEQ_SCENE_COUNT; sc++) {
+        const SeqScene &s = seqExtra.scenes[sc];
+        buffer[index++] = s.scalePacked;
+        buffer[index++] = (uint8_t) s.transpose;
+        buffer[index++] = s.swing;
+        buffer[index++] = s.velPct;
+        buffer[index++] = s.tempoRatio;
+        buffer[index++] = s.muteMask;
+        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+            buffer[index++] = s.roles[t];
+        }
+        buffer[index++] = s.valid ? 1 : 0;
     }
 
     *size = index;
@@ -128,6 +159,25 @@ void Sequencer::setFullState(uint8_t* buffer) {
         setSubClockDiv(s, 1);
     }
     setGlobalScalePacked(0);
+    setGlobalTranspose(0);
+    setGlobalSwing(50);
+    setGlobalVelPct(100);
+    setGlobalTempoRatio(1);
+    setSceneSyncMode(0);
+    seqExtra.activeScene = 0xFFu;
+    seqExtra.pendingScene = 0xFFu;
+    for (int sc = 0; sc < SEQ_SCENE_COUNT; sc++) {
+        seqExtra.scenes[sc].scalePacked = 0;
+        seqExtra.scenes[sc].transpose = 0;
+        seqExtra.scenes[sc].swing = 50;
+        seqExtra.scenes[sc].velPct = 100;
+        seqExtra.scenes[sc].tempoRatio = 1;
+        seqExtra.scenes[sc].muteMask = 0;
+        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+            seqExtra.scenes[sc].roles[t] = 0;
+        }
+        seqExtra.scenes[sc].valid = 0;
+    }
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         setTrackHarmFollow((uint8_t) t, true);
         setKeyTranspose((uint8_t) t, false);
@@ -144,18 +194,6 @@ void Sequencer::setFullState(uint8_t* buffer) {
         break;
     case SEQ_VERSION3:
         loadStateVersion3(buffer);
-        break;
-    case SEQ_VERSION4:
-        loadStateVersion4(buffer);
-        break;
-    case SEQ_VERSION5:
-        loadStateVersion5(buffer);
-        break;
-    case SEQ_VERSION6:
-        loadStateVersion6(buffer);
-        break;
-    case SEQ_VERSION7:
-        loadStateVersion7(buffer);
         break;
     }
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
@@ -234,7 +272,7 @@ void Sequencer::loadStateVersion2(uint8_t* buffer) {
     }
 }
 
-uint32_t Sequencer::loadStateCommonV3(uint8_t* buffer) {
+void Sequencer::loadStateVersion3(uint8_t* buffer) {
     uint32_t index = 1; // skip VERSION
     for (int s = 0; s < 12; s++) {
         sequenceName_[s] = buffer[index++];
@@ -266,82 +304,6 @@ uint32_t Sequencer::loadStateCommonV3(uint8_t* buffer) {
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         setMotionSteps(t, buffer[index++]);
     }
-    return index;
-}
-
-void Sequencer::loadStateVersion3(uint8_t* buffer) {
-    (void) loadStateCommonV3(buffer);
-    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        setNoteClockDiv(t, 1);
-        setMotionClockDiv(t, 0);
-    }
-}
-
-void Sequencer::loadStateVersion4(uint8_t* buffer) {
-    uint32_t index = loadStateCommonV3(buffer);
-    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        setNoteClockDiv(t, buffer[index++]);
-    }
-    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        setMotionClockDiv(t, buffer[index++]);
-    }
-}
-
-void Sequencer::loadStateVersion5(uint8_t* buffer) {
-    uint32_t index = loadStateCommonV3(buffer);
-    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        setNoteClockDiv(t, buffer[index++]);
-    }
-    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        setMotionClockDiv(t, buffer[index++]);
-    }
-    for (int s = 0; s < SEQ_SUB_COUNT; s++) {
-        setSubSteps(s, buffer[index++]);
-    }
-    for (int s = 0; s < SEQ_SUB_COUNT; s++) {
-        setSubClockDiv(s, buffer[index++]);
-    }
-    uint8_t legacyRoot = buffer[index++];
-    uint8_t legacyType = buffer[index++];
-    setScaleRoot(legacyRoot);
-    setScaleType(legacyType);
-}
-
-void Sequencer::loadStateVersion6(uint8_t* buffer) {
-    uint32_t index = loadStateCommonV3(buffer);
-    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        setNoteClockDiv(t, buffer[index++]);
-    }
-    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        setMotionClockDiv(t, buffer[index++]);
-    }
-    for (int s = 0; s < SEQ_SUB_COUNT; s++) {
-        setSubSteps(s, buffer[index++]);
-    }
-    for (int s = 0; s < SEQ_SUB_COUNT; s++) {
-        setSubClockDiv(s, buffer[index++]);
-    }
-    uint8_t legacyScales[NUMBER_OF_TIMBRES];
-    uint8_t pickedScale = 0;
-    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        legacyScales[t] = buffer[index++];
-        if ((pickedScale & 0x0Fu) == 0 && (legacyScales[t] & 0x0Fu) != 0) {
-            pickedScale = legacyScales[t];
-        }
-    }
-    setGlobalScalePacked(pickedScale);
-    if ((pickedScale & 0x0Fu) != 0) {
-        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-            setTrackHarmFollow((uint8_t) t, (legacyScales[t] & 0x0Fu) != 0);
-        }
-    }
-    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        setKeyTranspose((uint8_t) t, buffer[index++] != 0);
-    }
-}
-
-void Sequencer::loadStateVersion7(uint8_t* buffer) {
-    uint32_t index = loadStateCommonV3(buffer);
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         setNoteClockDiv(t, buffer[index++]);
     }
@@ -361,6 +323,40 @@ void Sequencer::loadStateVersion7(uint8_t* buffer) {
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         setTrackHarmFollow((uint8_t) t, buffer[index++] != 0);
     }
+    setGlobalTranspose((int8_t) buffer[index++]);
+    setGlobalSwing(buffer[index++]);
+    setGlobalVelPct(buffer[index++]);
+    setGlobalTempoRatio(buffer[index++]);
+    setSceneSyncMode(buffer[index++]);
+    uint8_t actSc = buffer[index++];
+    seqExtra.activeScene = (actSc < SEQ_SCENE_COUNT) ? actSc : 0xFFu;
+    seqExtra.pendingScene = 0xFFu;
+    for (int sc = 0; sc < SEQ_SCENE_COUNT; sc++) {
+        SeqScene &s = seqExtra.scenes[sc];
+        uint8_t packed = buffer[index++];
+        uint8_t root = ((packed >> 4) & 0x0Fu) % 12u;
+        uint8_t st = packed & 0x0Fu;
+        if (st >= SEQ_SCALE_COUNT) st = 0;
+        s.scalePacked = (uint8_t) ((root << 4) | st);
+        int8_t trp = (int8_t) buffer[index++];
+        if (trp < -24) trp = -24;
+        else if (trp > 24) trp = 24;
+        s.transpose = trp;
+        uint8_t swg = buffer[index++];
+        s.swing = (swg < 50u) ? 50u : ((swg > 75u) ? 75u : swg);
+        uint8_t vp = buffer[index++];
+        s.velPct = (vp < 25u) ? 25u : ((vp > 150u) ? 150u : vp);
+        uint8_t rat = buffer[index++];
+        s.tempoRatio = (rat <= 2u) ? rat : 1u;
+        s.muteMask = buffer[index++];
+        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+            s.roles[t] = buffer[index++];
+        }
+        s.valid = (buffer[index++] != 0) ? 1u : 0u;
+    }
+    if (seqExtra.activeScene < SEQ_SCENE_COUNT && seqExtra.scenes[seqExtra.activeScene].valid != 0) {
+        applySceneNow(seqExtra.activeScene);
+    }
 }
 
 const char* Sequencer::getSequenceNameInBuffer(char* buffer) {
@@ -369,10 +365,6 @@ const char* Sequencer::getSequenceNameInBuffer(char* buffer) {
     case SEQ_VERSION1:
     case SEQ_VERSION2:
     case SEQ_VERSION3:
-    case SEQ_VERSION4:
-    case SEQ_VERSION5:
-    case SEQ_VERSION6:
-    case SEQ_VERSION7:
         return buffer + 1;
     }
     return "##";

@@ -37,6 +37,8 @@ struct SeqUiState {
     uint8_t cursorOnSubCache;     // Cached flag so B2 flips smoothly between Edit and Sub>
     int     parentStepCursor;     // Saved cursor position when entering Sub editor
     uint8_t lastSelectedInstrument;
+    uint8_t activeSceneCache;
+    uint8_t pendingSceneCache;
     float   lastVolume[NUMBER_OF_TIMBRES];
     float   lastGainReduction[NUMBER_OF_TIMBRES];
 };
@@ -173,6 +175,13 @@ static inline void seqDrawHeaderScale(TftDisplay *tft, Sequencer *seq) {
     } else {
         tft->setCharColor(COLOR_CYAN);
         seqPrintSmallStr(tft, seqScaleNames[st]);
+    }
+    int8_t gTrp = seq->getGlobalTranspose();
+    if (gTrp != 0) {
+        tft->printSmallChar(' ');
+        tft->setCharColor(COLOR_YELLOW);
+        if (gTrp > 0) tft->printSmallChar('+');
+        seqPrintSmallInt(tft, (int) gTrp);
     }
 }
 

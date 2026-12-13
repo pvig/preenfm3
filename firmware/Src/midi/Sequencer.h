@@ -37,16 +37,13 @@ class FMDisplaySequencer;
 enum SEQ_VERSION {
     SEQ_VERSION1 = 1,
     SEQ_VERSION2,
-    SEQ_VERSION3,
-    SEQ_VERSION4,
-    SEQ_VERSION5,
-    SEQ_VERSION6,
-    SEQ_VERSION7
+    SEQ_VERSION3
 };
 
-#define SEQ_CURRENT_VERSION SEQ_VERSION7
+#define SEQ_CURRENT_VERSION SEQ_VERSION3
 
 #define SEQ_SUB_COUNT          6
+#define SEQ_SCENE_COUNT        4
 #define SEQ_STEP_SUB_BASE    128u  // values[3] = 128..133 encodes Hyperstep Sub1..Sub6 (values[2] = 64 + transpose)
 #define SEQ_SUB_TRANSP_ZERO   64u
 #define SEQ_SCALE_COUNT       10   // 0=Chrom, 1=Maj, 2=Min, 3=Dor, 4=Phr, 5=Lyd, 6=Mix, 7=HMin, 8=PMin, 9=PMaj
@@ -226,6 +223,25 @@ public:
     bool isTrackHarmFollow(uint8_t instrument) const;
     void setTrackHarmFollow(uint8_t instrument, bool enable);
 
+    // Global performance modifiers & scenes (0 bytes DTCMRAM — stored in .ram_d3)
+    int8_t  getGlobalTranspose() const;
+    void    setGlobalTranspose(int8_t trp);
+    uint8_t getGlobalSwing() const;
+    void    setGlobalSwing(uint8_t swingPct);
+    uint8_t getGlobalVelPct() const;     // 25..150 (%)
+    void    setGlobalVelPct(uint8_t velPct);
+    uint8_t getGlobalTempoRatio() const; // 0=/2, 1=x1, 2=x2
+    void    setGlobalTempoRatio(uint8_t ratio);
+
+    uint8_t getActiveScene() const;      // 0..3 or 0xFF
+    uint8_t getPendingScene() const;     // 0..3 or 0xFF
+    uint8_t getSceneSyncMode() const;    // 0=Imm, 1=Beat, 2=Bar
+    void    setSceneSyncMode(uint8_t mode);
+    bool    isSceneValid(uint8_t idx) const;
+    void    getSceneParams(uint8_t idx, uint8_t &scalePacked, int8_t &trp, uint8_t &swing, uint8_t &velPct, uint8_t &tempoRatio, uint8_t &muteMask) const;
+    void    storeCurrentToScene(uint8_t idx);
+    void    recallScene(uint8_t idx);
+
     bool isExternalClockEnabled() {
         return externalClock_;
     }
@@ -292,12 +308,8 @@ private:
     }
     void loadStateVersion1(uint8_t* buffer);
     void loadStateVersion2(uint8_t* buffer);
-    uint32_t loadStateCommonV3(uint8_t* buffer);
     void loadStateVersion3(uint8_t* buffer);
-    void loadStateVersion4(uint8_t* buffer);
-    void loadStateVersion5(uint8_t* buffer);
-    void loadStateVersion6(uint8_t* buffer);
-    void loadStateVersion7(uint8_t* buffer);
+    void applySceneNow(uint8_t idx);
     bool recordNotesToSlot(int seqSlot, int uidIdx, bool isSub, int stepCursor, int stepSize);
     void clearPartInSlot(int seqSlot, int uidIdx, int stepCursor, int stepSize);
     bool createNewNoteIfNeededInSlot(int seqSlot, int uidIdx, int stepCursor, int stepSize);

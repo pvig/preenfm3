@@ -53,8 +53,44 @@ static inline uint8_t quantizeNoteToScale(uint8_t instrument, int16_t pitch) {
 }
 
 uint8_t Sequencer::applyTrackPitch(uint8_t instrument, uint8_t rawNote, int8_t extraTrp) const {
-    int16_t pitch = (int16_t) rawNote + (int16_t) transpose_[instrument] + (int16_t) extraTrp;
+    int16_t sceneTrp = (instrument < NUMBER_OF_TIMBRES && seqExtra.tracks[instrument].harmFollow != 0)
+        ? (int16_t) seqExtra.globalTranspose
+        : 0;
+    int16_t pitch = (int16_t) rawNote + (int16_t) transpose_[instrument] + sceneTrp + (int16_t) extraTrp;
     return quantizeNoteToScale(instrument, pitch);
+}
+
+static inline uint16_t applySwingToTimer(uint16_t timer) {
+    uint8_t swing = seqExtra.globalSwing;
+    if (swing <= 50u) {
+        return timer;
+    }
+    if (swing > 75u) {
+        swing = 75u;
+    }
+    uint16_t split = (uint16_t) ((128u * (uint16_t) swing) / 100u);
+    uint16_t posInPair = timer & 127u;
+    uint16_t warpedPos;
+    if (posInPair < split) {
+        warpedPos = (uint16_t) (((uint32_t) posInPair * 64u) / (uint32_t) split);
+    } else {
+        uint16_t rem = (uint16_t) (128u - split);
+        warpedPos = (uint16_t) (64u + (((uint32_t) (posInPair - split) * 64u) / (uint32_t) rem));
+        if (warpedPos > 127u) {
+            warpedPos = 127u;
+        }
+    }
+    return (uint16_t) ((timer & ~127u) | warpedPos);
+}
+
+static inline uint8_t applyGlobalVel(uint8_t vel) {
+    if (vel == 0) return 0;
+    uint8_t pct = seqExtra.globalVelPct;
+    if (pct == 100u) return vel;
+    int scaled = ((int) vel * (int) pct + 50) / 100;
+    if (scaled < 1) scaled = 1;
+    else if (scaled > 127) scaled = 127;
+    return (uint8_t) scaled;
 }
 
 void Sequencer::emitTrackNoteOff(uint8_t instrument) {
@@ -75,7 +111,9 @@ void Sequencer::processStepTrack(int instrument, uint16_t endTimer) {
     if (!stepActivated_[instrumentStepSeq_[instrument]] || muted_[instrument]) {
         return;
     }
-    uint8_t currentIndex = (uint8_t) (endTimer >> 4);
+    SeqTrackExtra &tr = seqExtra.tracks[instrument];
+    uint16_t warpedTimer = applySwingToTimer(endTimer);
+    uint8_t currentIndex = (uint8_t) (warpedTimer >> 4);
     if (instrumentStepIndex_[instrument] == currentIndex) {
         return;
     }
@@ -91,7 +129,6 @@ void Sequencer::processStepTrack(int instrument, uint16_t endTimer) {
     // Release exactly the notes previously emitted by this track
     emitTrackNoteOff((uint8_t) instrument);
 
-    SeqTrackExtra &tr = seqExtra.tracks[instrument];
     uint8_t v3 = stepNotes[seqNumber][currentIndex].values[3];
     if (v3 >= SEQ_STEP_SUB_BASE && v3 < (SEQ_STEP_SUB_BASE + SEQ_SUB_COUNT)) {
         // Hyperstep: trigger Sub 1..6 looping over this parent step's duration
@@ -110,7 +147,7 @@ void Sequencer::processStepTrack(int instrument, uint16_t endTimer) {
     // Normal note(s) or empty step: stop any active Hyperstep on this track
     tr.activeSub = 0xFFu;
 
-    uint8_t vel = stepNotes[seqNumber][currentIndex].values[2];
+    uint8_t vel = applyGlobalVel(stepNotes[seqNumber][currentIndex].values[2]);
     if (vel > 0) {
         int emitted = 0;
         for (int n = 0; n < 5; n++) {
@@ -169,7 +206,7 @@ void Sequencer::processSubTrack(int instrument) {
 
     emitTrackNoteOff((uint8_t) instrument);
 
-    uint8_t vel = stepNotes[subSeqSlot][curIdx].values[2];
+    uint8_t vel = applyGlobalVel(stepNotes[subSeqSlot][curIdx].values[2]);
     if (vel > 0) {
         int8_t subTrp = tr.activeSubTranspose;
         int emitted = 0;
@@ -264,6 +301,150 @@ bool Sequencer::isTrackHarmFollow(uint8_t instrument) const {
 void Sequencer::setTrackHarmFollow(uint8_t instrument, bool enable) {
     if (instrument >= NUMBER_OF_TIMBRES) return;
     seqExtra.tracks[instrument].harmFollow = enable ? 1u : 0u;
+}
+
+// ---------------------------------------------------------------------------
+// Global Performance Modifiers & Scenes (0 bytes DTCMRAM — .ram_d3)
+// ---------------------------------------------------------------------------
+
+int8_t Sequencer::getGlobalTranspose() const {
+    return seqExtra.globalTranspose;
+}
+
+void Sequencer::setGlobalTranspose(int8_t trp) {
+    if (trp < -24) trp = -24;
+    else if (trp > 24) trp = 24;
+    seqExtra.globalTranspose = trp;
+}
+
+uint8_t Sequencer::getGlobalSwing() const {
+    uint8_t s = seqExtra.globalSwing;
+    return (s < 50u) ? 50u : ((s > 75u) ? 75u : s);
+}
+
+void Sequencer::setGlobalSwing(uint8_t swingPct) {
+    if (swingPct < 50u) swingPct = 50u;
+    else if (swingPct > 75u) swingPct = 75u;
+    seqExtra.globalSwing = swingPct;
+}
+
+uint8_t Sequencer::getGlobalVelPct() const {
+    uint8_t v = seqExtra.globalVelPct;
+    return (v < 25u) ? 25u : ((v > 150u) ? 150u : v);
+}
+
+void Sequencer::setGlobalVelPct(uint8_t velPct) {
+    if (velPct < 25u) velPct = 25u;
+    else if (velPct > 150u) velPct = 150u;
+    seqExtra.globalVelPct = velPct;
+}
+
+uint8_t Sequencer::getGlobalTempoRatio() const {
+    return (seqExtra.globalTempoRatio <= 2u) ? seqExtra.globalTempoRatio : 1u;
+}
+
+void Sequencer::setGlobalTempoRatio(uint8_t ratio) {
+    if (ratio > 2u) ratio = 1u;
+    seqExtra.globalTempoRatio = ratio;
+    seqExtra.tempoHalfRem = 0;
+}
+
+uint8_t Sequencer::getActiveScene() const {
+    return seqExtra.activeScene;
+}
+
+uint8_t Sequencer::getPendingScene() const {
+    return seqExtra.pendingScene;
+}
+
+uint8_t Sequencer::getSceneSyncMode() const {
+    return (seqExtra.sceneSyncMode <= 2u) ? seqExtra.sceneSyncMode : 0u;
+}
+
+void Sequencer::setSceneSyncMode(uint8_t mode) {
+    seqExtra.sceneSyncMode = (mode <= 2u) ? mode : 0u;
+}
+
+bool Sequencer::isSceneValid(uint8_t idx) const {
+    if (idx >= SEQ_SCENE_COUNT) return false;
+    return seqExtra.scenes[idx].valid != 0;
+}
+
+void Sequencer::getSceneParams(uint8_t idx, uint8_t &scalePacked, int8_t &trp, uint8_t &swing, uint8_t &velPct, uint8_t &tempoRatio, uint8_t &muteMask) const {
+    if (idx >= SEQ_SCENE_COUNT) {
+        scalePacked = 0;
+        trp = 0;
+        swing = 50;
+        velPct = 100;
+        tempoRatio = 1;
+        muteMask = 0;
+        return;
+    }
+    const SeqScene &sc = seqExtra.scenes[idx];
+    scalePacked = sc.scalePacked;
+    trp = sc.transpose;
+    swing = (sc.swing < 50u) ? 50u : ((sc.swing > 75u) ? 75u : sc.swing);
+    velPct = (sc.velPct < 25u) ? 25u : ((sc.velPct > 150u) ? 150u : sc.velPct);
+    tempoRatio = (sc.tempoRatio <= 2u) ? sc.tempoRatio : 1u;
+    muteMask = sc.muteMask;
+}
+
+void Sequencer::storeCurrentToScene(uint8_t idx) {
+    if (idx >= SEQ_SCENE_COUNT) return;
+    SeqScene &sc = seqExtra.scenes[idx];
+    sc.scalePacked = getGlobalScalePacked();
+    sc.transpose = getGlobalTranspose();
+    sc.swing = getGlobalSwing();
+    sc.velPct = getGlobalVelPct();
+    sc.tempoRatio = getGlobalTempoRatio();
+    uint8_t mMask = 0;
+    for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+        if (muted_[t]) {
+            mMask |= (uint8_t) (1u << t);
+        }
+        sc.roles[t] = (synth_ != 0) ? synth_->getTimbre(t)->getCptPartMode() : 0u;
+    }
+    sc.muteMask = mMask;
+    sc.valid = 1;
+    seqExtra.activeScene = idx;
+    seqExtra.pendingScene = 0xFFu;
+}
+
+void Sequencer::applySceneNow(uint8_t idx) {
+    if (idx >= SEQ_SCENE_COUNT) return;
+    const SeqScene &sc = seqExtra.scenes[idx];
+    if (sc.valid != 0) {
+        setGlobalScalePacked(sc.scalePacked);
+        setGlobalTranspose(sc.transpose);
+        setGlobalSwing(sc.swing);
+        setGlobalVelPct(sc.velPct);
+        setGlobalTempoRatio(sc.tempoRatio);
+        for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+            bool targetMute = ((sc.muteMask & (1u << t)) != 0);
+            if (muted_[t] != targetMute) {
+                setMuted((uint8_t) t, targetMute);
+            }
+            if (synth_ != 0) {
+                synth_->ccFromSequencer((uint8_t) t, SEQ_CC_VOICE_ROLE, sc.roles[t]);
+            }
+        }
+    }
+    seqExtra.activeScene = idx;
+    seqExtra.pendingScene = 0xFFu;
+}
+
+void Sequencer::recallScene(uint8_t idx) {
+    if (idx >= SEQ_SCENE_COUNT) return;
+    if (seqExtra.scenes[idx].valid == 0) {
+        // Recalling an empty scene snapshots current live state into it for instant workflow
+        storeCurrentToScene(idx);
+        return;
+    }
+    if (!running_ || seqExtra.sceneSyncMode == 0u) {
+        applySceneNow(idx);
+    } else {
+        seqExtra.pendingScene = idx;
+    }
 }
 
 // ---------------------------------------------------------------------------

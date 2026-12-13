@@ -274,6 +274,26 @@ void Sequencer::initMotionState() {
     }
     seqExtra.modWheelTargetCC = 1; // CC_MODWHEEL
     seqExtra.globalScale = 0;
+    seqExtra.globalTranspose = 0;
+    seqExtra.globalSwing = 50;
+    seqExtra.globalVelPct = 100;
+    seqExtra.globalTempoRatio = 1;
+    seqExtra.tempoHalfRem = 0;
+    seqExtra.activeScene = 0xFFu;
+    seqExtra.pendingScene = 0xFFu;
+    seqExtra.sceneSyncMode = 0;
+    for (int sc = 0; sc < SEQ_SCENE_COUNT; ++sc) {
+        seqExtra.scenes[sc].scalePacked = 0;
+        seqExtra.scenes[sc].transpose = 0;
+        seqExtra.scenes[sc].swing = 50;
+        seqExtra.scenes[sc].velPct = 100;
+        seqExtra.scenes[sc].tempoRatio = 1;
+        seqExtra.scenes[sc].muteMask = 0;
+        for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+            seqExtra.scenes[sc].roles[t] = 0;
+        }
+        seqExtra.scenes[sc].valid = 0;
+    }
     resetActionPool();
 }
 
@@ -287,6 +307,7 @@ void Sequencer::setModWheelTargetCC(uint8_t cc) {
 
 void Sequencer::resetMotionState() {
     seqExtra.absTick = 0;
+    seqExtra.tempoHalfRem = 0;
     for (int i = 0; i < MOTION_MAX_REC_SLOTS; ++i) {
         seqExtra.recSlots[i].active = 0;
     }
@@ -300,6 +321,7 @@ void Sequencer::resetMotionState() {
 
 void Sequencer::onSequencerRewind() {
     seqExtra.absTick = 0;
+    seqExtra.tempoHalfRem = 0;
     for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
         seqExtra.tracks[t].motionLastTimer = 0;
         seqExtra.tracks[t].motionCursorOutOfSync = 1;

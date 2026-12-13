@@ -70,6 +70,18 @@ struct SeqSubExtra {
     uint8_t  clockDiv;             // 1..32 clock divider
 };
 
+// Global performance scene (13 bytes/scene in .ram_d3)
+struct SeqScene {
+    uint8_t scalePacked;           // M8 nibble packing: high = root 0..11, low = scaleType 0..9
+    int8_t  transpose;             // -24..+24 semitones
+    uint8_t swing;                 // 50..75 (%)
+    uint8_t velPct;                // 25..150 (%) velocity multiplier
+    uint8_t tempoRatio;            // 0=/2, 1=x1, 2=x2
+    uint8_t muteMask;              // 6-bit track mute mask (bit t = 1 => track t muted)
+    uint8_t roles[NUMBER_OF_TIMBRES]; // Voice Role (cptPart) snapshot for timbres 0..5
+    uint8_t valid;                 // 0 = empty, 1 = stored
+};
+
 // Centralized extra sequencer state placed in .ram_d3 (0 bytes DTCMRAM)
 struct SeqExtraState {
     uint32_t          absTick;
@@ -79,6 +91,15 @@ struct SeqExtraState {
     uint16_t          activeActionCount;    // Exact count of live actions in actions[]
     uint8_t           freeListDirty;        // Set on .seq load; lazily rebuilt once actions[] is read from SD
     uint8_t           globalScale;          // 1 byte M8 nibble packing: high nibble = root 0..11, low nibble = scaleType 0..9
+    int8_t            globalTranspose;      // -24..+24 semitones (applied to harmFollow tracks)
+    uint8_t           globalSwing;          // 50..75 (%)
+    uint8_t           globalVelPct;         // 25..150 (%) global velocity multiplier
+    uint8_t           globalTempoRatio;     // 0=/2, 1=x1, 2=x2
+    uint8_t           tempoHalfRem;         // 1-bit remainder accumulator for /2 half-time
+    uint8_t           activeScene;          // 0..SEQ_SCENE_COUNT-1 or 0xFF
+    uint8_t           pendingScene;         // 0..SEQ_SCENE_COUNT-1 or 0xFF
+    uint8_t           sceneSyncMode;        // 0=Imm, 1=Beat, 2=Bar
+    SeqScene          scenes[SEQ_SCENE_COUNT];
     SeqTrackExtra     tracks[NUMBER_OF_TIMBRES];
     SeqSubExtra       subs[SEQ_SUB_COUNT];
     MotionRecSlot     recSlots[MOTION_MAX_REC_SLOTS];

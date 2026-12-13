@@ -348,57 +348,83 @@ void TftDisplay::tic(bool checkDisplayPower) {
     }
 
 
-    // If doing nothing try to take next action
-    if ((currentAction.actionType == 0) && (tftActions.getCount() > 0)) {
-        currentAction = tftActions.remove();
-        currentActionStep = 0;
+    // Burst up to 8 tiny char DMA2D blits per 1ms SysTick (~0.5us each, Audio/MIDI IRQs preempt SysTick)
+    for (int charBurst = 0; charBurst < 8; ++charBurst) {
+        if (charBurst > 0) {
+            int spins = 0;
+            while (!PFM_IS_DMA2D_READY() && ++spins < 400) {
+            }
+            if (!PFM_IS_DMA2D_READY()) {
+                return;
+            }
+        }
+
+        // If doing nothing try to take next action
+        if ((currentAction.actionType == 0) && (tftActions.getCount() > 0)) {
+            currentAction = tftActions.remove();
+            currentActionStep = 0;
+        }
+
+        if (charBurst > 0
+                && currentAction.actionType != TFT_DISPLAY_ONE_CHAR
+                && currentAction.actionType != TFT_DISPLAY_ONE_SMALL_CHAR) {
+            return;
+        }
+
+        switch (currentAction.actionType) {
+        case TFT_NOP:
+            return;
+        case TFT_DISPLAY_ONE_CHAR:
+            // Display Char
+            if (PFM_IS_DMA2D_READY()) {
+
+                WRITE_REG(hdma2d.Instance->FGCOLR, tftPalette[currentAction.param4]);
+                MODIFY_REG(hdma2d.Instance->CR, DMA2D_CR_MODE, DMA2D_M2M_BLEND);
+
+                offset = currentAction.param2 * 240 + currentAction.param1;
+                MODIFY_REG(hdma2d.Instance->OOR, DMA2D_OOR_LO, 240 - 11);
+                MODIFY_REG(hdma2d.Instance->BGOR, DMA2D_OOR_LO, 0);
+                MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL|DMA2D_NLR_PL), (18 | (11 << DMA2D_POSITION_NLR_PL)));
+                WRITE_REG(hdma2d.Instance->FGMAR, (uint32_t )(fgBigChars + currentAction.param3 * 18 * 11));
+                WRITE_REG(hdma2d.Instance->BGMAR, (uint32_t )(bgColorChar[currentAction.param5]));
+                WRITE_REG(hdma2d.Instance->OMAR, (uint32_t )(tftMemory + offset));
+
+                setDirtyArea(currentAction.param2, 18);
+
+                currentAction.actionType = 0;
+
+                PFM_START_DMA2D();
+                continue;
+            }
+            return;
+        case TFT_DISPLAY_ONE_SMALL_CHAR:
+            // Display Char
+            if (PFM_IS_DMA2D_READY()) {
+
+                WRITE_REG(hdma2d.Instance->FGCOLR, tftPalette[currentAction.param4]);
+                MODIFY_REG(hdma2d.Instance->CR, DMA2D_CR_MODE, DMA2D_M2M_BLEND);
+                offset = currentAction.param2 * 240 + currentAction.param1;
+                MODIFY_REG(hdma2d.Instance->OOR, DMA2D_OOR_LO, 240 - 7);
+                MODIFY_REG(hdma2d.Instance->BGOR, DMA2D_OOR_LO, 0);
+                MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL|DMA2D_NLR_PL), (10 | (7 << DMA2D_POSITION_NLR_PL)));
+                WRITE_REG(hdma2d.Instance->FGMAR, (uint32_t )(fgSmallChars + currentAction.param3 * 10 * 7));
+                WRITE_REG(hdma2d.Instance->BGMAR, (uint32_t )(bgColorChar[currentAction.param5]));
+                WRITE_REG(hdma2d.Instance->OMAR, (uint32_t )(tftMemory + offset));
+
+                setDirtyArea(currentAction.param2, 10);
+
+                currentAction.actionType = 0;
+                PFM_START_DMA2D();
+                continue;
+            }
+            return;
+        default:
+            break;
+        }
+        break;
     }
 
     switch (currentAction.actionType) {
-    case TFT_NOP:
-        return;
-    case TFT_DISPLAY_ONE_CHAR:
-        // Display Char
-        if (PFM_IS_DMA2D_READY()) {
-
-            WRITE_REG(hdma2d.Instance->FGCOLR, tftPalette[currentAction.param4]);
-            MODIFY_REG(hdma2d.Instance->CR, DMA2D_CR_MODE, DMA2D_M2M_BLEND);
-
-            offset = currentAction.param2 * 240 + currentAction.param1;
-            MODIFY_REG(hdma2d.Instance->OOR, DMA2D_OOR_LO, 240 - 11);
-            MODIFY_REG(hdma2d.Instance->BGOR, DMA2D_OOR_LO, 0);
-            MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL|DMA2D_NLR_PL), (18 | (11 << DMA2D_POSITION_NLR_PL)));
-            WRITE_REG(hdma2d.Instance->FGMAR, (uint32_t )(fgBigChars + currentAction.param3 * 18 * 11));
-            WRITE_REG(hdma2d.Instance->BGMAR, (uint32_t )(bgColorChar[currentAction.param5]));
-            WRITE_REG(hdma2d.Instance->OMAR, (uint32_t )(tftMemory + offset));
-
-            setDirtyArea(currentAction.param2, 18);
-
-            currentAction.actionType = 0;
-
-            PFM_START_DMA2D();
-        }
-        break;
-    case TFT_DISPLAY_ONE_SMALL_CHAR:
-        // Display Char
-        if (PFM_IS_DMA2D_READY()) {
-
-            WRITE_REG(hdma2d.Instance->FGCOLR, tftPalette[currentAction.param4]);
-            MODIFY_REG(hdma2d.Instance->CR, DMA2D_CR_MODE, DMA2D_M2M_BLEND);
-            offset = currentAction.param2 * 240 + currentAction.param1;
-            MODIFY_REG(hdma2d.Instance->OOR, DMA2D_OOR_LO, 240 - 7);
-            MODIFY_REG(hdma2d.Instance->BGOR, DMA2D_OOR_LO, 0);
-            MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL|DMA2D_NLR_PL), (10 | (7 << DMA2D_POSITION_NLR_PL)));
-            WRITE_REG(hdma2d.Instance->FGMAR, (uint32_t )(fgSmallChars + currentAction.param3 * 10 * 7));
-            WRITE_REG(hdma2d.Instance->BGMAR, (uint32_t )(bgColorChar[currentAction.param5]));
-            WRITE_REG(hdma2d.Instance->OMAR, (uint32_t )(tftMemory + offset));
-
-            setDirtyArea(currentAction.param2, 10);
-
-            currentAction.actionType = 0;
-            PFM_START_DMA2D();
-        }
-        break;
     case TFT_DRAW_FILL_TFT:
         // CLEAR tftMemory
         // 4 steps : tft is divided in 4 parts

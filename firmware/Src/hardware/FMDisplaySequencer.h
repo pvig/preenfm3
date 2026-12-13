@@ -30,6 +30,7 @@ enum SequencerButtonMode {
     SEQ_MODE_MUTE,       // Quick Mute 1..6 overlay (long press B1)
     SEQ_MODE_STEP,       // Step sequencer
     SEQ_MODE_CC,         // Motion CC & dephasing
+    SEQ_MODE_SCENE,      // Global performance modifiers & 4 Scenes (S1..S4)
     SEQ_MOD_LAST
 };
 
@@ -111,13 +112,16 @@ public:
 private:
     // Per-screen handlers (implemented in SeqScreenPerf.cpp, SeqScreenStep.cpp, SeqScreenCC.cpp)
     void refreshPerfScreenByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
+    void refreshSceneScreenByStep(int &refreshStatus, int &endRefreshStatus);
     void refreshStepSequencerByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
     void refreshStepDetailByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
     void refreshCCSequencerByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
     void encoderTurnedPerf(int instrument, int encoder, int ticks);
+    void encoderTurnedScene(int encoder, int ticks);
     void encoderTurnedStep(int instrument, int encoder, int ticks);
     void encoderTurnedCC(int instrument, int encoder, int ticks);
     void tempoClickPerf();
+    void tempoClickScene();
     void tempoClickCC();
     int getActiveMaxSubSteps(int instrument) const;
     void alignStepCursor(int instrument);

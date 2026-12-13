@@ -115,6 +115,26 @@ void Sequencer::reset(bool synthNoteOff) {
             }
         }
         seqExtra.globalScale = 0;
+        seqExtra.globalTranspose = 0;
+        seqExtra.globalSwing = 50;
+        seqExtra.globalVelPct = 100;
+        seqExtra.globalTempoRatio = 1;
+        seqExtra.tempoHalfRem = 0;
+        seqExtra.activeScene = 0xFFu;
+        seqExtra.pendingScene = 0xFFu;
+        seqExtra.sceneSyncMode = 0;
+        for (int sc = 0; sc < SEQ_SCENE_COUNT; ++sc) {
+            seqExtra.scenes[sc].scalePacked = 0;
+            seqExtra.scenes[sc].transpose = 0;
+            seqExtra.scenes[sc].swing = 50;
+            seqExtra.scenes[sc].velPct = 100;
+            seqExtra.scenes[sc].tempoRatio = 1;
+            seqExtra.scenes[sc].muteMask = 0;
+            for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+                seqExtra.scenes[sc].roles[t] = 0;
+            }
+            seqExtra.scenes[sc].valid = 0;
+        }
         for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
             stepUniqueValue_[i] = 1;
             transpose_[i] = 0;
@@ -235,7 +255,18 @@ void Sequencer::setMotionClockDiv(int instrument, uint8_t div) {
 }
 
 void Sequencer::advancePolymetricTick(uint16_t deltaTicks) {
-    seqExtra.absTick += (uint32_t) deltaTicks;
+    uint8_t ratio = seqExtra.globalTempoRatio;
+    if (ratio == 0u) {
+        // Half-time (/2) preserving 1-bit remainder so no ticks are lost
+        uint32_t acc = (uint32_t) deltaTicks + (uint32_t) seqExtra.tempoHalfRem;
+        seqExtra.absTick += (acc >> 1);
+        seqExtra.tempoHalfRem = (uint8_t) (acc & 1u);
+    } else if (ratio == 2u) {
+        // Double-time (x2)
+        seqExtra.absTick += ((uint32_t) deltaTicks << 1);
+    } else {
+        seqExtra.absTick += (uint32_t) deltaTicks;
+    }
 }
 
 uint16_t Sequencer::getNoteTimerNow(uint8_t instrument) const {
@@ -491,6 +522,11 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
 
     if ((current16bitTimer_ & 0x300) != lastBeat_) {
         lastBeat_ = current16bitTimer_ & 0x300;
+        if (unlikely(seqExtra.pendingScene < SEQ_SCENE_COUNT)) {
+            if (seqExtra.sceneSyncMode == 1u || (seqExtra.sceneSyncMode == 2u && lastBeat_ == 0u)) {
+                applySceneNow(seqExtra.pendingScene);
+            }
+        }
         displaySequencer_->displayBeat();
         HAL_GPIO_WritePin(LED_CONTROL_GPIO_Port, LED_CONTROL_Pin, GPIO_PIN_SET);
         ledTimer_ = HAL_GetTick();
