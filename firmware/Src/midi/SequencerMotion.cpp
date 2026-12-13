@@ -65,17 +65,89 @@ static inline int8_t computeBezierCurveByte(const MotionRecSlot &slot, uint16_t 
         slot.cc, slot.startWhen, slot.startVal, slot.lastWhen, slot.lastVal, slot.sumArea, loopLen);
 }
 
-static uint16_t insertOrderedAction(
+// ---------------------------------------------------------------------------
+// Intrusive O(1) Free-List Action Pool (0 bytes DTCMRAM, .seq V1..V6 compatible)
+// ---------------------------------------------------------------------------
+
+void Sequencer::resetActionPool() {
+    seqExtra.actionFreeHead = 0xFFFFu;
+    seqExtra.activeActionCount = 0;
+    seqExtra.freeListDirty = 0;
+}
+
+void Sequencer::rebuildActionFreeList() {
+    uint16_t minSlot = (uint16_t) (NUMBER_OF_TIMBRES * 2);
+    if (lastFreeAction_ < minSlot) {
+        lastFreeAction_ = minSlot;
+    } else if (lastFreeAction_ > SEQ_ACTION_SIZE) {
+        lastFreeAction_ = SEQ_ACTION_SIZE;
+    }
+
+    seqExtra.actionFreeHead = 0xFFFFu;
+    seqExtra.activeActionCount = 0;
+    for (uint16_t i = minSlot; i < lastFreeAction_; ++i) {
+        if (actions[i].actionType == SEQ_ACTION_NONE) {
+            actions[i].nextIndex = seqExtra.actionFreeHead;
+            seqExtra.actionFreeHead = i;
+        } else {
+            seqExtra.activeActionCount++;
+        }
+    }
+    seqExtra.freeListDirty = 0;
+}
+
+uint16_t Sequencer::allocActionSlot() {
+    if (unlikely(seqExtra.freeListDirty != 0)) {
+        rebuildActionFreeList();
+    }
+    if (seqExtra.actionFreeHead != 0xFFFFu) {
+        uint16_t idx = seqExtra.actionFreeHead;
+        seqExtra.actionFreeHead = actions[idx].nextIndex;
+        seqExtra.activeActionCount++;
+        return idx;
+    }
+    if (lastFreeAction_ < SEQ_ACTION_SIZE) {
+        seqExtra.activeActionCount++;
+        return lastFreeAction_++;
+    }
+    return 0xFFFFu;
+}
+
+void Sequencer::freeActionSlot(uint16_t idx) {
+    uint16_t minSlot = (uint16_t) (NUMBER_OF_TIMBRES * 2);
+    if (idx < minSlot || idx >= SEQ_ACTION_SIZE) {
+        return;
+    }
+    if (unlikely(seqExtra.freeListDirty != 0)) {
+        rebuildActionFreeList();
+    }
+    if (actions[idx].actionType == SEQ_ACTION_NONE) {
+        return;
+    }
+    actions[idx].actionType = SEQ_ACTION_NONE;
+    actions[idx].nextIndex = seqExtra.actionFreeHead;
+    seqExtra.actionFreeHead = idx;
+    if (seqExtra.activeActionCount > 0) {
+        seqExtra.activeActionCount--;
+    }
+}
+
+uint8_t Sequencer::getMemory() {
+    if (unlikely(seqExtra.freeListDirty != 0)) {
+        rebuildActionFreeList();
+    }
+    return (uint8_t) (100.0f * (float) seqExtra.activeActionCount * SEQ_ACTION_SIZE_INV);
+}
+
+uint16_t Sequencer::insertOrderedAction(
         uint8_t instrument,
         uint16_t when,
         uint8_t actionType,
         uint8_t param1,
         uint8_t param2,
-        int8_t curve,
-        uint16_t &lastFreeAction,
-        uint16_t *nextActionIndex,
-        uint16_t *previousActionIndex) {
-    if (lastFreeAction >= SEQ_ACTION_SIZE) {
+        int8_t curve) {
+    uint16_t newIdx = allocActionSlot();
+    if (newIdx == 0xFFFFu) {
         return 0xFFFFu;
     }
     uint16_t head = (uint16_t) (instrument * 2);
@@ -88,7 +160,6 @@ static uint16_t insertOrderedAction(
         curr = actions[curr].nextIndex;
     }
 
-    uint16_t newIdx = lastFreeAction++;
     SeqMidiAction *na = &actions[newIdx];
     na->when = when;
     na->actionType = actionType;
@@ -98,20 +169,18 @@ static uint16_t insertOrderedAction(
     na->nextIndex = curr;
     actions[prev].nextIndex = newIdx;
 
-    if (previousActionIndex[instrument] == prev && nextActionIndex[instrument] == curr) {
-        previousActionIndex[instrument] = newIdx;
+    if (previousActionIndex_[instrument] == prev && nextActionIndex_[instrument] == curr) {
+        previousActionIndex_[instrument] = newIdx;
     }
     return newIdx;
 }
 
-static void eraseCCInWindow(
+void Sequencer::eraseCCInWindow(
         uint8_t instrument,
         uint8_t cc,
         uint16_t startWhen,
         uint16_t endWhen,
-        uint16_t keepActionIdx,
-        uint16_t *nextActionIndex,
-        uint16_t *previousActionIndex) {
+        uint16_t keepActionIdx) {
     uint16_t head = (uint16_t) (instrument * 2);
     uint16_t tail = (uint16_t) (instrument * 2 + 1);
     uint16_t prev = head;
@@ -126,12 +195,12 @@ static void eraseCCInWindow(
         if (curr != keepActionIdx && actions[curr].actionType == SEQ_ACTION_CC
                 && actions[curr].param1 == cc && inRange) {
             actions[prev].nextIndex = next;
-            actions[curr].actionType = SEQ_ACTION_NONE;
-            if (nextActionIndex[instrument] == curr) {
-                nextActionIndex[instrument] = next;
+            freeActionSlot(curr);
+            if (nextActionIndex_[instrument] == curr) {
+                nextActionIndex_[instrument] = next;
             }
-            if (previousActionIndex[instrument] == curr) {
-                previousActionIndex[instrument] = prev;
+            if (previousActionIndex_[instrument] == curr) {
+                previousActionIndex_[instrument] = prev;
             }
             curr = next;
         } else {
@@ -197,6 +266,7 @@ void Sequencer::initMotionState() {
         seqExtra.trackScale[i] = 0;
     }
     seqExtra.modWheelTargetCC = 1; // CC_MODWHEEL
+    resetActionPool();
 }
 
 uint8_t Sequencer::getModWheelTargetCC() const {
@@ -368,8 +438,7 @@ void Sequencer::insertCC(uint8_t instrument, uint8_t cc, uint8_t value) {
         MotionRecSlot &s = seqExtra.recSlots[slotIdx];
         uint16_t idx = insertOrderedAction(
             instrument, nowWhen, SEQ_ACTION_CC, cc, value,
-            isDiscreteHoldCC(cc) ? SEQ_MOTION_CURVE_HOLD : 0,
-            lastFreeAction_, nextActionIndex_, previousActionIndex_);
+            isDiscreteHoldCC(cc) ? SEQ_MOTION_CURVE_HOLD : 0);
         if (idx == 0xFFFFu) {
             return;
         }
@@ -402,7 +471,7 @@ void Sequencer::insertCC(uint8_t instrument, uint8_t cc, uint8_t value) {
     int absDvStep = (dvStep < 0) ? -dvStep : dvStep;
 
     if (dtStep > 0 && dtStep < (loopLen >> 1)) {
-        eraseCCInWindow(instrument, cc, s.lastWhen, nowWhen, s.startActionIdx, nextActionIndex_, previousActionIndex_);
+        eraseCCInWindow(instrument, cc, s.lastWhen, nowWhen, s.startActionIdx);
         seqExtra.motionCursorOutOfSync[instrument] = 1;
     }
 
@@ -441,8 +510,7 @@ void Sequencer::insertCC(uint8_t instrument, uint8_t cc, uint8_t value) {
             actions[s.startActionIdx].curve = SEQ_MOTION_CURVE_HOLD;
         }
         uint16_t newIdx = insertOrderedAction(
-            instrument, nowWhen, SEQ_ACTION_CC, cc, value, SEQ_MOTION_CURVE_HOLD,
-            lastFreeAction_, nextActionIndex_, previousActionIndex_);
+            instrument, nowWhen, SEQ_ACTION_CC, cc, value, SEQ_MOTION_CURVE_HOLD);
         if (newIdx != 0xFFFFu) {
             s.startVal = value;
             s.lastVal = value;
@@ -462,8 +530,7 @@ void Sequencer::insertCC(uint8_t instrument, uint8_t cc, uint8_t value) {
                 s.cc, s.startWhen, s.startVal, s.peakWhen, s.peakVal, s.peakArea, loopLen);
         }
         uint16_t inflIdx = insertOrderedAction(
-            instrument, s.peakWhen, SEQ_ACTION_CC, cc, s.peakVal, 0,
-            lastFreeAction_, nextActionIndex_, previousActionIndex_);
+            instrument, s.peakWhen, SEQ_ACTION_CC, cc, s.peakVal, 0);
         if (inflIdx != 0xFFFFu) {
             uint16_t dtFromPeak = forwardDeltaTicks(s.peakWhen, nowWhen, loopLen);
             int dyNew = (int) value - (int) s.peakVal;
@@ -484,8 +551,7 @@ void Sequencer::insertCC(uint8_t instrument, uint8_t cc, uint8_t value) {
             actions[s.startActionIdx].curve = computeBezierCurveByte(s, loopLen);
         }
         uint16_t inflIdx = insertOrderedAction(
-            instrument, s.lastWhen, SEQ_ACTION_CC, cc, s.lastVal, 0,
-            lastFreeAction_, nextActionIndex_, previousActionIndex_);
+            instrument, s.lastWhen, SEQ_ACTION_CC, cc, s.lastVal, 0);
         if (inflIdx != 0xFFFFu) {
             s.startVal = s.lastVal;
             s.startWhen = s.lastWhen;
@@ -553,8 +619,7 @@ void Sequencer::flushMotionRecorders(bool forceAll) {
                     actions[s.startActionIdx].curve = computeBezierCurveByte(s, loopLen);
                 }
                 insertOrderedAction(
-                    s.instrument, s.lastWhen, SEQ_ACTION_CC, s.cc, s.lastVal, SEQ_MOTION_CURVE_HOLD,
-                    lastFreeAction_, nextActionIndex_, previousActionIndex_);
+                    s.instrument, s.lastWhen, SEQ_ACTION_CC, s.cc, s.lastVal, SEQ_MOTION_CURVE_HOLD);
             } else if (s.startActionIdx < SEQ_ACTION_SIZE) {
                 actions[s.startActionIdx].curve = SEQ_MOTION_CURVE_HOLD;
             }
@@ -707,7 +772,7 @@ void Sequencer::clearCC(uint8_t instrument, uint8_t ccFilter) {
         if (actions[curr].actionType == SEQ_ACTION_CC
                 && (ccFilter == 0xFF || actions[curr].param1 == ccFilter)) {
             actions[prev].nextIndex = next;
-            actions[curr].actionType = SEQ_ACTION_NONE;
+            freeActionSlot(curr);
             if (nextActionIndex_[instrument] == curr) {
                 nextActionIndex_[instrument] = next;
             }
@@ -722,6 +787,9 @@ void Sequencer::clearCC(uint8_t instrument, uint8_t ccFilter) {
     }
     seqExtra.motionCursorOutOfSync[instrument] = 1;
     setSeqActivated(instrument);
+    if (displaySequencer_ != 0) {
+        displaySequencer_->refreshMemory();
+    }
 }
 
 bool Sequencer::hasMotion(uint8_t instrument, uint8_t ccFilter) const {

@@ -472,17 +472,21 @@ void MidiDecoder::applyCCFromSequencer(uint8_t timbre, uint8_t cc, uint8_t value
     }
     if (cc == SEQ_CC_VOICE_ROLE) {
         uint8_t next = (value < CPT_PART_COUNT) ? value : (uint8_t) (CPT_PART_COUNT - 1);
-        if (this->synthState_->mixerState.instrumentState_[timbre].cptPart != next) {
+        uint8_t oldVal = this->synthState_->mixerState.instrumentState_[timbre].cptPart;
+        if (oldVal != next) {
             this->synthState_->mixerState.instrumentState_[timbre].cptPart = next;
             this->synth->getTimbre(timbre)->updateCounterpointMode();
+            this->synthState_->propagateNewMixerValueFromExternal(timbre, MIXER_VALUE_CPT_PART, (float) oldVal, (float) next);
         }
         return;
     }
     if (cc == SEQ_CC_VOICE_RULE) {
         uint8_t next = (value < CPT_RULE_COUNT) ? value : (uint8_t) (CPT_RULE_COUNT - 1);
-        if (this->synthState_->mixerState.instrumentState_[timbre].cptRule != next) {
+        uint8_t oldVal = this->synthState_->mixerState.instrumentState_[timbre].cptRule;
+        if (oldVal != next) {
             this->synthState_->mixerState.instrumentState_[timbre].cptRule = next;
             this->synth->getTimbre(timbre)->updateCounterpointMode();
+            this->synthState_->propagateNewMixerValueFromExternal(timbre, MIXER_VALUE_CPT_RULE, (float) oldVal, (float) next);
         }
         return;
     }

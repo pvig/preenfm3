@@ -179,9 +179,7 @@ public:
     uint8_t getTempo() {
         return tempo_;
     }
-    uint8_t getMemory() {
-        return 100.0f * ((float)lastFreeAction_) * SEQ_ACTION_SIZE_INV;
-    }
+    uint8_t getMemory();
 
     uint8_t getNumberOfBars(int instrument) {
         return (instrumentTimerMask_[instrument] >> (BITS_PER_BEAT + 2)) + 1;
@@ -279,6 +277,13 @@ private:
     void onMotionActionTriggered(uint8_t instrument, uint16_t actionIdx);
     void tickMotionPlayback();
     void flushMotionRecorders(bool forceAll);
+    // Intrusive O(1) free-list action pool (implemented in SequencerMotion.cpp)
+    void resetActionPool();
+    void rebuildActionFreeList();
+    uint16_t allocActionSlot();
+    void freeActionSlot(uint16_t idx);
+    uint16_t insertOrderedAction(uint8_t instrument, uint16_t when, uint8_t actionType, uint8_t param1, uint8_t param2, int8_t curve);
+    void eraseCCInWindow(uint8_t instrument, uint8_t cc, uint16_t startWhen, uint16_t endWhen, uint16_t keepActionIdx);
     uint16_t getInstrumentTimerLen(int instrument) const {
         return (uint16_t) (instrumentTimerMask_[instrument] + 1u);
     }
@@ -289,6 +294,12 @@ private:
     void loadStateVersion4(uint8_t* buffer);
     void loadStateVersion5(uint8_t* buffer);
     void loadStateVersion6(uint8_t* buffer);
+    bool recordNotesToSlot(int seqSlot, int uidIdx, bool isSub, int stepCursor, int stepSize);
+    void clearPartInSlot(int seqSlot, int uidIdx, int stepCursor, int stepSize);
+    bool createNewNoteIfNeededInSlot(int seqSlot, int uidIdx, int stepCursor, int stepSize);
+    bool createDefaultNoteIfEmptyInSlot(int seqSlot, int uidIdx, bool isSub, int stepCursor, int stepSize, uint8_t defaultNote);
+    void shiftSlotNotes(int seqSlot, int uidIdx, int stepCursor, int stepSize, int ticks);
+    void shiftSlotVelocity(int seqSlot, int uidIdx, int stepCursor, int stepSize, int ticks);
     bool createNewNoteIfNeeded(int instrument, int stepCursor, int stepSize);
     bool createNewNoteIfEmpty(int instrument, int stepCursor, int stepSize);
     char sequenceName_[13];

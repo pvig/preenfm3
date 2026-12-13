@@ -106,55 +106,21 @@ void Sequencer::clear(uint8_t instrument) {
             allInactive = false;
         }
     }
+    while (index != end) {
+        uint16_t next = actions[index].nextIndex;
+        freeActionSlot(index);
+        index = next;
+    }
+
     if (allInactive) {
         lastFreeAction_ = NUMBER_OF_TIMBRES * 2;
-        markMotionCursorsOutOfSync();
-        return;
+        resetActionPool();
     }
-
-    while (index != end) {
-        actions[index].actionType = SEQ_ACTION_NONE;
-        index = actions[index].nextIndex;
-    }
-
-    for (int i = (NUMBER_OF_TIMBRES * 2); i < lastFreeAction_; i++) {
-        if (actions[i].actionType == SEQ_ACTION_NONE) {
-            int movedFromIndex = 0;
-            for (int j = lastFreeAction_ - 1; j > i; j--) {
-                if (actions[j].actionType != SEQ_ACTION_NONE) {
-                    actions[i] = actions[j];
-                    movedFromIndex = j;
-                    actions[j].actionType = SEQ_ACTION_NONE;
-                    break;
-                }
-            }
-            if (movedFromIndex == 0) {
-                break;
-            }
-            for (int inst = 0; inst < NUMBER_OF_TIMBRES; inst++) {
-                if (nextActionIndex_[inst] == movedFromIndex) {
-                    nextActionIndex_[inst] = (uint16_t) i;
-                    break;
-                }
-            }
-            for (int j = 0; j < lastFreeAction_; j++) {
-                if (actions[j].nextIndex == movedFromIndex) {
-                    actions[j].nextIndex = (uint16_t) i;
-                    break;
-                }
-            }
-        }
-    }
-
-    for (int i = (NUMBER_OF_TIMBRES * 2); i < lastFreeAction_; i++) {
-        if (actions[i].actionType == SEQ_ACTION_NONE) {
-            lastFreeAction_ = (uint16_t) i;
-            break;
-        }
-    }
-
     markMotionCursorsOutOfSync();
     synth_->allNoteOff(instrument);
+    if (displaySequencer_ != 0) {
+        displaySequencer_->refreshMemory();
+    }
 }
 
 void Sequencer::insertNote(uint8_t instrument, uint8_t note, uint8_t velocity) {

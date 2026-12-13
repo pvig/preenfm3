@@ -268,33 +268,8 @@ void Sequencer::setTrackScalePacked(uint8_t instrument, uint8_t packed) {
 }
 
 // ---------------------------------------------------------------------------
-// Track Step Editing (stepNotes[instrumentStepSeq_[instrument]])
+// Unified Step / Sub-sequence Helpers (stepNotes[0..5] & stepNotes[6..11])
 // ---------------------------------------------------------------------------
-
-void Sequencer::setInstrumentStepSeq(int instrument, int index) {
-    seqExtra.activeSub[instrument] = 0xFFu;
-    emitTrackNoteOff((uint8_t) instrument);
-    instrumentStepSeq_[instrument] = (uint8_t) index;
-}
-
-bool Sequencer::stepRecordNotes(int instrument, int stepCursor, int stepSize) {
-    bool moreThanOneNote;
-    int seqNumber = instrumentStepSeq_[instrument];
-
-    for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
-        stepNotes[seqNumber][s].full = tmpStepValue_.full;
-        stepNotes[seqNumber][s].unique = stepUniqueValue_[instrument];
-    }
-    stepUniqueValue_[instrument]++;
-    moreThanOneNote = (tmpStepValue_.values[4] > 0);
-    tmpStepValue_.full = 0l;
-    stepNumberOfNotesOn_ = 0;
-
-    if (unlikely(!stepActivated_[seqNumber])) {
-        stepActivated_[seqNumber] = true;
-    }
-    return moreThanOneNote;
-}
 
 static bool stepTrackHasAnyNote(int seqSlot) {
     for (int s = 0; s < 256; s++) {
@@ -307,16 +282,140 @@ static bool stepTrackHasAnyNote(int seqSlot) {
     return false;
 }
 
-void Sequencer::stepClearPart(int instrument, int stepCursor, int stepSize) {
-    int seqNumber = instrumentStepSeq_[instrument];
-    for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
-        stepNotes[seqNumber][s].full = 0l;
-        stepNotes[seqNumber][s].unique = stepUniqueValue_[instrument];
+static bool stepCellHasAnyNote(const StepSeqValue &cell) {
+    for (int n = 3; n <= 7; n++) {
+        if (cell.values[n] != 0) {
+            return true;
+        }
     }
-    stepUniqueValue_[instrument]++;
+    return false;
+}
+
+bool Sequencer::recordNotesToSlot(int seqSlot, int uidIdx, bool isSub, int stepCursor, int stepSize) {
+    uint16_t uid = stepUniqueValue_[uidIdx]++;
+    for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
+        stepNotes[seqSlot][s].full = tmpStepValue_.full;
+        stepNotes[seqSlot][s].unique = uid;
+    }
+    bool moreThanOneNote = (tmpStepValue_.values[4] > 0);
     tmpStepValue_.full = 0l;
     stepNumberOfNotesOn_ = 0;
+    if (!isSub && unlikely(!stepActivated_[seqSlot])) {
+        stepActivated_[seqSlot] = true;
+    }
+    return moreThanOneNote;
+}
 
+void Sequencer::clearPartInSlot(int seqSlot, int uidIdx, int stepCursor, int stepSize) {
+    uint16_t uid = stepUniqueValue_[uidIdx]++;
+    for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
+        stepNotes[seqSlot][s].full = 0l;
+        stepNotes[seqSlot][s].unique = uid;
+    }
+    tmpStepValue_.full = 0l;
+    stepNumberOfNotesOn_ = 0;
+}
+
+bool Sequencer::createNewNoteIfNeededInSlot(int seqSlot, int uidIdx, int stepCursor, int stepSize) {
+    uint16_t startUniqueId = stepNotes[seqSlot][stepCursor].unique;
+    bool splitNeeded = (stepCursor > 0 && stepNotes[seqSlot][stepCursor - 1].unique == startUniqueId)
+        || ((stepCursor + stepSize) <= 255 && stepNotes[seqSlot][stepCursor + stepSize].unique == startUniqueId);
+    if (!splitNeeded) {
+        return false;
+    }
+    for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
+        if (stepNotes[seqSlot][s].unique != startUniqueId) {
+            return false;
+        }
+    }
+    uint16_t uid = stepUniqueValue_[uidIdx]++;
+    for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
+        stepNotes[seqSlot][s].unique = uid;
+    }
+    displaySequencer_->refreshStepSeq();
+    return true;
+}
+
+bool Sequencer::createDefaultNoteIfEmptyInSlot(
+        int seqSlot, int uidIdx, bool isSub, int stepCursor, int stepSize, uint8_t defaultNote) {
+    for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
+        if (stepCellHasAnyNote(stepNotes[seqSlot][s])) {
+            return false;
+        }
+    }
+    StepSeqValue newNote;
+    newNote.full = 0;
+    newNote.unique = stepUniqueValue_[uidIdx]++;
+    newNote.values[2] = 100;
+    newNote.values[3] = defaultNote;
+    for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
+        stepNotes[seqSlot][s] = newNote;
+    }
+    if (!isSub && unlikely(!stepActivated_[seqSlot])) {
+        stepActivated_[seqSlot] = true;
+    }
+    displaySequencer_->refreshStepSeq();
+    return true;
+}
+
+void Sequencer::shiftSlotNotes(int seqSlot, int uidIdx, int stepCursor, int stepSize, int ticks) {
+    for (int n = 3; n <= 7; n++) {
+        if (stepNotes[seqSlot][stepCursor].values[n] == 0) {
+            continue;
+        }
+        int note = stepNotes[seqSlot][stepCursor].values[n] + ticks;
+        if (note <= 0 || note > 127) {
+            return;
+        }
+    }
+    for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
+        for (int n = 3; n <= 7; n++) {
+            if (stepNotes[seqSlot][s].values[n] != 0) {
+                stepNotes[seqSlot][s].values[n] = (uint8_t) (stepNotes[seqSlot][s].values[n] + ticks);
+            }
+        }
+    }
+    if (!createNewNoteIfNeededInSlot(seqSlot, uidIdx, stepCursor, stepSize)) {
+        displaySequencer_->updateCurrentData();
+        displaySequencer_->refresh(12, 12);
+    }
+}
+
+void Sequencer::shiftSlotVelocity(int seqSlot, int uidIdx, int stepCursor, int stepSize, int ticks) {
+    if (!stepCellHasAnyNote(stepNotes[seqSlot][stepCursor])) {
+        return;
+    }
+    for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
+        if (stepNotes[seqSlot][s].values[2] != 0) {
+            int newValue = stepNotes[seqSlot][s].values[2] + ticks;
+            if (newValue > 127) newValue = 127;
+            else if (newValue < 1) newValue = 1;
+            stepNotes[seqSlot][s].values[2] = (uint8_t) newValue;
+        }
+    }
+    if (!createNewNoteIfNeededInSlot(seqSlot, uidIdx, stepCursor, stepSize)) {
+        displaySequencer_->updateCurrentData();
+        displaySequencer_->refresh(11, 11);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Track Step Editing (stepNotes[instrumentStepSeq_[instrument]])
+// ---------------------------------------------------------------------------
+
+void Sequencer::setInstrumentStepSeq(int instrument, int index) {
+    seqExtra.activeSub[instrument] = 0xFFu;
+    emitTrackNoteOff((uint8_t) instrument);
+    instrumentStepSeq_[instrument] = (uint8_t) index;
+}
+
+bool Sequencer::stepRecordNotes(int instrument, int stepCursor, int stepSize) {
+    return recordNotesToSlot(instrumentStepSeq_[instrument], instrument, false, stepCursor, stepSize);
+}
+
+void Sequencer::stepClearPart(int instrument, int stepCursor, int stepSize) {
+    int seqNumber = instrumentStepSeq_[instrument];
+    clearPartInSlot(seqNumber, instrument, stepCursor, stepSize);
     if (!stepTrackHasAnyNote(seqNumber)) {
         stepActivated_[seqNumber] = false;
         seqExtra.activeSub[instrument] = 0xFFu;
@@ -325,8 +424,7 @@ void Sequencer::stepClearPart(int instrument, int stepCursor, int stepSize) {
 }
 
 StepSeqValue* Sequencer::stepGetSequence(int instrument) {
-    int seqNumber = instrumentStepSeq_[instrument];
-    return stepNotes[seqNumber];
+    return stepNotes[instrumentStepSeq_[instrument]];
 }
 
 void Sequencer::stepClearAll(int instrument) {
@@ -343,19 +441,18 @@ void Sequencer::stepClearAll(int instrument) {
 }
 
 uint64_t Sequencer::getStepData(int instrument, int stepCursor) {
-    int seqNumber = instrumentStepSeq_[instrument];
-    return stepNotes[seqNumber][stepCursor].full;
+    return stepNotes[instrumentStepSeq_[instrument]][stepCursor].full;
 }
 
 void Sequencer::changeCurrentNote(int instrument, int stepCursor, int stepSize, int ticks) {
     int seqNumber = instrumentStepSeq_[instrument];
     uint8_t curV3 = stepNotes[seqNumber][stepCursor].values[3];
 
-    if (curV3 == 0) {
+    if (!stepCellHasAnyNote(stepNotes[seqNumber][stepCursor])) {
         // Turning left on an empty step creates Hyperstep Sub1; turning right creates normal note E4 (64)
         if (ticks < 0) {
             for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
-                if (stepNotes[seqNumber][s].values[3] != 0) {
+                if (stepCellHasAnyNote(stepNotes[seqNumber][s])) {
                     return;
                 }
             }
@@ -382,7 +479,6 @@ void Sequencer::changeCurrentNote(int instrument, int stepCursor, int stepSize, 
         int subIdx = (int) curV3 - (int) SEQ_STEP_SUB_BASE;
         int newSub = subIdx - (ticks > 0 ? 1 : -1);
         if (newSub < 0) {
-            // Transition smoothly back into MIDI note C-1 (1)
             for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
                 stepNotes[seqNumber][s].values[2] = 100;
                 stepNotes[seqNumber][s].values[3] = 1;
@@ -410,8 +506,8 @@ void Sequencer::changeCurrentNote(int instrument, int stepCursor, int stepSize, 
         return;
     }
 
-    // Normal MIDI note(s): turning below note 1 (even quickly or on a chord) converts the step to Hyperstep Sub1
-    if ((int) curV3 + ticks <= 0) {
+    // Normal MIDI note(s): turning below note 1 converts the step to Hyperstep Sub1
+    if (curV3 > 0 && (int) curV3 + ticks <= 0) {
         for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
             stepNotes[seqNumber][s].values[2] = (uint8_t) SEQ_SUB_TRANSP_ZERO;
             stepNotes[seqNumber][s].values[3] = (uint8_t) SEQ_STEP_SUB_BASE;
@@ -425,35 +521,12 @@ void Sequencer::changeCurrentNote(int instrument, int stepCursor, int stepSize, 
         return;
     }
 
-    for (int n = 3; n <= 7; n++) {
-        if (stepNotes[seqNumber][stepCursor].values[n] == 0) {
-            continue;
-        }
-        int note = stepNotes[seqNumber][stepCursor].values[n] + ticks;
-        if (note <= 0 || note > 127) {
-            return;
-        }
-    }
-    for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
-        for (int n = 3; n <= 7; n++) {
-            if (stepNotes[seqNumber][s].values[n] != 0) {
-                stepNotes[seqNumber][s].values[n] = (uint8_t) (stepNotes[seqNumber][s].values[n] + ticks);
-            }
-        }
-    }
-    if (!createNewNoteIfNeeded(instrument, stepCursor, stepSize)) {
-        displaySequencer_->updateCurrentData();
-        displaySequencer_->refresh(12, 12);
-    }
+    shiftSlotNotes(seqNumber, instrument, stepCursor, stepSize, ticks);
 }
 
 void Sequencer::changeCurrentVelocity(int instrument, int stepCursor, int stepSize, int ticks) {
     int seqNumber = instrumentStepSeq_[instrument];
     uint8_t curV3 = stepNotes[seqNumber][stepCursor].values[3];
-
-    if (curV3 == 0) {
-        return;
-    }
 
     // On a Hyperstep (Sub1..Sub6), Enc 5 adjusts per-step transposition (-24..+24, stored as 64 + trp)
     if (curV3 >= SEQ_STEP_SUB_BASE) {
@@ -471,71 +544,15 @@ void Sequencer::changeCurrentVelocity(int instrument, int stepCursor, int stepSi
         return;
     }
 
-    for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
-        if (stepNotes[seqNumber][s].values[2] != 0) {
-            int newValue = stepNotes[seqNumber][s].values[2] + ticks;
-            if (newValue > 127) newValue = 127;
-            else if (newValue < 1) newValue = 1;
-            stepNotes[seqNumber][s].values[2] = (uint8_t) newValue;
-        }
-    }
-    if (!createNewNoteIfNeeded(instrument, stepCursor, stepSize)) {
-        displaySequencer_->updateCurrentData();
-        displaySequencer_->refresh(11, 11);
-    }
+    shiftSlotVelocity(seqNumber, instrument, stepCursor, stepSize, ticks);
 }
 
 bool Sequencer::createNewNoteIfNeeded(int instrument, int stepCursor, int stepSize) {
-    bool createNewNote = false;
-    int seqNumber = instrumentStepSeq_[instrument];
-    uint16_t startUniqueId = stepNotes[seqNumber][stepCursor].unique;
-
-    if (stepCursor > 0 && stepNotes[seqNumber][stepCursor - 1].unique == startUniqueId) {
-        createNewNote = true;
-    }
-    if ((stepCursor + stepSize) <= 255 && stepNotes[seqNumber][stepCursor + stepSize].unique == startUniqueId) {
-        createNewNote = true;
-    }
-
-    if (createNewNote) {
-        for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
-            if (stepNotes[seqNumber][s].unique != startUniqueId) {
-                return false;
-            }
-        }
-        int uniqueId = stepUniqueValue_[instrument];
-        for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
-            stepNotes[seqNumber][s].unique = (uint16_t) uniqueId;
-        }
-        stepUniqueValue_[instrument]++;
-        displaySequencer_->refreshStepSeq();
-    }
-    return createNewNote;
+    return createNewNoteIfNeededInSlot(instrumentStepSeq_[instrument], instrument, stepCursor, stepSize);
 }
 
 bool Sequencer::createNewNoteIfEmpty(int instrument, int stepCursor, int stepSize) {
-    int seqNumber = instrumentStepSeq_[instrument];
-
-    for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
-        if (stepNotes[seqNumber][s].values[3] != 0) {
-            return false;
-        }
-    }
-
-    StepSeqValue newNote;
-    newNote.full = 0;
-    newNote.unique = stepUniqueValue_[instrument];
-    newNote.values[2] = 100;
-    newNote.values[3] = 64;
-    for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
-        stepNotes[seqNumber][s] = newNote;
-    }
-    stepUniqueValue_[instrument]++;
-    if (unlikely(!stepActivated_[seqNumber])) {
-        stepActivated_[seqNumber] = true;
-    }
-    displaySequencer_->refreshStepSeq();
-    return true;
+    return createDefaultNoteIfEmptyInSlot(instrumentStepSeq_[instrument], instrument, false, stepCursor, stepSize, 64);
 }
 
 // ---------------------------------------------------------------------------
@@ -554,28 +571,12 @@ uint64_t Sequencer::getSubStepData(int subIdx, int stepCursor) {
 
 bool Sequencer::subRecordNotes(int subIdx, int stepCursor, int stepSize) {
     if (subIdx < 0 || subIdx >= SEQ_SUB_COUNT) return false;
-    int slot = NUMBER_OF_TIMBRES + subIdx;
-    uint16_t uid = stepUniqueValue_[subIdx]++;
-    for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
-        stepNotes[slot][s].full = tmpStepValue_.full;
-        stepNotes[slot][s].unique = uid;
-    }
-    bool moreThanOneNote = (tmpStepValue_.values[4] > 0);
-    tmpStepValue_.full = 0l;
-    stepNumberOfNotesOn_ = 0;
-    return moreThanOneNote;
+    return recordNotesToSlot(NUMBER_OF_TIMBRES + subIdx, subIdx, true, stepCursor, stepSize);
 }
 
 void Sequencer::subClearPart(int subIdx, int stepCursor, int stepSize) {
     if (subIdx < 0 || subIdx >= SEQ_SUB_COUNT) return;
-    int slot = NUMBER_OF_TIMBRES + subIdx;
-    uint16_t uid = stepUniqueValue_[subIdx]++;
-    for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
-        stepNotes[slot][s].full = 0l;
-        stepNotes[slot][s].unique = uid;
-    }
-    tmpStepValue_.full = 0l;
-    stepNumberOfNotesOn_ = 0;
+    clearPartInSlot(NUMBER_OF_TIMBRES + subIdx, subIdx, stepCursor, stepSize);
 }
 
 void Sequencer::subClearAll(int subIdx) {
@@ -594,53 +595,16 @@ void Sequencer::subClearAll(int subIdx) {
 void Sequencer::subChangeCurrentNote(int subIdx, int stepCursor, int stepSize, int ticks) {
     if (subIdx < 0 || subIdx >= SEQ_SUB_COUNT) return;
     int slot = NUMBER_OF_TIMBRES + subIdx;
-    if (stepNotes[slot][stepCursor].values[3] == 0) {
-        for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
-            if (stepNotes[slot][s].values[3] != 0) return;
-        }
-        StepSeqValue newNote;
-        newNote.full = 0;
-        newNote.unique = stepUniqueValue_[subIdx]++;
-        newNote.values[2] = 100;
-        newNote.values[3] = 60; // C4 default inside Sub
-        for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
-            stepNotes[slot][s] = newNote;
-        }
-        displaySequencer_->refreshStepSeq();
+    if (!stepCellHasAnyNote(stepNotes[slot][stepCursor])) {
+        createDefaultNoteIfEmptyInSlot(slot, subIdx, true, stepCursor, stepSize, 60);
         return;
     }
-
-    for (int n = 3; n <= 7; n++) {
-        if (stepNotes[slot][stepCursor].values[n] == 0) continue;
-        int note = stepNotes[slot][stepCursor].values[n] + ticks;
-        if (note <= 0 || note > 127) return;
-    }
-    for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
-        for (int n = 3; n <= 7; n++) {
-            if (stepNotes[slot][s].values[n] != 0) {
-                stepNotes[slot][s].values[n] = (uint8_t) (stepNotes[slot][s].values[n] + ticks);
-            }
-        }
-    }
-    displaySequencer_->updateCurrentData();
-    displaySequencer_->refresh(12, 12);
+    shiftSlotNotes(slot, subIdx, stepCursor, stepSize, ticks);
 }
 
 void Sequencer::subChangeCurrentVelocity(int subIdx, int stepCursor, int stepSize, int ticks) {
     if (subIdx < 0 || subIdx >= SEQ_SUB_COUNT) return;
-    int slot = NUMBER_OF_TIMBRES + subIdx;
-    if (stepNotes[slot][stepCursor].values[3] == 0) return;
-
-    for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
-        if (stepNotes[slot][s].values[2] != 0) {
-            int newValue = stepNotes[slot][s].values[2] + ticks;
-            if (newValue > 127) newValue = 127;
-            else if (newValue < 1) newValue = 1;
-            stepNotes[slot][s].values[2] = (uint8_t) newValue;
-        }
-    }
-    displaySequencer_->updateCurrentData();
-    displaySequencer_->refresh(11, 11);
+    shiftSlotVelocity(NUMBER_OF_TIMBRES + subIdx, subIdx, stepCursor, stepSize, ticks);
 }
 
 void Sequencer::changeStepNoteSlot(int instrument, int subIdx, int stepCursor, int stepSize, int noteSlot, int ticks) {

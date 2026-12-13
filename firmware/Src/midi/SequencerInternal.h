@@ -68,6 +68,9 @@ struct SeqExtraState {
     // Per-track Scale Quantizer (1 byte per track, M8 nibble packing: high nibble = root 0..11, low nibble = scaleType 0..9)
     uint8_t           trackScale[NUMBER_OF_TIMBRES];
     uint8_t           modWheelTargetCC;                        // Active CC target for ModWheel capture on CC screen (default 1 = CC_MODWHEEL)
+    uint16_t          actionFreeHead;                          // Intrusive free-list head inside actions[] (0xFFFF = empty)
+    uint16_t          activeActionCount;                       // Exact count of live actions in actions[]
+    uint8_t           freeListDirty;                           // Set on .seq load; lazily rebuilt once actions[] is read from SD
     MotionRecSlot     recSlots[MOTION_MAX_REC_SLOTS];
     MotionPlaySegment playSlots[MOTION_MAX_PLAY_SLOTS];
 };

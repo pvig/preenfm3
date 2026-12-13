@@ -158,6 +158,7 @@ void Sequencer::setFullState(uint8_t* buffer) {
         instrumentStepLastUnique_[t] = 0;
         seqExtra.activeSub[t] = 0xFFu;
     }
+    seqExtra.freeListDirty = 1;
     markMotionCursorsOutOfSync();
 }
 

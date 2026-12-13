@@ -123,6 +123,7 @@ void Sequencer::reset(bool synthNoteOff) {
     }
 
     lastFreeAction_ = NUMBER_OF_TIMBRES * 2;
+    resetActionPool();
     midiTickCounterLastSent_ = 0;
     resetMotionState();
 }
