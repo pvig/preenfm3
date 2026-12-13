@@ -231,7 +231,7 @@ static void resetTrackExtra(SeqTrackExtra &tr, int t, bool resetSettings) {
     tr.activeSubLastUnique = 0;
     if (resetSettings) {
         tr.motionSteps = 0;
-        tr.trackScale = 0;
+        tr.harmFollow = 1;
     }
 }
 
@@ -273,6 +273,7 @@ void Sequencer::initMotionState() {
         seqExtra.subs[s].clockDiv = 1;
     }
     seqExtra.modWheelTargetCC = 1; // CC_MODWHEEL
+    seqExtra.globalScale = 0;
     resetActionPool();
 }
 

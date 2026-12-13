@@ -62,11 +62,10 @@ void FMDisplaySequencer::newTimbre(int instrument, int &refreshStatus, int &endR
         refreshStatus = 16;
         endRefreshStatus = 1;
     } else if (seqMode_ == SEQ_MODE_NORMAL && seqUi.viewingTrack) {
-        // Stay on Track Detail: refresh content (15..12) + header Scale + B4/B5 without wiping the whole box
+        // Stay on Track Detail: refresh content (15..12) + B4/B5 without wiping the whole box
         seqUi.lastSelectedInstrument = (uint8_t) instrument;
         refreshStatus = 15;
         endRefreshStatus = 12;
-        seqDrawHeaderScale(tft_, sequencer_, instrument);
         seqDrawMuteButton(tft_, sequencer_, instrument);
         seqDrawRecButton(tft_, sequencer_, instrument);
     } else if (seqMode_ == SEQ_MODE_CC) {
@@ -98,7 +97,6 @@ void FMDisplaySequencer::newTimbre(int instrument, int &refreshStatus, int &endR
         if (seqMode_ == SEQ_MODE_NORMAL) {
             seqDrawMuteButton(tft_, sequencer_, instrument);
             seqDrawRecButton(tft_, sequencer_, instrument);
-            seqDrawHeaderScale(tft_, sequencer_, instrument);
         }
     }
 }
@@ -157,7 +155,7 @@ void FMDisplaySequencer::refreshSequencerByStep(int instrument, int &refreshStat
                     tft_->print(' ');
                 }
             }
-            seqDrawHeaderScale(tft_, sequencer_, instrument);
+            seqDrawHeaderScale(tft_, sequencer_);
             break;
         }
         case 18: {
@@ -184,12 +182,12 @@ void FMDisplaySequencer::refreshSequencerByStep(int instrument, int &refreshStat
                 tft_->setCursorInPixel(28, 250);
                 seqPrintSmallStr(tft_, "MUTE 1..6 (Menu:Back)");
             } else if (seqMode_ == SEQ_MODE_NORMAL && !seqUi.viewingTrack) {
-                seqDrawEncoderHintRow(tft_, 244, "1:Clk", "2:BPM", "3:Root");
+                seqDrawEncoderHintRow(tft_, 244, "1:Clk", "2:BPM", "");
             }
             break;
         case 7:
             if (seqMode_ == SEQ_MODE_NORMAL && !seqUi.viewingTrack) {
-                seqDrawEncoderHintRow(tft_, 256, "4:Scale", "", "");
+                seqDrawEncoderHintRow(tft_, 256, "4:Root", "5:Scale", "");
             }
             break;
         case 6:

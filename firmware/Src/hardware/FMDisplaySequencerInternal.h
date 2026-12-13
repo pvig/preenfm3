@@ -156,16 +156,14 @@ static inline void seqPrintMidiChannel(TftDisplay *tft, uint8_t ch, bool compact
     }
 }
 
-static inline void seqDrawHeaderScale(TftDisplay *tft, Sequencer *seq, int instrument) {
+static inline void seqDrawHeaderScale(TftDisplay *tft, Sequencer *seq) {
     tft->fillArea(6, 24, 150, 12, COLOR_BLACK);
     tft->setCharBackgroundColor(COLOR_BLACK);
     tft->setCursorInPixel(6, 25);
     tft->setCharColor(COLOR_LIGHT_GRAY);
-    seqPrintSmallStr(tft, "S");
-    seqPrintSmallInt(tft, instrument + 1);
-    seqPrintSmallStr(tft, " Scale:");
-    uint8_t st = seq->getScaleType((uint8_t) instrument);
-    uint8_t rt = seq->getScaleRoot((uint8_t) instrument) % 12;
+    seqPrintSmallStr(tft, "Scale:");
+    uint8_t st = seq->getScaleType();
+    uint8_t rt = seq->getScaleRoot() % 12;
     tft->setCharColor(st == 0 ? COLOR_GRAY : COLOR_YELLOW);
     seqPrintSmallStr(tft, seqNoteNames[rt]);
     tft->printSmallChar(' ');

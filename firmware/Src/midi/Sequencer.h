@@ -40,10 +40,11 @@ enum SEQ_VERSION {
     SEQ_VERSION3,
     SEQ_VERSION4,
     SEQ_VERSION5,
-    SEQ_VERSION6
+    SEQ_VERSION6,
+    SEQ_VERSION7
 };
 
-#define SEQ_CURRENT_VERSION SEQ_VERSION6
+#define SEQ_CURRENT_VERSION SEQ_VERSION7
 
 #define SEQ_SUB_COUNT          6
 #define SEQ_STEP_SUB_BASE    128u  // values[3] = 128..133 encodes Hyperstep Sub1..Sub6 (values[2] = 64 + transpose)
@@ -216,12 +217,14 @@ public:
     void subChangeCurrentNote(int subIdx, int stepCursor, int stepSize, int ticks);
     void subChangeCurrentVelocity(int subIdx, int stepCursor, int stepSize, int ticks);
 
-    uint8_t getScaleRoot(uint8_t instrument) const;
-    void setScaleRoot(uint8_t instrument, uint8_t root);
-    uint8_t getScaleType(uint8_t instrument) const;
-    void setScaleType(uint8_t instrument, uint8_t type);
-    uint8_t getTrackScalePacked(uint8_t instrument) const;
-    void setTrackScalePacked(uint8_t instrument, uint8_t packed);
+    uint8_t getScaleRoot() const;
+    void setScaleRoot(uint8_t root);
+    uint8_t getScaleType() const;
+    void setScaleType(uint8_t type);
+    uint8_t getGlobalScalePacked() const;
+    void setGlobalScalePacked(uint8_t packed);
+    bool isTrackHarmFollow(uint8_t instrument) const;
+    void setTrackHarmFollow(uint8_t instrument, bool enable);
 
     bool isExternalClockEnabled() {
         return externalClock_;
@@ -294,6 +297,7 @@ private:
     void loadStateVersion4(uint8_t* buffer);
     void loadStateVersion5(uint8_t* buffer);
     void loadStateVersion6(uint8_t* buffer);
+    void loadStateVersion7(uint8_t* buffer);
     bool recordNotesToSlot(int seqSlot, int uidIdx, bool isSub, int stepCursor, int stepSize);
     void clearPartInSlot(int seqSlot, int uidIdx, int stepCursor, int stepSize);
     bool createNewNoteIfNeededInSlot(int seqSlot, int uidIdx, int stepCursor, int stepSize);

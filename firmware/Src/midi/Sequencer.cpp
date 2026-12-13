@@ -114,11 +114,12 @@ void Sequencer::reset(bool synthNoteOff) {
                 stepNotes[s][k].full = 0;
             }
         }
+        seqExtra.globalScale = 0;
         for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
             stepUniqueValue_[i] = 1;
             transpose_[i] = 0;
             seqExtra.tracks[i].keyTransposeEnabled = 0;
-            seqExtra.tracks[i].trackScale = 0;
+            seqExtra.tracks[i].harmFollow = 1;
         }
     }
 

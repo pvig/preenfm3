@@ -51,7 +51,7 @@ struct SeqTrackExtra {
     uint8_t  noteClockDiv;         // 1..32 (/1../32)
     uint8_t  motionClockDiv;       // 0 = Sync to noteClockDiv, 1..32 = independent
     uint8_t  keyTransposeEnabled;  // 0/1 per track
-    uint8_t  trackScale;           // 1 byte M8 nibble packing: high nibble = root 0..11, low nibble = scaleType 0..9
+    uint8_t  harmFollow;           // 1 = follows global scale/harmony (default), 0 = bypass (drums/perc)
     uint8_t  motionSustainActive;
     uint8_t  motionCursorOutOfSync;
     uint8_t  activeSub;            // 0..5 or 0xFF (none)
@@ -78,6 +78,7 @@ struct SeqExtraState {
     uint16_t          actionFreeHead;       // Intrusive free-list head inside actions[] (0xFFFF = empty)
     uint16_t          activeActionCount;    // Exact count of live actions in actions[]
     uint8_t           freeListDirty;        // Set on .seq load; lazily rebuilt once actions[] is read from SD
+    uint8_t           globalScale;          // 1 byte M8 nibble packing: high nibble = root 0..11, low nibble = scaleType 0..9
     SeqTrackExtra     tracks[NUMBER_OF_TIMBRES];
     SeqSubExtra       subs[SEQ_SUB_COUNT];
     MotionRecSlot     recSlots[MOTION_MAX_REC_SLOTS];

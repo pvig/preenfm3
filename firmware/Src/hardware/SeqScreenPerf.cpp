@@ -11,8 +11,7 @@ static void drawTrackBoxLabels(TftDisplay *tft) {
     tft->setCursorInPixel(86,  Y_START_SEQ + 32); seqPrintSmallStr(tft, "NDiv");
     tft->setCursorInPixel(166, Y_START_SEQ + 32); seqPrintSmallStr(tft, "KTrp");
     tft->setCursorInPixel(6,   Y_START_SEQ + 90); seqPrintSmallStr(tft, "CCLen");
-    tft->setCursorInPixel(86,  Y_START_SEQ + 90); seqPrintSmallStr(tft, "Root");
-    tft->setCursorInPixel(166, Y_START_SEQ + 90); seqPrintSmallStr(tft, "Scale");
+    tft->setCursorInPixel(86,  Y_START_SEQ + 90); seqPrintSmallStr(tft, "Harm");
 }
 
 static void drawTrackValNLen(TftDisplay *tft, Sequencer *seq, int instrument) {
@@ -67,23 +66,13 @@ static void drawTrackValCCLen(TftDisplay *tft, Sequencer *seq, int instrument) {
     }
 }
 
-static void drawTrackValRootScale(TftDisplay *tft, Sequencer *seq, int instrument) {
-    uint8_t rt = seq->getScaleRoot((uint8_t) instrument) % 12;
-    uint8_t st = seq->getScaleType((uint8_t) instrument);
-    tft->fillArea(86, Y_START_SEQ + 104, 146, 20, COLOR_BLACK);
+static void drawTrackValHarm(TftDisplay *tft, Sequencer *seq, int instrument) {
+    bool follow = seq->isTrackHarmFollow((uint8_t) instrument);
+    tft->fillArea(86, Y_START_SEQ + 104, 68, 20, COLOR_BLACK);
     tft->setCharBackgroundColor(COLOR_BLACK);
     tft->setCursorInPixel(86, Y_START_SEQ + 104);
-    tft->setCharColor(st == 0 ? COLOR_GRAY : COLOR_YELLOW);
-    tft->print(seqNoteNames[rt]);
-
-    tft->setCursorInPixel(166, Y_START_SEQ + 104);
-    if (st == 0 || st >= SEQ_SCALE_COUNT) {
-        tft->setCharColor(COLOR_GRAY);
-        tft->print("Off");
-    } else {
-        tft->setCharColor(COLOR_CYAN);
-        tft->print(seqScaleNames[st]);
-    }
+    tft->setCharColor(follow ? COLOR_CYAN : COLOR_GRAY);
+    tft->print(follow ? "On" : "Off");
 }
 
 void FMDisplaySequencer::refreshPerfScreenByStep(int instrument, int &refreshStatus, int &endRefreshStatus) {
@@ -124,7 +113,7 @@ void FMDisplaySequencer::refreshPerfScreenByStep(int instrument, int &refreshSta
                 break;
             case 13:
                 drawTrackValCCLen(tft_, sequencer_, instrument);
-                drawTrackValRootScale(tft_, sequencer_, instrument);
+                drawTrackValHarm(tft_, sequencer_, instrument);
                 break;
             case 12: {
                 // Bottom status strip
@@ -308,21 +297,12 @@ void FMDisplaySequencer::encoderTurnedPerf(int instrument, int encoder, int tick
                 }
                 break;
             }
-            case 4: { // Enc 5: Per-track Scale Root (C..B)
-                int root = ((int) sequencer_->getScaleRoot((uint8_t) instrument) + (ticks > 0 ? 1 : -1) + 12) % 12;
-                sequencer_->setScaleRoot((uint8_t) instrument, (uint8_t) root);
-                drawTrackValRootScale(tft_, sequencer_, instrument);
-                seqDrawHeaderScale(tft_, sequencer_, instrument);
-                break;
-            }
-            case 5: { // Enc 6: Per-track Scale type (0=Off, 1..SEQ_SCALE_COUNT-1)
-                int st = (int) sequencer_->getScaleType((uint8_t) instrument) + (ticks > 0 ? 1 : -1);
-                if (st < 0) st = 0;
-                if (st >= SEQ_SCALE_COUNT) st = SEQ_SCALE_COUNT - 1;
-                if (st != (int) sequencer_->getScaleType((uint8_t) instrument)) {
-                    sequencer_->setScaleType((uint8_t) instrument, (uint8_t) st);
-                    drawTrackValRootScale(tft_, sequencer_, instrument);
-                    seqDrawHeaderScale(tft_, sequencer_, instrument);
+            case 4: { // Enc 5: Follow global Scale/Harmony (On / Off — disable for drums/perc)
+                bool cur = sequencer_->isTrackHarmFollow((uint8_t) instrument);
+                bool next = (ticks > 0);
+                if (cur != next) {
+                    sequencer_->setTrackHarmFollow((uint8_t) instrument, next);
+                    drawTrackValHarm(tft_, sequencer_, instrument);
                 }
                 break;
             }
@@ -330,7 +310,7 @@ void FMDisplaySequencer::encoderTurnedPerf(int instrument, int encoder, int tick
         return;
     }
 
-    // Perf overview (global transport + selected track scale)
+    // Perf overview (global transport + global scale)
     switch (encoder) {
         case 0: { // Enc 1: Clock (Int / Ext)
             bool isExt = sequencer_->isExternalClockEnabled();
@@ -351,18 +331,18 @@ void FMDisplaySequencer::encoderTurnedPerf(int instrument, int encoder, int tick
             }
             break;
         }
-        case 2: { // Enc 3: Per-track Scale Root (C..B)
-            int root = ((int) sequencer_->getScaleRoot((uint8_t) instrument) + (ticks > 0 ? 1 : -1) + 12) % 12;
-            sequencer_->setScaleRoot((uint8_t) instrument, (uint8_t) root);
+        case 3: { // Enc 4: Global Scale Root (C..B)
+            int root = ((int) sequencer_->getScaleRoot() + (ticks > 0 ? 1 : -1) + 12) % 12;
+            sequencer_->setScaleRoot((uint8_t) root);
             refresh(19, 19);
             break;
         }
-        case 3: { // Enc 4: Per-track Scale Type (Off, Maj, Min, Dor, Phr, Lyd, Mix, HMn, Pm, PM)
-            int st = (int) sequencer_->getScaleType((uint8_t) instrument) + (ticks > 0 ? 1 : -1);
+        case 4: { // Enc 5: Global Scale Type (Off, Maj, Min, Dor, Phr, Lyd, Mix, HMn, Pm, PM)
+            int st = (int) sequencer_->getScaleType() + (ticks > 0 ? 1 : -1);
             if (st < 0) st = 0;
             if (st >= SEQ_SCALE_COUNT) st = SEQ_SCALE_COUNT - 1;
-            if (st != (int) sequencer_->getScaleType((uint8_t) instrument)) {
-                sequencer_->setScaleType((uint8_t) instrument, (uint8_t) st);
+            if (st != (int) sequencer_->getScaleType()) {
+                sequencer_->setScaleType((uint8_t) st);
                 refresh(19, 19);
             }
             break;

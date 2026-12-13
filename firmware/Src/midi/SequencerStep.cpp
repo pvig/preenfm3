@@ -23,10 +23,10 @@ static const uint16_t seqScaleMasks[SEQ_SCALE_COUNT] = {
 static inline uint8_t quantizeNoteToScale(uint8_t instrument, int16_t pitch) {
     if (pitch < 1) pitch = 1;
     if (pitch > 126) pitch = 126;
-    if (instrument >= NUMBER_OF_TIMBRES) {
+    if (instrument >= NUMBER_OF_TIMBRES || seqExtra.tracks[instrument].harmFollow == 0) {
         return (uint8_t) pitch;
     }
-    uint8_t packed = seqExtra.tracks[instrument].trackScale;
+    uint8_t packed = seqExtra.globalScale;
     uint8_t st = packed & 0x0Fu;
     if (st == 0 || st >= SEQ_SCALE_COUNT) {
         return (uint8_t) pitch;
@@ -225,51 +225,45 @@ void Sequencer::setSubClockDiv(int subIdx, uint8_t div) {
     seqExtra.subs[subIdx].clockDiv = div;
 }
 
-uint8_t Sequencer::getScaleRoot(uint8_t instrument) const {
-    if (instrument >= NUMBER_OF_TIMBRES) return 0;
-    return ((seqExtra.tracks[instrument].trackScale >> 4) & 0x0Fu) % 12u;
+uint8_t Sequencer::getScaleRoot() const {
+    return ((seqExtra.globalScale >> 4) & 0x0Fu) % 12u;
 }
 
-void Sequencer::setScaleRoot(uint8_t instrument, uint8_t root) {
-    if (instrument >= NUMBER_OF_TIMBRES) return;
-    uint8_t &packed = seqExtra.tracks[instrument].trackScale;
-    uint8_t st = packed & 0x0Fu;
-    uint8_t next = (uint8_t) (((root % 12u) << 4) | st);
-    if (packed != next) {
-        emitTrackNoteOff(instrument);
-        packed = next;
-    }
+void Sequencer::setScaleRoot(uint8_t root) {
+    uint8_t st = seqExtra.globalScale & 0x0Fu;
+    seqExtra.globalScale = (uint8_t) (((root % 12u) << 4) | st);
 }
 
-uint8_t Sequencer::getScaleType(uint8_t instrument) const {
-    if (instrument >= NUMBER_OF_TIMBRES) return 0;
-    uint8_t st = seqExtra.tracks[instrument].trackScale & 0x0Fu;
+uint8_t Sequencer::getScaleType() const {
+    uint8_t st = seqExtra.globalScale & 0x0Fu;
     return (st < SEQ_SCALE_COUNT) ? st : 0;
 }
 
-void Sequencer::setScaleType(uint8_t instrument, uint8_t type) {
-    if (instrument >= NUMBER_OF_TIMBRES) return;
-    uint8_t &packed = seqExtra.tracks[instrument].trackScale;
-    uint8_t root = ((packed >> 4) & 0x0Fu) % 12u;
+void Sequencer::setScaleType(uint8_t type) {
+    uint8_t root = ((seqExtra.globalScale >> 4) & 0x0Fu) % 12u;
     uint8_t st = (type < SEQ_SCALE_COUNT) ? type : 0;
-    uint8_t next = (uint8_t) ((root << 4) | st);
-    if (packed != next) {
-        emitTrackNoteOff(instrument);
-        packed = next;
-    }
+    seqExtra.globalScale = (uint8_t) ((root << 4) | st);
 }
 
-uint8_t Sequencer::getTrackScalePacked(uint8_t instrument) const {
-    if (instrument >= NUMBER_OF_TIMBRES) return 0;
-    return seqExtra.tracks[instrument].trackScale;
+uint8_t Sequencer::getGlobalScalePacked() const {
+    return seqExtra.globalScale;
 }
 
-void Sequencer::setTrackScalePacked(uint8_t instrument, uint8_t packed) {
-    if (instrument >= NUMBER_OF_TIMBRES) return;
+void Sequencer::setGlobalScalePacked(uint8_t packed) {
     uint8_t root = ((packed >> 4) & 0x0Fu) % 12u;
     uint8_t st = packed & 0x0Fu;
     if (st >= SEQ_SCALE_COUNT) st = 0;
-    seqExtra.tracks[instrument].trackScale = (uint8_t) ((root << 4) | st);
+    seqExtra.globalScale = (uint8_t) ((root << 4) | st);
+}
+
+bool Sequencer::isTrackHarmFollow(uint8_t instrument) const {
+    if (instrument >= NUMBER_OF_TIMBRES) return true;
+    return seqExtra.tracks[instrument].harmFollow != 0;
+}
+
+void Sequencer::setTrackHarmFollow(uint8_t instrument, bool enable) {
+    if (instrument >= NUMBER_OF_TIMBRES) return;
+    seqExtra.tracks[instrument].harmFollow = enable ? 1u : 0u;
 }
 
 // ---------------------------------------------------------------------------
