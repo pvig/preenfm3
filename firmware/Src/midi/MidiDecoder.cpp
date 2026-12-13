@@ -466,7 +466,33 @@ void MidiDecoder::midiEventForInstrument1MPE(MidiEvent& midiEvent) {
 
 
 
-void MidiDecoder::applyCCFromSequencer(uint8_t timbre, uint8_t cc, uint8_t value) {
+static uint8_t mapModWheelToDiscrete(uint8_t ccVal, uint8_t currentIdx, uint8_t count) {
+    if (count <= 1) {
+        return 0;
+    }
+    uint8_t rawIdx = (uint8_t) (((int) ccVal * (int) count) / 128);
+    if (rawIdx >= count) {
+        rawIdx = (uint8_t) (count - 1);
+    }
+    if (rawIdx == currentIdx) {
+        return currentIdx;
+    }
+    // ±2 MIDI-unit hysteresis around bucket boundaries to prevent wheel jitter
+    if (rawIdx == (uint8_t) (currentIdx + 1)) {
+        int boundary = (((int) currentIdx + 1) * 128) / (int) count;
+        if ((int) ccVal < boundary + 2) {
+            return currentIdx;
+        }
+    } else if (currentIdx > 0 && rawIdx == (uint8_t) (currentIdx - 1)) {
+        int boundary = ((int) currentIdx * 128) / (int) count;
+        if ((int) ccVal > boundary - 2) {
+            return currentIdx;
+        }
+    }
+    return rawIdx;
+}
+
+void MidiDecoder::applyCCFromSequencer(uint8_t timbre, uint8_t cc, uint8_t value, uint8_t voiceDebounceBlocks) {
     if (timbre >= NUMBER_OF_TIMBRES || this->synth == 0) {
         return;
     }
@@ -475,7 +501,7 @@ void MidiDecoder::applyCCFromSequencer(uint8_t timbre, uint8_t cc, uint8_t value
         uint8_t oldVal = this->synthState_->mixerState.instrumentState_[timbre].cptPart;
         if (oldVal != next) {
             this->synthState_->mixerState.instrumentState_[timbre].cptPart = next;
-            this->synth->getTimbre(timbre)->updateCounterpointMode();
+            this->synth->getTimbre(timbre)->updateCounterpointMode(voiceDebounceBlocks);
             this->synthState_->propagateNewMixerValueFromExternal(timbre, MIXER_VALUE_CPT_PART, (float) oldVal, (float) next);
         }
         return;
@@ -485,7 +511,7 @@ void MidiDecoder::applyCCFromSequencer(uint8_t timbre, uint8_t cc, uint8_t value
         uint8_t oldVal = this->synthState_->mixerState.instrumentState_[timbre].cptRule;
         if (oldVal != next) {
             this->synthState_->mixerState.instrumentState_[timbre].cptRule = next;
-            this->synth->getTimbre(timbre)->updateCounterpointMode();
+            this->synth->getTimbre(timbre)->updateCounterpointMode(voiceDebounceBlocks);
             this->synthState_->propagateNewMixerValueFromExternal(timbre, MIXER_VALUE_CPT_RULE, (float) oldVal, (float) next);
         }
         return;
@@ -546,21 +572,26 @@ void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent, bool allowNrpn
                 && timbre == currentTimbre) {
             uint8_t mappedCC = seq->getModWheelTargetCC();
             if (mappedCC == SEQ_CC_VOICE_ROLE) {
-                uint8_t idx = (uint8_t) (((int) midiEvent.value[1] * CPT_PART_COUNT) / 128);
-                if (idx >= CPT_PART_COUNT) idx = (uint8_t) (CPT_PART_COUNT - 1);
-                if (seq->isMotionRecording((uint8_t) timbre)) {
-                    seq->insertCC((uint8_t) timbre, mappedCC, idx);
+                uint8_t curIdx = this->synthState_->mixerState.instrumentState_[timbre].cptPart;
+                uint8_t idx = mapModWheelToDiscrete(midiEvent.value[1], curIdx, CPT_PART_COUNT);
+                if (idx != curIdx) {
+                    if (seq->isMotionRecording((uint8_t) timbre)) {
+                        seq->insertCC((uint8_t) timbre, mappedCC, idx);
+                    }
+                    // ~50 ms audio debounce (75 blocks @ 48kHz/32) avoids rapid retrigs during wheel sweep
+                    applyCCFromSequencer((uint8_t) timbre, mappedCC, idx, 75);
                 }
-                applyCCFromSequencer((uint8_t) timbre, mappedCC, idx);
                 return;
             }
             if (mappedCC == SEQ_CC_VOICE_RULE) {
-                uint8_t idx = (uint8_t) (((int) midiEvent.value[1] * CPT_RULE_COUNT) / 128);
-                if (idx >= CPT_RULE_COUNT) idx = (uint8_t) (CPT_RULE_COUNT - 1);
-                if (seq->isMotionRecording((uint8_t) timbre)) {
-                    seq->insertCC((uint8_t) timbre, mappedCC, idx);
+                uint8_t curIdx = this->synthState_->mixerState.instrumentState_[timbre].cptRule;
+                uint8_t idx = mapModWheelToDiscrete(midiEvent.value[1], curIdx, CPT_RULE_COUNT);
+                if (idx != curIdx) {
+                    if (seq->isMotionRecording((uint8_t) timbre)) {
+                        seq->insertCC((uint8_t) timbre, mappedCC, idx);
+                    }
+                    applyCCFromSequencer((uint8_t) timbre, mappedCC, idx, 75);
                 }
-                applyCCFromSequencer((uint8_t) timbre, mappedCC, idx);
                 return;
             }
             if (mappedCC != CC_MODWHEEL) {

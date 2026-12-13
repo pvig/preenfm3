@@ -18,9 +18,12 @@ static inline bool isBlacklistedMotionCC(uint8_t cc) {
     return false;
 }
 
+static inline bool isVoiceSelectCC(uint8_t cc) {
+    return (cc == SEQ_CC_VOICE_ROLE || cc == SEQ_CC_VOICE_RULE);
+}
+
 static inline bool isDiscreteHoldCC(uint8_t cc) {
-    return (cc == MOTION_CC_SUSTAIN || cc == 16 || cc == 43
-            || cc == SEQ_CC_VOICE_ROLE || cc == SEQ_CC_VOICE_RULE);
+    return (cc == MOTION_CC_SUSTAIN || cc == 16 || cc == 43 || isVoiceSelectCC(cc));
 }
 
 static inline uint16_t forwardDeltaTicks(uint16_t fromWhen, uint16_t toWhen, uint16_t loopLen) {
@@ -210,6 +213,28 @@ void Sequencer::eraseCCInWindow(
     }
 }
 
+static void resetTrackExtra(SeqTrackExtra &tr, int t, bool resetSettings) {
+    tr.motionSustainActive = 0;
+    tr.motionLastTimer = 0;
+    tr.motionNextAction = (uint16_t) (t * 2 + 1);
+    tr.motionCursorOutOfSync = 1;
+    tr.keyTransposeEnabled = 0;
+    tr.noteClockDiv = 1;
+    tr.motionClockDiv = 0;
+    for (int n = 0; n < 5; ++n) {
+        tr.soundingNotes[n] = 0;
+    }
+    tr.activeSub = 0xFFu;
+    tr.activeSubTranspose = 0;
+    tr.activeSubStartTick = 0;
+    tr.activeSubIndex = 255;
+    tr.activeSubLastUnique = 0;
+    if (resetSettings) {
+        tr.motionSteps = 0;
+        tr.trackScale = 0;
+    }
+}
+
 void Sequencer::initMotionState() {
     seqExtra.absTick = 0;
     seqExtra.motionTickClock = 0;
@@ -241,29 +266,11 @@ void Sequencer::initMotionState() {
         seqExtra.playSlots[i].ctrl = 0.5f;
     }
     for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
-        seqExtra.motionSustainActive[t] = 0;
-        seqExtra.motionSteps[t] = 0;
-        seqExtra.noteClockDiv[t] = 1;
-        seqExtra.motionClockDiv[t] = 0;
-        seqExtra.keyTransposeEnabled[t] = 0;
-        seqExtra.motionLastTimer[t] = 0;
-        seqExtra.motionNextAction[t] = (uint16_t) (t * 2 + 1);
-        seqExtra.motionCursorOutOfSync[t] = 1;
-        for (int n = 0; n < 5; ++n) {
-            seqExtra.soundingNotes[t][n] = 0;
-        }
-        seqExtra.activeSub[t] = 0xFFu;
-        seqExtra.activeSubTranspose[t] = 0;
-        seqExtra.activeSubStartTick[t] = 0;
-        seqExtra.activeSubIndex[t] = 255;
-        seqExtra.activeSubLastUnique[t] = 0;
+        resetTrackExtra(seqExtra.tracks[t], t, true);
     }
     for (int s = 0; s < SEQ_SUB_COUNT; ++s) {
-        seqExtra.subSteps[s] = 16;
-        seqExtra.subClockDiv[s] = 1;
-    }
-    for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
-        seqExtra.trackScale[i] = 0;
+        seqExtra.subs[s].steps = 16;
+        seqExtra.subs[s].clockDiv = 1;
     }
     seqExtra.modWheelTargetCC = 1; // CC_MODWHEEL
     resetActionPool();
@@ -286,29 +293,15 @@ void Sequencer::resetMotionState() {
         seqExtra.playSlots[i].active = 0;
     }
     for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
-        seqExtra.motionSustainActive[t] = 0;
-        seqExtra.motionLastTimer[t] = 0;
-        seqExtra.motionNextAction[t] = (uint16_t) (t * 2 + 1);
-        seqExtra.motionCursorOutOfSync[t] = 1;
-        seqExtra.keyTransposeEnabled[t] = 0;
-        seqExtra.noteClockDiv[t] = 1;
-        seqExtra.motionClockDiv[t] = 0;
-        for (int n = 0; n < 5; ++n) {
-            seqExtra.soundingNotes[t][n] = 0;
-        }
-        seqExtra.activeSub[t] = 0xFFu;
-        seqExtra.activeSubTranspose[t] = 0;
-        seqExtra.activeSubStartTick[t] = 0;
-        seqExtra.activeSubIndex[t] = 255;
-        seqExtra.activeSubLastUnique[t] = 0;
+        resetTrackExtra(seqExtra.tracks[t], t, false);
     }
 }
 
 void Sequencer::onSequencerRewind() {
     seqExtra.absTick = 0;
     for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
-        seqExtra.motionLastTimer[t] = 0;
-        seqExtra.motionCursorOutOfSync[t] = 1;
+        seqExtra.tracks[t].motionLastTimer = 0;
+        seqExtra.tracks[t].motionCursorOutOfSync = 1;
     }
     for (int i = 0; i < MOTION_MAX_PLAY_SLOTS; ++i) {
         seqExtra.playSlots[i].active = 0;
@@ -317,7 +310,7 @@ void Sequencer::onSequencerRewind() {
 
 void Sequencer::markMotionCursorsOutOfSync() {
     for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
-        seqExtra.motionCursorOutOfSync[t] = 1;
+        seqExtra.tracks[t].motionCursorOutOfSync = 1;
     }
 }
 
@@ -328,8 +321,9 @@ static void resyncMotionCursor(uint8_t instrument, uint16_t nowWhen) {
     while (curr != tail && curr < SEQ_ACTION_SIZE && actions[curr].when < nowWhen) {
         curr = actions[curr].nextIndex;
     }
-    seqExtra.motionNextAction[instrument] = curr;
-    seqExtra.motionLastTimer[instrument] = nowWhen;
+    SeqTrackExtra &tr = seqExtra.tracks[instrument];
+    tr.motionNextAction = curr;
+    tr.motionLastTimer = nowWhen;
 }
 
 void Sequencer::processMotionTrack(uint8_t instrument) {
@@ -344,32 +338,33 @@ void Sequencer::processMotionTrack(uint8_t instrument) {
     uint16_t nowWhen = getMotionTimerNow(instrument);
     uint16_t head = (uint16_t) (instrument * 2);
     uint16_t tail = (uint16_t) (instrument * 2 + 1);
+    SeqTrackExtra &tr = seqExtra.tracks[instrument];
 
-    if (seqExtra.motionCursorOutOfSync[instrument]) {
-        seqExtra.motionCursorOutOfSync[instrument] = 0;
+    if (tr.motionCursorOutOfSync) {
+        tr.motionCursorOutOfSync = 0;
         resyncMotionCursor(instrument, nowWhen);
     }
 
-    uint16_t startW = seqExtra.motionLastTimer[instrument];
+    uint16_t startW = tr.motionLastTimer;
     if (startW == nowWhen && nowWhen != 0) {
         // Divided CC clock (CCDiv > 1) hasn't advanced on this tick
         return;
     }
     bool wrapped = false;
     if (unlikely(startW > nowWhen)) {
-        uint16_t idx = seqExtra.motionNextAction[instrument];
+        uint16_t idx = tr.motionNextAction;
         while (idx != tail && idx < SEQ_ACTION_SIZE && actions[idx].when <= mMax) {
             if (actions[idx].when >= startW && actions[idx].actionType == SEQ_ACTION_CC && !muted_[instrument]) {
                 onMotionActionTriggered(instrument, idx);
             }
             idx = actions[idx].nextIndex;
         }
-        seqExtra.motionNextAction[instrument] = actions[head].nextIndex;
+        tr.motionNextAction = actions[head].nextIndex;
         startW = 0;
         wrapped = true;
     }
 
-    uint16_t idx = seqExtra.motionNextAction[instrument];
+    uint16_t idx = tr.motionNextAction;
     while (idx != tail && idx < SEQ_ACTION_SIZE && actions[idx].when <= nowWhen && actions[idx].when <= mMax) {
         bool inRange = wrapped ? (actions[idx].when >= startW) : (actions[idx].when > startW || (startW == 0 && actions[idx].when == 0));
         if (inRange && actions[idx].actionType == SEQ_ACTION_CC && !muted_[instrument]) {
@@ -377,8 +372,8 @@ void Sequencer::processMotionTrack(uint8_t instrument) {
         }
         idx = actions[idx].nextIndex;
     }
-    seqExtra.motionNextAction[instrument] = idx;
-    seqExtra.motionLastTimer[instrument] = nowWhen;
+    tr.motionNextAction = idx;
+    tr.motionLastTimer = nowWhen;
 }
 
 void Sequencer::resetMotionInstrument(uint8_t instrument, bool releaseSustain) {
@@ -392,8 +387,9 @@ void Sequencer::resetMotionInstrument(uint8_t instrument, bool releaseSustain) {
             seqExtra.playSlots[i].active = 0;
         }
     }
-    if (releaseSustain && seqExtra.motionSustainActive[instrument] != 0) {
-        seqExtra.motionSustainActive[instrument] = 0;
+    SeqTrackExtra &tr = seqExtra.tracks[instrument];
+    if (releaseSustain && tr.motionSustainActive != 0) {
+        tr.motionSustainActive = 0;
         if (synth_ != 0) {
             synth_->ccFromSequencer(instrument, MOTION_CC_SUSTAIN, 0);
         }
@@ -472,7 +468,7 @@ void Sequencer::insertCC(uint8_t instrument, uint8_t cc, uint8_t value) {
 
     if (dtStep > 0 && dtStep < (loopLen >> 1)) {
         eraseCCInWindow(instrument, cc, s.lastWhen, nowWhen, s.startActionIdx);
-        seqExtra.motionCursorOutOfSync[instrument] = 1;
+        seqExtra.tracks[instrument].motionCursorOutOfSync = 1;
     }
 
     if (absDvStep == 0 && (dtStep == 0 || isDiscreteHoldCC(cc))) {
@@ -504,6 +500,19 @@ void Sequencer::insertCC(uint8_t instrument, uint8_t cc, uint8_t value) {
     }
 
     bool isLoopWrap = (totalDt >= (uint16_t) (loopLen - 32u));
+
+    if (isVoiceSelectCC(cc) && dtStep <= MOTION_VOICE_DEBOUNCE_TICKS && s.startActionIdx < SEQ_ACTION_SIZE) {
+        // Coalesce rapid ModWheel/encoder sweeps into a single clean keyframe in place
+        actions[s.startActionIdx].param2 = value;
+        actions[s.startActionIdx].curve = SEQ_MOTION_CURVE_HOLD;
+        s.startVal = value;
+        s.lastVal = value;
+        s.peakVal = value;
+        s.lastWhen = nowWhen;
+        s.peakWhen = nowWhen;
+        s.lastUpdateTick = seqExtra.motionTickClock;
+        return;
+    }
 
     if (isAbruptJump) {
         if (s.startActionIdx < SEQ_ACTION_SIZE) {
@@ -637,7 +646,7 @@ void Sequencer::onMotionActionTriggered(uint8_t instrument, uint16_t actionIdx) 
     uint8_t val = act.param2;
 
     if (cc == MOTION_CC_SUSTAIN) {
-        seqExtra.motionSustainActive[instrument] = (val >= 64) ? 1u : 0u;
+        seqExtra.tracks[instrument].motionSustainActive = (val >= 64) ? 1u : 0u;
     }
 
     if (!synth_->ccFloatFromSequencer(instrument, cc, (float) val * (1.0f / 127.0f))) {
@@ -785,7 +794,7 @@ void Sequencer::clearCC(uint8_t instrument, uint8_t ccFilter) {
             curr = next;
         }
     }
-    seqExtra.motionCursorOutOfSync[instrument] = 1;
+    seqExtra.tracks[instrument].motionCursorOutOfSync = 1;
     setSeqActivated(instrument);
     if (displaySequencer_ != 0) {
         displaySequencer_->refreshMemory();

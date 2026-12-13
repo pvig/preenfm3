@@ -13,6 +13,7 @@
 #define MOTION_ABRUPT_DELTA   24
 #define MOTION_ABRUPT_TICKS   20
 #define MOTION_PLATEAU_TICKS  64
+#define MOTION_VOICE_DEBOUNCE_TICKS 32
 #define MOTION_CC_SUSTAIN     64
 
 struct MotionRecSlot {
@@ -44,33 +45,41 @@ struct MotionPlaySegment {
     float    ctrl;       // Quadratic Bezier control point c in [0.0f .. 1.0f]
 };
 
+// Per-track extra state (grouped AoS for Cortex-M7 cache locality & clean resets)
+struct SeqTrackExtra {
+    uint8_t  motionSteps;          // 0 = Sync to NoteSteps, 1..64 = independent
+    uint8_t  noteClockDiv;         // 1..32 (/1../32)
+    uint8_t  motionClockDiv;       // 0 = Sync to noteClockDiv, 1..32 = independent
+    uint8_t  keyTransposeEnabled;  // 0/1 per track
+    uint8_t  trackScale;           // 1 byte M8 nibble packing: high nibble = root 0..11, low nibble = scaleType 0..9
+    uint8_t  motionSustainActive;
+    uint8_t  motionCursorOutOfSync;
+    uint8_t  activeSub;            // 0..5 or 0xFF (none)
+    int8_t   activeSubTranspose;
+    uint8_t  activeSubIndex;
+    uint16_t motionLastTimer;
+    uint16_t motionNextAction;
+    uint16_t activeSubLastUnique;
+    uint32_t activeSubStartTick;
+    uint8_t  soundingNotes[5];     // Actually emitted MIDI pitches per track
+};
+
+// Per-Hyperstep sub-sequence settings (Sub 1..6 backed by stepNotes[6..11])
+struct SeqSubExtra {
+    uint8_t  steps;                // 1..64 sixteenth-note steps
+    uint8_t  clockDiv;             // 1..32 clock divider
+};
+
 // Centralized extra sequencer state placed in .ram_d3 (0 bytes DTCMRAM)
 struct SeqExtraState {
     uint32_t          absTick;
     uint32_t          motionTickClock;
-    uint8_t           motionSteps[NUMBER_OF_TIMBRES];          // 0 = Sync to NoteSteps, 1..64 = independent
-    uint8_t           noteClockDiv[NUMBER_OF_TIMBRES];         // 1..32 (/1../32)
-    uint8_t           motionClockDiv[NUMBER_OF_TIMBRES];       // 0 = Sync to noteClockDiv, 1..32 = independent
-    uint8_t           keyTransposeEnabled[NUMBER_OF_TIMBRES];  // 0/1 per track
-    uint8_t           motionSustainActive[NUMBER_OF_TIMBRES];
-    uint16_t          motionLastTimer[NUMBER_OF_TIMBRES];
-    uint16_t          motionNextAction[NUMBER_OF_TIMBRES];
-    uint8_t           motionCursorOutOfSync[NUMBER_OF_TIMBRES];
-    uint8_t           soundingNotes[NUMBER_OF_TIMBRES][5];     // Actually emitted MIDI pitches per track
-    // Hypersteps (Sub 1..6 backed by stepNotes[6..11])
-    uint8_t           subSteps[SEQ_SUB_COUNT];                 // 1..64 sixteenth-note steps
-    uint8_t           subClockDiv[SEQ_SUB_COUNT];              // 1..32 clock divider
-    uint8_t           activeSub[NUMBER_OF_TIMBRES];            // 0..5 or 0xFF (none)
-    int8_t            activeSubTranspose[NUMBER_OF_TIMBRES];
-    uint32_t          activeSubStartTick[NUMBER_OF_TIMBRES];
-    uint8_t           activeSubIndex[NUMBER_OF_TIMBRES];
-    uint16_t          activeSubLastUnique[NUMBER_OF_TIMBRES];
-    // Per-track Scale Quantizer (1 byte per track, M8 nibble packing: high nibble = root 0..11, low nibble = scaleType 0..9)
-    uint8_t           trackScale[NUMBER_OF_TIMBRES];
-    uint8_t           modWheelTargetCC;                        // Active CC target for ModWheel capture on CC screen (default 1 = CC_MODWHEEL)
-    uint16_t          actionFreeHead;                          // Intrusive free-list head inside actions[] (0xFFFF = empty)
-    uint16_t          activeActionCount;                       // Exact count of live actions in actions[]
-    uint8_t           freeListDirty;                           // Set on .seq load; lazily rebuilt once actions[] is read from SD
+    uint8_t           modWheelTargetCC;     // Active CC target for ModWheel capture on CC screen (default 1 = CC_MODWHEEL)
+    uint16_t          actionFreeHead;       // Intrusive free-list head inside actions[] (0xFFFF = empty)
+    uint16_t          activeActionCount;    // Exact count of live actions in actions[]
+    uint8_t           freeListDirty;        // Set on .seq load; lazily rebuilt once actions[] is read from SD
+    SeqTrackExtra     tracks[NUMBER_OF_TIMBRES];
+    SeqSubExtra       subs[SEQ_SUB_COUNT];
     MotionRecSlot     recSlots[MOTION_MAX_REC_SLOTS];
     MotionPlaySegment playSlots[MOTION_MAX_PLAY_SLOTS];
 };

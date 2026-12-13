@@ -193,7 +193,7 @@ public:
         return (mode < CPT_RULE_COUNT) ? mode : CPT_RULE_ALL;
     }
 
-    void updateCounterpointMode();
+    void updateCounterpointMode(uint8_t debounceBlocks = 0);
 
     void lfoValueChange(int currentRow, int encoder, float newValue);
 

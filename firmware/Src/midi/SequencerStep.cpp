@@ -26,7 +26,7 @@ static inline uint8_t quantizeNoteToScale(uint8_t instrument, int16_t pitch) {
     if (instrument >= NUMBER_OF_TIMBRES) {
         return (uint8_t) pitch;
     }
-    uint8_t packed = seqExtra.trackScale[instrument];
+    uint8_t packed = seqExtra.tracks[instrument].trackScale;
     uint8_t st = packed & 0x0Fu;
     if (st == 0 || st >= SEQ_SCALE_COUNT) {
         return (uint8_t) pitch;
@@ -61,10 +61,11 @@ void Sequencer::emitTrackNoteOff(uint8_t instrument) {
     if (instrument >= NUMBER_OF_TIMBRES || synth_ == 0) {
         return;
     }
+    SeqTrackExtra &tr = seqExtra.tracks[instrument];
     for (int n = 0; n < 5; ++n) {
-        uint8_t pitch = seqExtra.soundingNotes[instrument][n];
+        uint8_t pitch = tr.soundingNotes[n];
         if (pitch != 0) {
-            seqExtra.soundingNotes[instrument][n] = 0;
+            tr.soundingNotes[n] = 0;
             synth_->noteOffFromSequencer(instrument, (int16_t) pitch);
         }
     }
@@ -90,6 +91,7 @@ void Sequencer::processStepTrack(int instrument, uint16_t endTimer) {
     // Release exactly the notes previously emitted by this track
     emitTrackNoteOff((uint8_t) instrument);
 
+    SeqTrackExtra &tr = seqExtra.tracks[instrument];
     uint8_t v3 = stepNotes[seqNumber][currentIndex].values[3];
     if (v3 >= SEQ_STEP_SUB_BASE && v3 < (SEQ_STEP_SUB_BASE + SEQ_SUB_COUNT)) {
         // Hyperstep: trigger Sub 1..6 looping over this parent step's duration
@@ -97,16 +99,16 @@ void Sequencer::processStepTrack(int instrument, uint16_t endTimer) {
         int16_t trp = (int16_t) stepNotes[seqNumber][currentIndex].values[2] - (int16_t) SEQ_SUB_TRANSP_ZERO;
         if (trp < -24) trp = -24;
         else if (trp > 24) trp = 24;
-        seqExtra.activeSub[instrument] = subIdx;
-        seqExtra.activeSubTranspose[instrument] = (int8_t) trp;
-        seqExtra.activeSubStartTick[instrument] = seqExtra.absTick;
-        seqExtra.activeSubIndex[instrument] = 255;
-        seqExtra.activeSubLastUnique[instrument] = 0;
+        tr.activeSub = subIdx;
+        tr.activeSubTranspose = (int8_t) trp;
+        tr.activeSubStartTick = seqExtra.absTick;
+        tr.activeSubIndex = 255;
+        tr.activeSubLastUnique = 0;
         return;
     }
 
     // Normal note(s) or empty step: stop any active Hyperstep on this track
-    seqExtra.activeSub[instrument] = 0xFFu;
+    tr.activeSub = 0xFFu;
 
     uint8_t vel = stepNotes[seqNumber][currentIndex].values[2];
     if (vel > 0) {
@@ -119,7 +121,7 @@ void Sequencer::processStepTrack(int instrument, uint16_t endTimer) {
             uint8_t pitch = applyTrackPitch((uint8_t) instrument, raw, 0);
             bool dup = false;
             for (int k = 0; k < emitted; k++) {
-                if (seqExtra.soundingNotes[instrument][k] == pitch) {
+                if (tr.soundingNotes[k] == pitch) {
                     dup = true;
                     break;
                 }
@@ -127,7 +129,7 @@ void Sequencer::processStepTrack(int instrument, uint16_t endTimer) {
             if (dup) {
                 continue;
             }
-            seqExtra.soundingNotes[instrument][emitted++] = pitch;
+            tr.soundingNotes[emitted++] = pitch;
             synth_->noteOnFromSequencer((uint8_t) instrument, (int16_t) pitch, vel);
         }
     }
@@ -137,7 +139,8 @@ void Sequencer::processSubTrack(int instrument) {
     if (instrument < 0 || instrument >= NUMBER_OF_TIMBRES) {
         return;
     }
-    uint8_t subIdx = seqExtra.activeSub[instrument];
+    SeqTrackExtra &tr = seqExtra.tracks[instrument];
+    uint8_t subIdx = tr.activeSub;
     if (subIdx >= SEQ_SUB_COUNT || muted_[instrument]) {
         return;
     }
@@ -147,28 +150,28 @@ void Sequencer::processSubTrack(int instrument) {
         return;
     }
     uint8_t div = getSubClockDiv(subIdx);
-    uint32_t elapsed = seqExtra.absTick - seqExtra.activeSubStartTick[instrument];
+    uint32_t elapsed = seqExtra.absTick - tr.activeSubStartTick;
     uint32_t divElapsed = (div > 1u) ? (elapsed / (uint32_t) div) : elapsed;
     uint16_t subTimer = (uint16_t) (divElapsed % (uint32_t) subLoopTicks);
     uint8_t curIdx = (uint8_t) (subTimer >> 4);
 
-    if (seqExtra.activeSubIndex[instrument] == curIdx) {
+    if (tr.activeSubIndex == curIdx) {
         return;
     }
-    seqExtra.activeSubIndex[instrument] = curIdx;
+    tr.activeSubIndex = curIdx;
 
     int subSeqSlot = NUMBER_OF_TIMBRES + subIdx; // stepNotes[6..11]
     uint16_t newUnique = stepNotes[subSeqSlot][curIdx].unique;
-    if (seqExtra.activeSubLastUnique[instrument] == newUnique && curIdx != 0) {
+    if (tr.activeSubLastUnique == newUnique && curIdx != 0) {
         return;
     }
-    seqExtra.activeSubLastUnique[instrument] = newUnique;
+    tr.activeSubLastUnique = newUnique;
 
     emitTrackNoteOff((uint8_t) instrument);
 
     uint8_t vel = stepNotes[subSeqSlot][curIdx].values[2];
     if (vel > 0) {
-        int8_t subTrp = seqExtra.activeSubTranspose[instrument];
+        int8_t subTrp = tr.activeSubTranspose;
         int emitted = 0;
         for (int n = 0; n < 5; n++) {
             uint8_t raw = stepNotes[subSeqSlot][curIdx].values[3 + n];
@@ -178,7 +181,7 @@ void Sequencer::processSubTrack(int instrument) {
             uint8_t pitch = applyTrackPitch((uint8_t) instrument, raw, subTrp);
             bool dup = false;
             for (int k = 0; k < emitted; k++) {
-                if (seqExtra.soundingNotes[instrument][k] == pitch) {
+                if (tr.soundingNotes[k] == pitch) {
                     dup = true;
                     break;
                 }
@@ -186,7 +189,7 @@ void Sequencer::processSubTrack(int instrument) {
             if (dup) {
                 continue;
             }
-            seqExtra.soundingNotes[instrument][emitted++] = pitch;
+            tr.soundingNotes[emitted++] = pitch;
             synth_->noteOnFromSequencer((uint8_t) instrument, (int16_t) pitch, vel);
         }
     }
@@ -198,7 +201,7 @@ void Sequencer::processSubTrack(int instrument) {
 
 uint8_t Sequencer::getSubSteps(int subIdx) const {
     if (subIdx < 0 || subIdx >= SEQ_SUB_COUNT) return 16;
-    uint8_t s = seqExtra.subSteps[subIdx];
+    uint8_t s = seqExtra.subs[subIdx].steps;
     return (s < 1u) ? 1u : ((s > 64u) ? 64u : s);
 }
 
@@ -206,12 +209,12 @@ void Sequencer::setSubSteps(int subIdx, uint8_t steps) {
     if (subIdx < 0 || subIdx >= SEQ_SUB_COUNT) return;
     if (steps < 1u) steps = 1u;
     if (steps > 64u) steps = 64u;
-    seqExtra.subSteps[subIdx] = steps;
+    seqExtra.subs[subIdx].steps = steps;
 }
 
 uint8_t Sequencer::getSubClockDiv(int subIdx) const {
     if (subIdx < 0 || subIdx >= SEQ_SUB_COUNT) return 1;
-    uint8_t d = seqExtra.subClockDiv[subIdx];
+    uint8_t d = seqExtra.subs[subIdx].clockDiv;
     return (d < 1u) ? 1u : ((d > 32u) ? 32u : d);
 }
 
@@ -219,44 +222,46 @@ void Sequencer::setSubClockDiv(int subIdx, uint8_t div) {
     if (subIdx < 0 || subIdx >= SEQ_SUB_COUNT) return;
     if (div < 1u) div = 1u;
     if (div > 32u) div = 32u;
-    seqExtra.subClockDiv[subIdx] = div;
+    seqExtra.subs[subIdx].clockDiv = div;
 }
 
 uint8_t Sequencer::getScaleRoot(uint8_t instrument) const {
     if (instrument >= NUMBER_OF_TIMBRES) return 0;
-    return ((seqExtra.trackScale[instrument] >> 4) & 0x0Fu) % 12u;
+    return ((seqExtra.tracks[instrument].trackScale >> 4) & 0x0Fu) % 12u;
 }
 
 void Sequencer::setScaleRoot(uint8_t instrument, uint8_t root) {
     if (instrument >= NUMBER_OF_TIMBRES) return;
-    uint8_t st = seqExtra.trackScale[instrument] & 0x0Fu;
+    uint8_t &packed = seqExtra.tracks[instrument].trackScale;
+    uint8_t st = packed & 0x0Fu;
     uint8_t next = (uint8_t) (((root % 12u) << 4) | st);
-    if (seqExtra.trackScale[instrument] != next) {
+    if (packed != next) {
         emitTrackNoteOff(instrument);
-        seqExtra.trackScale[instrument] = next;
+        packed = next;
     }
 }
 
 uint8_t Sequencer::getScaleType(uint8_t instrument) const {
     if (instrument >= NUMBER_OF_TIMBRES) return 0;
-    uint8_t st = seqExtra.trackScale[instrument] & 0x0Fu;
+    uint8_t st = seqExtra.tracks[instrument].trackScale & 0x0Fu;
     return (st < SEQ_SCALE_COUNT) ? st : 0;
 }
 
 void Sequencer::setScaleType(uint8_t instrument, uint8_t type) {
     if (instrument >= NUMBER_OF_TIMBRES) return;
-    uint8_t root = ((seqExtra.trackScale[instrument] >> 4) & 0x0Fu) % 12u;
+    uint8_t &packed = seqExtra.tracks[instrument].trackScale;
+    uint8_t root = ((packed >> 4) & 0x0Fu) % 12u;
     uint8_t st = (type < SEQ_SCALE_COUNT) ? type : 0;
     uint8_t next = (uint8_t) ((root << 4) | st);
-    if (seqExtra.trackScale[instrument] != next) {
+    if (packed != next) {
         emitTrackNoteOff(instrument);
-        seqExtra.trackScale[instrument] = next;
+        packed = next;
     }
 }
 
 uint8_t Sequencer::getTrackScalePacked(uint8_t instrument) const {
     if (instrument >= NUMBER_OF_TIMBRES) return 0;
-    return seqExtra.trackScale[instrument];
+    return seqExtra.tracks[instrument].trackScale;
 }
 
 void Sequencer::setTrackScalePacked(uint8_t instrument, uint8_t packed) {
@@ -264,7 +269,7 @@ void Sequencer::setTrackScalePacked(uint8_t instrument, uint8_t packed) {
     uint8_t root = ((packed >> 4) & 0x0Fu) % 12u;
     uint8_t st = packed & 0x0Fu;
     if (st >= SEQ_SCALE_COUNT) st = 0;
-    seqExtra.trackScale[instrument] = (uint8_t) ((root << 4) | st);
+    seqExtra.tracks[instrument].trackScale = (uint8_t) ((root << 4) | st);
 }
 
 // ---------------------------------------------------------------------------
@@ -404,7 +409,7 @@ void Sequencer::shiftSlotVelocity(int seqSlot, int uidIdx, int stepCursor, int s
 // ---------------------------------------------------------------------------
 
 void Sequencer::setInstrumentStepSeq(int instrument, int index) {
-    seqExtra.activeSub[instrument] = 0xFFu;
+    seqExtra.tracks[instrument].activeSub = 0xFFu;
     emitTrackNoteOff((uint8_t) instrument);
     instrumentStepSeq_[instrument] = (uint8_t) index;
 }
@@ -418,7 +423,7 @@ void Sequencer::stepClearPart(int instrument, int stepCursor, int stepSize) {
     clearPartInSlot(seqNumber, instrument, stepCursor, stepSize);
     if (!stepTrackHasAnyNote(seqNumber)) {
         stepActivated_[seqNumber] = false;
-        seqExtra.activeSub[instrument] = 0xFFu;
+        seqExtra.tracks[instrument].activeSub = 0xFFu;
         emitTrackNoteOff((uint8_t) instrument);
     }
 }
@@ -429,7 +434,7 @@ StepSeqValue* Sequencer::stepGetSequence(int instrument) {
 
 void Sequencer::stepClearAll(int instrument) {
     int seqNumber = instrumentStepSeq_[instrument];
-    seqExtra.activeSub[instrument] = 0xFFu;
+    seqExtra.tracks[instrument].activeSub = 0xFFu;
     emitTrackNoteOff((uint8_t) instrument);
     for (int s = 0; s < 256; s++) {
         stepNotes[seqNumber][s].full = 0;
@@ -586,7 +591,7 @@ void Sequencer::subClearAll(int subIdx) {
         stepNotes[slot][s].full = 0;
     }
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        if (seqExtra.activeSub[t] == (uint8_t) subIdx) {
+        if (seqExtra.tracks[t].activeSub == (uint8_t) subIdx) {
             emitTrackNoteOff((uint8_t) t);
         }
     }
@@ -688,7 +693,7 @@ void Sequencer::changeStepNoteSlot(int instrument, int subIdx, int stepCursor, i
             stepActivated_[seqSlot] = true;
         } else if (!anyNoteLeft && !stepTrackHasAnyNote(seqSlot)) {
             stepActivated_[seqSlot] = false;
-            seqExtra.activeSub[instrument] = 0xFFu;
+            seqExtra.tracks[instrument].activeSub = 0xFFu;
             emitTrackNoteOff((uint8_t) instrument);
         }
     }

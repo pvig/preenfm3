@@ -174,6 +174,9 @@ void FMDisplay3::newMixerValueFromExternal(int timbre, int mixerValueType, float
  */
 
 void FMDisplay3::newSynthMode(FullState *fullState) {
+    endRefreshStatus_ = 0;
+    tft_->clearActions();
+    tft_->restartRefreshTft();
 
     switch (fullState->synthMode) {
         case SYNTH_MODE_MIXER:

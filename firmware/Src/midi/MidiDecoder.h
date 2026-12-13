@@ -325,7 +325,7 @@ public:
 
     // Some actions must not be called from the audio thread
     void processAsyncActions();
-    void applyCCFromSequencer(uint8_t timbre, uint8_t cc, uint8_t value);
+    void applyCCFromSequencer(uint8_t timbre, uint8_t cc, uint8_t value, uint8_t voiceDebounceBlocks = 0);
     bool applyMatrixCCFloatFromSequencer(uint8_t timbre, uint8_t cc, float normValue);
 private:
     void controlChange(int timbre, MidiEvent& midiEvent, bool allowNrpnDump, bool fromSequencer);

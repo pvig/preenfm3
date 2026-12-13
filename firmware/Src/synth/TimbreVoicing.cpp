@@ -1474,7 +1474,7 @@ void Timbre::reconcileCounterpointDirectNotes() {
     }
 }
 
-void Timbre::updateCounterpointMode() {
+void Timbre::updateCounterpointMode(uint8_t debounceBlocks) {
     CounterpointTimbreState &cpt = cptTimbreBus[timbreNumber_];
     cpt.reconcileDebounceBlocks = 0;
     cpt.reconcileIsAttack = 0;
@@ -1484,6 +1484,10 @@ void Timbre::updateCounterpointMode() {
     cpt.lastOutputNote = 0;
     if (params_.engineArp1.clock == 0.0f && held_note_stack_.size() > 0) {
         cpt.reconcileIsAttack = 1;
-        reconcileCounterpointDirectNotes();
+        if (debounceBlocks > 0) {
+            cpt.reconcileDebounceBlocks = debounceBlocks;
+        } else {
+            reconcileCounterpointDirectNotes();
+        }
     }
 }

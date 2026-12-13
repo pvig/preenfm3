@@ -202,8 +202,8 @@ void preenfm3Loop() {
         previousCpuUsage = 101;
     }
 
-    if (fmDisplay3.needRefresh() && tft.getNumberOfPendingActions() < 100) {
-        while (fmDisplay3.needRefresh() && tft.getNumberOfPendingActions() < 100) {
+    if (fmDisplay3.needRefresh() && tft.getNumberOfPendingActions() < 48) {
+        while (fmDisplay3.needRefresh() && tft.getNumberOfPendingActions() < 48) {
             fmDisplay3.refreshAllScreenByStep();
         }
     }

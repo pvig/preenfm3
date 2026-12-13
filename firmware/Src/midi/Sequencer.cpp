@@ -69,7 +69,7 @@ void Sequencer::rewind() {
     current16bitTimer_ = 0;
     midiClockTimer_ = 0;
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
-        seqExtra.activeSub[i] = 0xFFu;
+        seqExtra.tracks[i].activeSub = 0xFFu;
         emitTrackNoteOff((uint8_t) i);
         lastInstrument16bitTimer_[i] = 0;
         nextActionTimerOutOfSync_[i] = true;
@@ -117,8 +117,8 @@ void Sequencer::reset(bool synthNoteOff) {
         for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
             stepUniqueValue_[i] = 1;
             transpose_[i] = 0;
-            seqExtra.keyTransposeEnabled[i] = 0;
-            seqExtra.trackScale[i] = 0;
+            seqExtra.tracks[i].keyTransposeEnabled = 0;
+            seqExtra.tracks[i].trackScale = 0;
         }
     }
 
@@ -166,7 +166,7 @@ uint8_t Sequencer::getMotionSteps(int instrument) const {
     if (instrument < 0 || instrument >= NUMBER_OF_TIMBRES) {
         return 0;
     }
-    return seqExtra.motionSteps[instrument];
+    return seqExtra.tracks[instrument].motionSteps;
 }
 
 void Sequencer::setMotionSteps(int instrument, uint8_t steps) {
@@ -174,8 +174,9 @@ void Sequencer::setMotionSteps(int instrument, uint8_t steps) {
         return;
     }
     if (steps > 64) steps = 64;
-    seqExtra.motionSteps[instrument] = steps;
-    seqExtra.motionCursorOutOfSync[instrument] = 1;
+    SeqTrackExtra &tr = seqExtra.tracks[instrument];
+    tr.motionSteps = steps;
+    tr.motionCursorOutOfSync = 1;
     for (int i = 0; i < MOTION_MAX_PLAY_SLOTS; ++i) {
         if (seqExtra.playSlots[i].active && seqExtra.playSlots[i].instrument == (uint8_t) instrument) {
             seqExtra.playSlots[i].active = 0;
@@ -187,7 +188,7 @@ uint8_t Sequencer::getNoteClockDiv(int instrument) const {
     if (instrument < 0 || instrument >= NUMBER_OF_TIMBRES) {
         return 1;
     }
-    uint8_t d = seqExtra.noteClockDiv[instrument];
+    uint8_t d = seqExtra.tracks[instrument].noteClockDiv;
     return (d < 1u) ? 1u : ((d > 32u) ? 32u : d);
 }
 
@@ -197,10 +198,11 @@ void Sequencer::setNoteClockDiv(int instrument, uint8_t div) {
     }
     if (div < 1u) div = 1u;
     if (div > 32u) div = 32u;
-    seqExtra.noteClockDiv[instrument] = div;
+    SeqTrackExtra &tr = seqExtra.tracks[instrument];
+    tr.noteClockDiv = div;
     nextActionTimerOutOfSync_[instrument] = true;
-    if (seqExtra.motionClockDiv[instrument] == 0) {
-        seqExtra.motionCursorOutOfSync[instrument] = 1;
+    if (tr.motionClockDiv == 0) {
+        tr.motionCursorOutOfSync = 1;
         for (int i = 0; i < MOTION_MAX_PLAY_SLOTS; ++i) {
             if (seqExtra.playSlots[i].active && seqExtra.playSlots[i].instrument == (uint8_t) instrument) {
                 seqExtra.playSlots[i].active = 0;
@@ -213,7 +215,7 @@ uint8_t Sequencer::getMotionClockDiv(int instrument) const {
     if (instrument < 0 || instrument >= NUMBER_OF_TIMBRES) {
         return 0;
     }
-    return seqExtra.motionClockDiv[instrument];
+    return seqExtra.tracks[instrument].motionClockDiv;
 }
 
 void Sequencer::setMotionClockDiv(int instrument, uint8_t div) {
@@ -221,8 +223,9 @@ void Sequencer::setMotionClockDiv(int instrument, uint8_t div) {
         return;
     }
     if (div > 32u) div = 32u;
-    seqExtra.motionClockDiv[instrument] = div;
-    seqExtra.motionCursorOutOfSync[instrument] = 1;
+    SeqTrackExtra &tr = seqExtra.tracks[instrument];
+    tr.motionClockDiv = div;
+    tr.motionCursorOutOfSync = 1;
     for (int i = 0; i < MOTION_MAX_PLAY_SLOTS; ++i) {
         if (seqExtra.playSlots[i].active && seqExtra.playSlots[i].instrument == (uint8_t) instrument) {
             seqExtra.playSlots[i].active = 0;
@@ -245,13 +248,13 @@ uint16_t Sequencer::getMotionTimerLen(uint8_t instrument) const {
     if (instrument >= NUMBER_OF_TIMBRES) {
         return 1024;
     }
-    uint8_t ms = seqExtra.motionSteps[instrument];
+    uint8_t ms = seqExtra.tracks[instrument].motionSteps;
     return (ms == 0) ? getInstrumentTimerLen(instrument) : (uint16_t) ((uint16_t) ms * 64u);
 }
 
 uint16_t Sequencer::getMotionTimerNow(uint8_t instrument) const {
     uint16_t mLen = getMotionTimerLen(instrument);
-    uint8_t md = (instrument < NUMBER_OF_TIMBRES) ? seqExtra.motionClockDiv[instrument] : 0;
+    uint8_t md = (instrument < NUMBER_OF_TIMBRES) ? seqExtra.tracks[instrument].motionClockDiv : 0;
     uint8_t div = (md == 0) ? getNoteClockDiv(instrument) : md;
     if (div < 1u) div = 1u;
     uint32_t divTick = (div > 1u) ? (seqExtra.absTick / (uint32_t) div) : seqExtra.absTick;
@@ -270,7 +273,7 @@ bool Sequencer::setSeqActivated(uint8_t instrument) {
 void Sequencer::setMuted(uint8_t instrument, bool mute) {
     muted_[instrument] = mute;
     if (mute) {
-        seqExtra.activeSub[instrument] = 0xFFu;
+        seqExtra.tracks[instrument].activeSub = 0xFFu;
         resetMotionInstrument(instrument, true);
         emitTrackNoteOff(instrument);
     }
@@ -278,7 +281,7 @@ void Sequencer::setMuted(uint8_t instrument, bool mute) {
 
 void Sequencer::toggleMuted(uint8_t instrument) {
     if (!muted_[instrument]) {
-        seqExtra.activeSub[instrument] = 0xFFu;
+        seqExtra.tracks[instrument].activeSub = 0xFFu;
         resetMotionInstrument(instrument, true);
         emitTrackNoteOff(instrument);
     }
@@ -293,23 +296,24 @@ void Sequencer::setTranspose(uint8_t instrument, int16_t newValue) {
 }
 
 bool Sequencer::isKeyTranspose(uint8_t instrument) const {
-    return (instrument < NUMBER_OF_TIMBRES) && (seqExtra.keyTransposeEnabled[instrument] != 0);
+    return (instrument < NUMBER_OF_TIMBRES) && (seqExtra.tracks[instrument].keyTransposeEnabled != 0);
 }
 
 void Sequencer::setKeyTranspose(uint8_t instrument, bool enable) {
     if (instrument < NUMBER_OF_TIMBRES) {
-        seqExtra.keyTransposeEnabled[instrument] = enable ? 1u : 0u;
+        seqExtra.tracks[instrument].keyTransposeEnabled = enable ? 1u : 0u;
     }
 }
 
 void Sequencer::toggleKeyTranspose(uint8_t instrument) {
     if (instrument < NUMBER_OF_TIMBRES) {
-        seqExtra.keyTransposeEnabled[instrument] = seqExtra.keyTransposeEnabled[instrument] ? 0u : 1u;
+        uint8_t &en = seqExtra.tracks[instrument].keyTransposeEnabled;
+        en = en ? 0u : 1u;
     }
 }
 
 bool Sequencer::handleKeyTransposeNote(uint8_t instrument, uint8_t note, bool isNoteOn) {
-    if (instrument >= NUMBER_OF_TIMBRES || seqExtra.keyTransposeEnabled[instrument] == 0) {
+    if (instrument >= NUMBER_OF_TIMBRES || seqExtra.tracks[instrument].keyTransposeEnabled == 0) {
         return false;
     }
     if (!running_ || stepMode_ || recording_[instrument] || precount_ > 0.0f) {
@@ -358,7 +362,7 @@ void Sequencer::stop() {
     flushMotionRecorders(true);
     running_ = false;
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
-        seqExtra.activeSub[i] = 0xFFu;
+        seqExtra.tracks[i].activeSub = 0xFFu;
         emitTrackNoteOff((uint8_t) i);
         resetMotionInstrument((uint8_t) i, true);
         synth_->stopArpegiator(i);
@@ -520,7 +524,7 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
         }
 
         // Process active Hyperstep (Sub 1..6) on its own independent clock divider
-        if (seqExtra.activeSub[i] < SEQ_SUB_COUNT) {
+        if (seqExtra.tracks[i].activeSub < SEQ_SUB_COUNT) {
             processSubTrack(i);
         }
 

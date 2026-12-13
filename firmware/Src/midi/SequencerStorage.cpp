@@ -156,7 +156,7 @@ void Sequencer::setFullState(uint8_t* buffer) {
         nextActionTimerOutOfSync_[t] = true;
         instrumentStepIndex_[t] = 255;
         instrumentStepLastUnique_[t] = 0;
-        seqExtra.activeSub[t] = 0xFFu;
+        seqExtra.tracks[t].activeSub = 0xFFu;
     }
     seqExtra.freeListDirty = 1;
     markMotionCursorsOutOfSync();
