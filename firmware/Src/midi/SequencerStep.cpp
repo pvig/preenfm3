@@ -433,17 +433,29 @@ void Sequencer::applySceneNow(uint8_t idx) {
     seqExtra.pendingScene = 0xFFu;
 }
 
-void Sequencer::recallScene(uint8_t idx) {
+void Sequencer::recallScene(uint8_t idx, bool fromMidi) {
     if (idx >= SEQ_SCENE_COUNT) return;
     if (seqExtra.scenes[idx].valid == 0) {
-        // Recalling an empty scene snapshots current live state into it for instant workflow
+        if (fromMidi) {
+            return;
+        }
+        // Recalling an empty scene from UI snapshots current live state into it
         storeCurrentToScene(idx);
+        if (synth_ != 0) {
+            synth_->sendMidiCCOut(114u, idx);
+        }
+        return;
+    }
+    if (fromMidi && seqExtra.activeScene == idx && seqExtra.pendingScene == 0xFFu) {
         return;
     }
     if (!running_ || seqExtra.sceneSyncMode == 0u) {
         applySceneNow(idx);
     } else {
         seqExtra.pendingScene = idx;
+    }
+    if (!fromMidi && synth_ != 0) {
+        synth_->sendMidiCCOut(114u, idx);
     }
 }
 

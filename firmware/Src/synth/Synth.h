@@ -58,6 +58,7 @@ public:
     void noteOffFromSequencer(uint8_t timbre, int16_t note);
     void ccFromSequencer(uint8_t timbre, uint8_t cc, uint8_t value);
     bool ccFloatFromSequencer(uint8_t timbre, uint8_t cc, float normValue);
+    void sendMidiCCOut(uint8_t cc, uint8_t value);
     void stopArpegiator(int timbre);
     void allNoteOff(int timbre);
     void allNoteOffQuick(int timbre);

@@ -592,6 +592,12 @@ void Sequencer::setNewSeqValueFromMidi(uint8_t timbre, uint8_t seqValue, uint8_t
     case SEQ_VALUE_TRANSPOSE:
         setTranspose(timbre, newValue - 64);
         break;
+    case SEQ_VALUE_SCENE: {
+        uint8_t idx = (newValue < SEQ_SCENE_COUNT) ? newValue : (uint8_t) ((newValue * SEQ_SCENE_COUNT) / 128u);
+        if (idx >= SEQ_SCENE_COUNT) idx = (uint8_t) (SEQ_SCENE_COUNT - 1u);
+        recallScene(idx, true);
+        break;
+    }
     }
     displaySequencer_->sequencerWasUpdated(timbre, seqValue, newValue);
 }

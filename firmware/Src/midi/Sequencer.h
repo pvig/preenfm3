@@ -240,7 +240,7 @@ public:
     bool    isSceneValid(uint8_t idx) const;
     void    getSceneParams(uint8_t idx, uint8_t &scalePacked, int8_t &trp, uint8_t &swing, uint8_t &velPct, uint8_t &tempoRatio, uint8_t &muteMask) const;
     void    storeCurrentToScene(uint8_t idx);
-    void    recallScene(uint8_t idx);
+    void    recallScene(uint8_t idx, bool fromMidi = false);
 
     bool isExternalClockEnabled() {
         return externalClock_;

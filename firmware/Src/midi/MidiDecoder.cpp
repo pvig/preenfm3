@@ -987,6 +987,9 @@ void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent, bool allowNrpn
         case CC_SEQ_SET_SEQUENCE:
             this->synth->setNewSeqValueFromMidi(timbre, SEQ_VALUE_SEQUENCE_NUMBER, midiEvent.value[1]);
             break;
+        case CC_SEQ_SCENE:
+            this->synth->setNewSeqValueFromMidi(timbre, SEQ_VALUE_SCENE, midiEvent.value[1]);
+            break;
 
         }
     }
@@ -1405,6 +1408,27 @@ void MidiDecoder::decodeNrpn(int timbre, int midiChannel, bool allowDump) {
 void MidiDecoder::newParamValueFromExternal(int timbre, int currentrow, int encoder, ParameterDisplay* param, float oldValue,
         float newValue) {
     // Nothing to do
+}
+
+void MidiDecoder::sendGlobalMidiCCOut(uint8_t ccNum, uint8_t value) {
+    if (this->synthState_->fullState.midiConfigValue[MIDICONFIG_SENDS] == 0) {
+        return;
+    }
+    int channel = this->synthState_->mixerState.globalChannel_ - 1;
+    if (channel < 0) {
+        channel = this->synthState_->mixerState.instrumentState_[this->synthState_->getCurrentTimbre()].midiChannel - 1;
+    }
+    if (channel < 0) {
+        channel = 0;
+    }
+    struct MidiEvent cc;
+    cc.eventType = MIDI_CONTROL_CHANGE;
+    cc.channel = (unsigned char) channel;
+    cc.value[0] = ccNum;
+    cc.value[1] = value;
+    writeMidiCCOut(&cc);
+    sendMidiDin5Out();
+    sendMidiUsbOut();
 }
 
 void MidiDecoder::newMixerValueFromExternal(int timbre, int mixerValueType, float oldValue, float newValue) {

@@ -725,5 +725,16 @@ void FMDisplaySequencer::sequencerWasUpdated(uint8_t timbre, uint8_t seqValue, u
                 refreshAllInstruments();
             }
             break;
+        case SEQ_VALUE_SCENE:
+            if (seqMode_ == SEQ_MODE_SCENE) {
+                seqDrawHeaderScale(tft_, sequencer_);
+                refresh(14, 3);
+            } else {
+                refresh(19, 19);
+                if (seqMode_ == SEQ_MODE_NORMAL || seqMode_ == SEQ_MODE_MUTE) {
+                    refreshAllInstruments();
+                }
+            }
+            break;
     }
 }

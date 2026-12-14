@@ -204,6 +204,10 @@ bool Synth::ccFloatFromSequencer(uint8_t timbre, uint8_t cc, float normValue) {
     return midiDecoder.applyMatrixCCFloatFromSequencer(timbre, cc, normValue);
 }
 
+void Synth::sendMidiCCOut(uint8_t cc, uint8_t value) {
+    midiDecoder.sendGlobalMidiCCOut(cc, value);
+}
+
 void Synth::midiClockContinue(int songPosition, bool tellSequencer) {
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         timbres_[t].midiClockContinue(songPosition);

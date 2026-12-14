@@ -216,6 +216,11 @@ enum AllControlChange {
     CC_OSC4_WARP             = 111,
     CC_OSC5_WARP             = 112,
     CC_OSC6_WARP             = 113,
+    
+    // ------------------------------------------------------------------------
+    // Performance Scene selection (114)
+    // ------------------------------------------------------------------------
+    CC_SEQ_SCENE             = 114,
 
     // ------------------------------------------------------------------------
     // Performance Matrix Sources & Current Instrument (115 - 119)
@@ -327,6 +332,7 @@ public:
     void processAsyncActions();
     void applyCCFromSequencer(uint8_t timbre, uint8_t cc, uint8_t value, uint8_t voiceDebounceBlocks = 0);
     bool applyMatrixCCFloatFromSequencer(uint8_t timbre, uint8_t cc, float normValue);
+    void sendGlobalMidiCCOut(uint8_t ccNum, uint8_t value);
 private:
     void controlChange(int timbre, MidiEvent& midiEvent, bool allowNrpnDump, bool fromSequencer);
     uint8_t analyseSysexBuffer(uint8_t *sysexBuffer, uint16_t size);
