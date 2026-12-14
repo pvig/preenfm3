@@ -133,6 +133,7 @@ void Sequencer::reset(bool synthNoteOff) {
             for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
                 seqExtra.scenes[sc].roles[t] = 0;
             }
+            seqExtra.scenes[sc].hasArp = 0;
             seqExtra.scenes[sc].valid = 0;
         }
         for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {

@@ -70,7 +70,9 @@ struct SeqSubExtra {
     uint8_t  clockDiv;             // 1..32 clock divider
 };
 
-// Global performance scene (13 bytes/scene in .ram_d3)
+#define SEQ_SCENE_ARP_PARAMS   7
+
+// Global performance scene (56 bytes/scene in .ram_d3)
 struct SeqScene {
     uint8_t scalePacked;           // M8 nibble packing: high = root 0..11, low = scaleType 0..9
     int8_t  transpose;             // -24..+24 semitones
@@ -79,6 +81,8 @@ struct SeqScene {
     uint8_t tempoRatio;            // 0=/2, 1=x1, 2=x2
     uint8_t muteMask;              // 6-bit track mute mask (bit t = 1 => track t muted)
     uint8_t roles[NUMBER_OF_TIMBRES]; // Voice Role (cptPart) snapshot for timbres 0..5
+    uint8_t hasArp;                // 1 if arp[][] snapshot was captured (Arp in Preset == No)
+    uint8_t arp[NUMBER_OF_TIMBRES][SEQ_SCENE_ARP_PARAMS]; // [clock, dir, oct, pat, div, dur, latch]
     uint8_t valid;                 // 0 = empty, 1 = stored
 };
 

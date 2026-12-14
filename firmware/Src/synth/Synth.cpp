@@ -208,6 +208,37 @@ void Synth::sendMidiCCOut(uint8_t cc, uint8_t value) {
     midiDecoder.sendGlobalMidiCCOut(cc, value);
 }
 
+bool Synth::isArpDetached() const {
+    return (synthState_ != 0 && synthState_->fullState.midiConfigValue[MIDICONFIG_ARPEGGIATOR_IN_PRESET] == 0);
+}
+
+void Synth::getTimbreArpState(uint8_t timbre, uint8_t out[7]) {
+    if (timbre >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    const OneSynthParams *p = timbres_[timbre].getParamRaw();
+    out[0] = (uint8_t) (p->engineArp1.clock + 0.5f);
+    out[1] = (uint8_t) (p->engineArp1.direction + 0.5f);
+    out[2] = (uint8_t) (p->engineArp1.octave + 0.5f);
+    out[3] = (uint8_t) (p->engineArp2.pattern + 0.5f);
+    out[4] = (uint8_t) (p->engineArp2.division + 0.5f);
+    out[5] = (uint8_t) (p->engineArp2.duration + 0.5f);
+    out[6] = (uint8_t) (p->engineArp2.latche + 0.5f);
+}
+
+void Synth::setTimbreArpState(uint8_t timbre, const uint8_t in[7]) {
+    if (timbre >= NUMBER_OF_TIMBRES || !isArpDetached()) {
+        return;
+    }
+    setNewValueFromMidi(timbre, ROW_ARPEGGIATOR1, ENCODER_ARPEGGIATOR_CLOCK, (float) in[0]);
+    setNewValueFromMidi(timbre, ROW_ARPEGGIATOR1, ENCODER_ARPEGGIATOR_DIRECTION, (float) in[1]);
+    setNewValueFromMidi(timbre, ROW_ARPEGGIATOR1, ENCODER_ARPEGGIATOR_OCTAVE, (float) in[2]);
+    setNewValueFromMidi(timbre, ROW_ARPEGGIATOR2, ENCODER_ARPEGGIATOR_PATTERN, (float) in[3]);
+    setNewValueFromMidi(timbre, ROW_ARPEGGIATOR2, ENCODER_ARPEGGIATOR_DIVISION, (float) in[4]);
+    setNewValueFromMidi(timbre, ROW_ARPEGGIATOR2, ENCODER_ARPEGGIATOR_DURATION, (float) in[5]);
+    setNewValueFromMidi(timbre, ROW_ARPEGGIATOR2, ENCODER_ARPEGGIATOR_LATCH, (float) in[6]);
+}
+
 void Synth::midiClockContinue(int songPosition, bool tellSequencer) {
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         timbres_[t].midiClockContinue(songPosition);

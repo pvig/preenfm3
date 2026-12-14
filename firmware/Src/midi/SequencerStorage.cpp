@@ -75,6 +75,12 @@ void Sequencer::getFullDefaultState(uint8_t* buffer, uint32_t *size, uint8_t seq
         for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
             buffer[index++] = 0; // voiceRole (All)
         }
+        buffer[index++] = 0;   // hasArp
+        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+            for (int p = 0; p < SEQ_SCENE_ARP_PARAMS; p++) {
+                buffer[index++] = 0;
+            }
+        }
         buffer[index++] = 0;   // valid
     }
 
@@ -147,6 +153,12 @@ void Sequencer::getFullState(uint8_t* buffer, uint32_t *size) {
         for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
             buffer[index++] = s.roles[t];
         }
+        buffer[index++] = s.hasArp ? 1 : 0;
+        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+            for (int p = 0; p < SEQ_SCENE_ARP_PARAMS; p++) {
+                buffer[index++] = s.arp[t][p];
+            }
+        }
         buffer[index++] = s.valid ? 1 : 0;
     }
 
@@ -176,6 +188,7 @@ void Sequencer::setFullState(uint8_t* buffer) {
         for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
             seqExtra.scenes[sc].roles[t] = 0;
         }
+        seqExtra.scenes[sc].hasArp = 0;
         seqExtra.scenes[sc].valid = 0;
     }
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
@@ -351,6 +364,12 @@ void Sequencer::loadStateVersion3(uint8_t* buffer) {
         s.muteMask = buffer[index++];
         for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
             s.roles[t] = buffer[index++];
+        }
+        s.hasArp = (buffer[index++] != 0) ? 1u : 0u;
+        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+            for (int p = 0; p < SEQ_SCENE_ARP_PARAMS; p++) {
+                s.arp[t][p] = buffer[index++];
+            }
         }
         s.valid = (buffer[index++] != 0) ? 1u : 0u;
     }

@@ -59,6 +59,9 @@ public:
     void ccFromSequencer(uint8_t timbre, uint8_t cc, uint8_t value);
     bool ccFloatFromSequencer(uint8_t timbre, uint8_t cc, float normValue);
     void sendMidiCCOut(uint8_t cc, uint8_t value);
+    bool isArpDetached() const;
+    void getTimbreArpState(uint8_t timbre, uint8_t out[7]);
+    void setTimbreArpState(uint8_t timbre, const uint8_t in[7]);
     void stopArpegiator(int timbre);
     void allNoteOff(int timbre);
     void allNoteOffQuick(int timbre);

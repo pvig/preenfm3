@@ -398,11 +398,16 @@ void Sequencer::storeCurrentToScene(uint8_t idx) {
     sc.velPct = getGlobalVelPct();
     sc.tempoRatio = getGlobalTempoRatio();
     uint8_t mMask = 0;
+    bool captureArp = (synth_ != 0 && synth_->isArpDetached());
+    sc.hasArp = captureArp ? 1u : 0u;
     for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
         if (muted_[t]) {
             mMask |= (uint8_t) (1u << t);
         }
         sc.roles[t] = (synth_ != 0) ? synth_->getTimbre(t)->getCptPartMode() : 0u;
+        if (captureArp) {
+            synth_->getTimbreArpState((uint8_t) t, sc.arp[t]);
+        }
     }
     sc.muteMask = mMask;
     sc.valid = 1;
@@ -419,6 +424,7 @@ void Sequencer::applySceneNow(uint8_t idx) {
         setGlobalSwing(sc.swing);
         setGlobalVelPct(sc.velPct);
         setGlobalTempoRatio(sc.tempoRatio);
+        bool applyArp = (sc.hasArp != 0 && synth_ != 0 && synth_->isArpDetached());
         for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
             bool targetMute = ((sc.muteMask & (1u << t)) != 0);
             if (muted_[t] != targetMute) {
@@ -426,6 +432,9 @@ void Sequencer::applySceneNow(uint8_t idx) {
             }
             if (synth_ != 0) {
                 synth_->ccFromSequencer((uint8_t) t, SEQ_CC_VOICE_ROLE, sc.roles[t]);
+            }
+            if (applyArp) {
+                synth_->setTimbreArpState((uint8_t) t, sc.arp[t]);
             }
         }
     }
