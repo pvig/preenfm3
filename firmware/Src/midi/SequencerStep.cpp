@@ -303,6 +303,16 @@ void Sequencer::setTrackHarmFollow(uint8_t instrument, bool enable) {
     seqExtra.tracks[instrument].harmFollow = enable ? 1u : 0u;
 }
 
+bool Sequencer::isTrackSceneFollow(uint8_t instrument) const {
+    if (instrument >= NUMBER_OF_TIMBRES) return true;
+    return seqExtra.tracks[instrument].sceneFollow != 0;
+}
+
+void Sequencer::setTrackSceneFollow(uint8_t instrument, bool enable) {
+    if (instrument >= NUMBER_OF_TIMBRES) return;
+    seqExtra.tracks[instrument].sceneFollow = enable ? 1u : 0u;
+}
+
 // ---------------------------------------------------------------------------
 // Global Performance Modifiers & Scenes (0 bytes DTCMRAM — .ram_d3)
 // ---------------------------------------------------------------------------
@@ -401,6 +411,14 @@ void Sequencer::storeCurrentToScene(uint8_t idx) {
     bool captureArp = (synth_ != 0 && synth_->isArpDetached());
     sc.hasArp = captureArp ? 1u : 0u;
     for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+        if (!isTrackSceneFollow((uint8_t) t) || (synth_ != 0 && !synth_->isTimbreActive((uint8_t) t))) {
+            mMask |= (uint8_t) (1u << t);
+            sc.roles[t] = 0u;
+            for (int p = 0; p < SEQ_SCENE_ARP_PARAMS; ++p) {
+                sc.arp[t][p] = 0u;
+            }
+            continue;
+        }
         if (muted_[t]) {
             mMask |= (uint8_t) (1u << t);
         }
@@ -415,20 +433,27 @@ void Sequencer::storeCurrentToScene(uint8_t idx) {
     seqExtra.pendingScene = 0xFFu;
 }
 
-void Sequencer::applySceneNow(uint8_t idx) {
+void Sequencer::applySceneNow(uint8_t idx, bool synthOnly) {
     if (idx >= SEQ_SCENE_COUNT) return;
     const SeqScene &sc = seqExtra.scenes[idx];
     if (sc.valid != 0) {
-        setGlobalScalePacked(sc.scalePacked);
-        setGlobalTranspose(sc.transpose);
-        setGlobalSwing(sc.swing);
-        setGlobalVelPct(sc.velPct);
-        setGlobalTempoRatio(sc.tempoRatio);
+        if (!synthOnly) {
+            setGlobalScalePacked(sc.scalePacked);
+            setGlobalTranspose(sc.transpose);
+            setGlobalSwing(sc.swing);
+            setGlobalVelPct(sc.velPct);
+            setGlobalTempoRatio(sc.tempoRatio);
+        }
         bool applyArp = (sc.hasArp != 0 && synth_ != 0 && synth_->isArpDetached());
         for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
-            bool targetMute = ((sc.muteMask & (1u << t)) != 0);
-            if (muted_[t] != targetMute) {
-                setMuted((uint8_t) t, targetMute);
+            if (!isTrackSceneFollow((uint8_t) t) || (synth_ != 0 && !synth_->isTimbreActive((uint8_t) t))) {
+                continue;
+            }
+            if (!synthOnly) {
+                bool targetMute = ((sc.muteMask & (1u << t)) != 0);
+                if (muted_[t] != targetMute) {
+                    setMuted((uint8_t) t, targetMute);
+                }
             }
             if (synth_ != 0) {
                 synth_->ccFromSequencer((uint8_t) t, SEQ_CC_VOICE_ROLE, sc.roles[t]);

@@ -12,6 +12,7 @@ static void drawTrackBoxLabels(TftDisplay *tft) {
     tft->setCursorInPixel(166, Y_START_SEQ + 32); seqPrintSmallStr(tft, "KTrp");
     tft->setCursorInPixel(6,   Y_START_SEQ + 90); seqPrintSmallStr(tft, "CCLen");
     tft->setCursorInPixel(86,  Y_START_SEQ + 90); seqPrintSmallStr(tft, "Harm");
+    tft->setCursorInPixel(166, Y_START_SEQ + 90); seqPrintSmallStr(tft, "Scn");
 }
 
 static void drawTrackValNLen(TftDisplay *tft, Sequencer *seq, int instrument) {
@@ -75,6 +76,15 @@ static void drawTrackValHarm(TftDisplay *tft, Sequencer *seq, int instrument) {
     tft->print(follow ? "On" : "Off");
 }
 
+static void drawTrackValScn(TftDisplay *tft, Sequencer *seq, int instrument) {
+    bool follow = seq->isTrackSceneFollow((uint8_t) instrument);
+    tft->fillArea(166, Y_START_SEQ + 104, 68, 20, COLOR_BLACK);
+    tft->setCharBackgroundColor(COLOR_BLACK);
+    tft->setCursorInPixel(166, Y_START_SEQ + 104);
+    tft->setCharColor(follow ? COLOR_CYAN : COLOR_GRAY);
+    tft->print(follow ? "On" : "Off");
+}
+
 void FMDisplaySequencer::refreshPerfScreenByStep(int instrument, int &refreshStatus, int &endRefreshStatus) {
     if (seqMode_ == SEQ_MODE_NORMAL && seqUi.viewingTrack) {
         switch (refreshStatus) {
@@ -114,6 +124,7 @@ void FMDisplaySequencer::refreshPerfScreenByStep(int instrument, int &refreshSta
             case 13:
                 drawTrackValCCLen(tft_, sequencer_, instrument);
                 drawTrackValHarm(tft_, sequencer_, instrument);
+                drawTrackValScn(tft_, sequencer_, instrument);
                 break;
             case 12: {
                 // Bottom status strip
@@ -306,6 +317,15 @@ void FMDisplaySequencer::encoderTurnedPerf(int instrument, int encoder, int tick
                 }
                 break;
             }
+            case 5: { // Enc 6: Follow Scenes S1..S4 (On / Off — isolate live/drone tracks from scenes)
+                bool cur = sequencer_->isTrackSceneFollow((uint8_t) instrument);
+                bool next = (ticks > 0);
+                if (cur != next) {
+                    sequencer_->setTrackSceneFollow((uint8_t) instrument, next);
+                    drawTrackValScn(tft_, sequencer_, instrument);
+                }
+                break;
+            }
         }
         return;
     }
@@ -485,7 +505,7 @@ static void drawSceneValSpeed(TftDisplay *tft, Sequencer *seq) {
     tft->print(seqSpeedNames[rat <= 2 ? rat : 1]);
 }
 
-static void drawSceneCard(TftDisplay *tft, Sequencer *seq, uint8_t idx) {
+static void drawSceneCard(TftDisplay *tft, Sequencer *seq, SynthState *synthState, uint8_t idx) {
     int x = 6 + (int) idx * 58;
     int y = Y_START_SEQ + 98;
     bool valid = seq->isSceneValid(idx);
@@ -551,8 +571,11 @@ static void drawSceneCard(TftDisplay *tft, Sequencer *seq, uint8_t idx) {
         tft->printSmallChar('%');
     }
 
-    // Bottom strip: 6 track active/mute indicators
+    // Bottom strip: 6 track active/mute indicators (blank if 0 voices or Scn:Off, gray if muted, green if active)
     for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+        if (synthState->mixerState.instrumentState_[t].numberOfVoices == 0 || !seq->isTrackSceneFollow((uint8_t) t)) {
+            continue;
+        }
         bool isMuted = ((mMask & (1u << t)) != 0);
         tft->fillArea(x + 3 + t * 8, y + 57, 6, 4, isMuted ? COLOR_DARK_GRAY : COLOR_GREEN);
     }
@@ -591,12 +614,12 @@ void FMDisplaySequencer::refreshSceneScreenByStep(int &refreshStatus, int &endRe
             drawSceneValSpeed(tft_, sequencer_);
             break;
         case 12:
-            drawSceneCard(tft_, sequencer_, 0);
-            drawSceneCard(tft_, sequencer_, 1);
+            drawSceneCard(tft_, sequencer_, synthState_, 0);
+            drawSceneCard(tft_, sequencer_, synthState_, 1);
             break;
         case 11:
-            drawSceneCard(tft_, sequencer_, 2);
-            drawSceneCard(tft_, sequencer_, 3);
+            drawSceneCard(tft_, sequencer_, synthState_, 2);
+            drawSceneCard(tft_, sequencer_, synthState_, 3);
             seqUi.activeSceneCache = sequencer_->getActiveScene();
             seqUi.pendingSceneCache = sequencer_->getPendingScene();
             if (endRefreshStatus < 9) {

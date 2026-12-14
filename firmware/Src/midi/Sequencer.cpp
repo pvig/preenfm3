@@ -141,6 +141,7 @@ void Sequencer::reset(bool synthNoteOff) {
             transpose_[i] = 0;
             seqExtra.tracks[i].keyTransposeEnabled = 0;
             seqExtra.tracks[i].harmFollow = 1;
+            seqExtra.tracks[i].sceneFollow = 1;
         }
     }
 

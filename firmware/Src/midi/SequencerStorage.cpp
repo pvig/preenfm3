@@ -59,6 +59,9 @@ void Sequencer::getFullDefaultState(uint8_t* buffer, uint32_t *size, uint8_t seq
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         buffer[index++] = 1; // Harm follow On
     }
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        buffer[index++] = 1; // Scene follow On
+    }
     buffer[index++] = 0;      // globalTranspose
     buffer[index++] = 50;     // globalSwing (%)
     buffer[index++] = 100;    // globalVelPct (%)
@@ -136,6 +139,9 @@ void Sequencer::getFullState(uint8_t* buffer, uint32_t *size) {
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         buffer[index++] = isTrackHarmFollow((uint8_t) t) ? 1 : 0;
     }
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        buffer[index++] = isTrackSceneFollow((uint8_t) t) ? 1 : 0;
+    }
     buffer[index++] = (uint8_t) getGlobalTranspose();
     buffer[index++] = getGlobalSwing();
     buffer[index++] = getGlobalVelPct();
@@ -193,6 +199,7 @@ void Sequencer::setFullState(uint8_t* buffer) {
     }
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         setTrackHarmFollow((uint8_t) t, true);
+        setTrackSceneFollow((uint8_t) t, true);
         setKeyTranspose((uint8_t) t, false);
         transpose_[t] = 0;
     }
@@ -336,6 +343,9 @@ void Sequencer::loadStateVersion3(uint8_t* buffer) {
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         setTrackHarmFollow((uint8_t) t, buffer[index++] != 0);
     }
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        setTrackSceneFollow((uint8_t) t, buffer[index++] != 0);
+    }
     setGlobalTranspose((int8_t) buffer[index++]);
     setGlobalSwing(buffer[index++]);
     setGlobalVelPct(buffer[index++]);
@@ -374,7 +384,7 @@ void Sequencer::loadStateVersion3(uint8_t* buffer) {
         s.valid = (buffer[index++] != 0) ? 1u : 0u;
     }
     if (seqExtra.activeScene < SEQ_SCENE_COUNT && seqExtra.scenes[seqExtra.activeScene].valid != 0) {
-        applySceneNow(seqExtra.activeScene);
+        applySceneNow(seqExtra.activeScene, true);
     }
 }
 

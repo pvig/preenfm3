@@ -232,6 +232,7 @@ static void resetTrackExtra(SeqTrackExtra &tr, int t, bool resetSettings) {
     if (resetSettings) {
         tr.motionSteps = 0;
         tr.harmFollow = 1;
+        tr.sceneFollow = 1;
     }
 }
 

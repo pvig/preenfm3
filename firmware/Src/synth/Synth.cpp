@@ -212,6 +212,11 @@ bool Synth::isArpDetached() const {
     return (synthState_ != 0 && synthState_->fullState.midiConfigValue[MIDICONFIG_ARPEGGIATOR_IN_PRESET] == 0);
 }
 
+bool Synth::isTimbreActive(uint8_t timbre) const {
+    return (timbre < NUMBER_OF_TIMBRES && synthState_ != 0
+            && synthState_->mixerState.instrumentState_[timbre].numberOfVoices > 0);
+}
+
 void Synth::getTimbreArpState(uint8_t timbre, uint8_t out[7]) {
     if (timbre >= NUMBER_OF_TIMBRES) {
         return;

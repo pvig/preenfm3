@@ -52,6 +52,7 @@ struct SeqTrackExtra {
     uint8_t  motionClockDiv;       // 0 = Sync to noteClockDiv, 1..32 = independent
     uint8_t  keyTransposeEnabled;  // 0/1 per track
     uint8_t  harmFollow;           // 1 = follows global scale/harmony (default), 0 = bypass (drums/perc)
+    uint8_t  sceneFollow;          // 1 = controlled by Scenes S1..S4 (mute/role/arp, default), 0 = independent
     uint8_t  motionSustainActive;
     uint8_t  motionCursorOutOfSync;
     uint8_t  activeSub;            // 0..5 or 0xFF (none)

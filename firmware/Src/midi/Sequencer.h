@@ -222,6 +222,8 @@ public:
     void setGlobalScalePacked(uint8_t packed);
     bool isTrackHarmFollow(uint8_t instrument) const;
     void setTrackHarmFollow(uint8_t instrument, bool enable);
+    bool isTrackSceneFollow(uint8_t instrument) const;
+    void setTrackSceneFollow(uint8_t instrument, bool enable);
 
     // Global performance modifiers & scenes (0 bytes DTCMRAM — stored in .ram_d3)
     int8_t  getGlobalTranspose() const;
@@ -309,7 +311,7 @@ private:
     void loadStateVersion1(uint8_t* buffer);
     void loadStateVersion2(uint8_t* buffer);
     void loadStateVersion3(uint8_t* buffer);
-    void applySceneNow(uint8_t idx);
+    void applySceneNow(uint8_t idx, bool synthOnly = false);
     bool recordNotesToSlot(int seqSlot, int uidIdx, bool isSub, int stepCursor, int stepSize);
     void clearPartInSlot(int seqSlot, int uidIdx, int stepCursor, int stepSize);
     bool createNewNoteIfNeededInSlot(int seqSlot, int uidIdx, int stepCursor, int stepSize);
