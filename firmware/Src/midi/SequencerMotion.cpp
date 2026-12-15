@@ -278,7 +278,7 @@ void Sequencer::initMotionState() {
     seqExtra.globalTranspose = 0;
     seqExtra.globalSwing = 50;
     seqExtra.globalVelPct = 100;
-    seqExtra.globalTempoRatio = 1;
+    seqExtra.globalTempoRatio = SEQ_SPEED_NORMAL;
     seqExtra.tempoHalfRem = 0;
     seqExtra.activeScene = 0xFFu;
     seqExtra.pendingScene = 0xFFu;
@@ -288,7 +288,7 @@ void Sequencer::initMotionState() {
         seqExtra.scenes[sc].transpose = 0;
         seqExtra.scenes[sc].swing = 50;
         seqExtra.scenes[sc].velPct = 100;
-        seqExtra.scenes[sc].tempoRatio = 1;
+        seqExtra.scenes[sc].tempoRatio = SEQ_SPEED_NORMAL;
         seqExtra.scenes[sc].muteMask = 0;
         for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
             seqExtra.scenes[sc].roles[t] = 0;

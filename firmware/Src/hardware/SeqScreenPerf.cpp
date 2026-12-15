@@ -434,7 +434,7 @@ void FMDisplaySequencer::tempoClickPerf() {
 // ---------------------------------------------------------------------------
 
 static const char * const seqSyncNames[3] = {"Imm", "Beat", "Bar"};
-static const char * const seqSpeedNames[3] = {"/2", "x1", "x2"};
+static const char * const seqSpeedNames[SEQ_SPEED_COUNT] = {"/8", "/4", "/2", "x1", "x2"};
 
 static void drawSceneBoxLabels(TftDisplay *tft) {
     tft->setCharBackgroundColor(COLOR_BLACK);
@@ -501,8 +501,8 @@ static void drawSceneValSpeed(TftDisplay *tft, Sequencer *seq) {
     tft->fillArea(166, Y_START_SEQ + 68, 66, 20, COLOR_BLACK);
     tft->setCharBackgroundColor(COLOR_BLACK);
     tft->setCursorInPixel(166, Y_START_SEQ + 68);
-    tft->setCharColor(rat == 1 ? COLOR_WHITE : COLOR_ORANGE);
-    tft->print(seqSpeedNames[rat <= 2 ? rat : 1]);
+    tft->setCharColor(rat == SEQ_SPEED_NORMAL ? COLOR_WHITE : COLOR_ORANGE);
+    tft->print(seqSpeedNames[rat < SEQ_SPEED_COUNT ? rat : SEQ_SPEED_NORMAL]);
 }
 
 static void drawSceneCard(TftDisplay *tft, Sequencer *seq, SynthState *synthState, uint8_t idx) {
@@ -553,10 +553,10 @@ static void drawSceneCard(TftDisplay *tft, Sequencer *seq, SynthState *synthStat
     tft->setCharColor(trp == 0 ? COLOR_GRAY : COLOR_YELLOW);
     if (trp > 0) tft->printSmallChar('+');
     seqPrintSmallInt(tft, (int) trp);
-    if (rat != 1u) {
+    if (rat != SEQ_SPEED_NORMAL) {
         tft->setCursorInPixel(x + 32, y + 30);
         tft->setCharColor(COLOR_ORANGE);
-        seqPrintSmallStr(tft, seqSpeedNames[rat <= 2 ? rat : 1]);
+        seqPrintSmallStr(tft, seqSpeedNames[rat < SEQ_SPEED_COUNT ? rat : SEQ_SPEED_NORMAL]);
     }
 
     // Line 3: Swing or Vel%
@@ -687,10 +687,10 @@ void FMDisplaySequencer::encoderTurnedScene(int encoder, int ticks) {
             }
             break;
         }
-        case 5: { // Enc 6: Global Speed Ratio (/2, x1, x2)
+        case 5: { // Enc 6: Global Speed Ratio (/8, /4, /2, x1, x2)
             int rat = (int) sequencer_->getGlobalTempoRatio() + (ticks > 0 ? 1 : -1);
             if (rat < 0) rat = 0;
-            if (rat > 2) rat = 2;
+            if (rat >= SEQ_SPEED_COUNT) rat = SEQ_SPEED_COUNT - 1;
             if (rat != (int) sequencer_->getGlobalTempoRatio()) {
                 sequencer_->setGlobalTempoRatio((uint8_t) rat);
                 drawSceneValSpeed(tft_, sequencer_);

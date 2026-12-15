@@ -350,11 +350,11 @@ void Sequencer::setGlobalVelPct(uint8_t velPct) {
 }
 
 uint8_t Sequencer::getGlobalTempoRatio() const {
-    return (seqExtra.globalTempoRatio <= 2u) ? seqExtra.globalTempoRatio : 1u;
+    return (seqExtra.globalTempoRatio < SEQ_SPEED_COUNT) ? seqExtra.globalTempoRatio : SEQ_SPEED_NORMAL;
 }
 
 void Sequencer::setGlobalTempoRatio(uint8_t ratio) {
-    if (ratio > 2u) ratio = 1u;
+    if (ratio >= SEQ_SPEED_COUNT) ratio = SEQ_SPEED_NORMAL;
     seqExtra.globalTempoRatio = ratio;
     seqExtra.tempoHalfRem = 0;
 }
@@ -386,7 +386,7 @@ void Sequencer::getSceneParams(uint8_t idx, uint8_t &scalePacked, int8_t &trp, u
         trp = 0;
         swing = 50;
         velPct = 100;
-        tempoRatio = 1;
+        tempoRatio = SEQ_SPEED_NORMAL;
         muteMask = 0;
         return;
     }
@@ -395,7 +395,7 @@ void Sequencer::getSceneParams(uint8_t idx, uint8_t &scalePacked, int8_t &trp, u
     trp = sc.transpose;
     swing = (sc.swing < 50u) ? 50u : ((sc.swing > 75u) ? 75u : sc.swing);
     velPct = (sc.velPct < 25u) ? 25u : ((sc.velPct > 150u) ? 150u : sc.velPct);
-    tempoRatio = (sc.tempoRatio <= 2u) ? sc.tempoRatio : 1u;
+    tempoRatio = (sc.tempoRatio < SEQ_SPEED_COUNT) ? sc.tempoRatio : SEQ_SPEED_NORMAL;
     muteMask = sc.muteMask;
 }
 
@@ -431,6 +431,16 @@ void Sequencer::storeCurrentToScene(uint8_t idx) {
     sc.valid = 1;
     seqExtra.activeScene = idx;
     seqExtra.pendingScene = 0xFFu;
+}
+
+void Sequencer::copyScene(uint8_t srcIdx, uint8_t dstIdx) {
+    if (srcIdx >= SEQ_SCENE_COUNT || dstIdx >= SEQ_SCENE_COUNT || srcIdx == dstIdx) {
+        return;
+    }
+    if (seqExtra.scenes[srcIdx].valid == 0) {
+        return;
+    }
+    seqExtra.scenes[dstIdx] = seqExtra.scenes[srcIdx];
 }
 
 void Sequencer::applySceneNow(uint8_t idx, bool synthOnly) {

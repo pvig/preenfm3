@@ -79,7 +79,7 @@ struct SeqScene {
     int8_t  transpose;             // -24..+24 semitones
     uint8_t swing;                 // 50..75 (%)
     uint8_t velPct;                // 25..150 (%) velocity multiplier
-    uint8_t tempoRatio;            // 0=/2, 1=x1, 2=x2
+    uint8_t tempoRatio;            // 0=/8, 1=/4, 2=/2, 3=x1, 4=x2
     uint8_t muteMask;              // 6-bit track mute mask (bit t = 1 => track t muted)
     uint8_t roles[NUMBER_OF_TIMBRES]; // Voice Role (cptPart) snapshot for timbres 0..5
     uint8_t hasArp;                // 1 if arp[][] snapshot was captured (Arp in Preset == No)
@@ -99,8 +99,8 @@ struct SeqExtraState {
     int8_t            globalTranspose;      // -24..+24 semitones (applied to harmFollow tracks)
     uint8_t           globalSwing;          // 50..75 (%)
     uint8_t           globalVelPct;         // 25..150 (%) global velocity multiplier
-    uint8_t           globalTempoRatio;     // 0=/2, 1=x1, 2=x2
-    uint8_t           tempoHalfRem;         // 1-bit remainder accumulator for /2 half-time
+    uint8_t           globalTempoRatio;     // 0=/8, 1=/4, 2=/2, 3=x1, 4=x2
+    uint8_t           tempoHalfRem;         // Fractional remainder accumulator (0..7) for /2, /4, /8
     uint8_t           activeScene;          // 0..SEQ_SCENE_COUNT-1 or 0xFF
     uint8_t           pendingScene;         // 0..SEQ_SCENE_COUNT-1 or 0xFF
     uint8_t           sceneSyncMode;        // 0=Imm, 1=Beat, 2=Bar

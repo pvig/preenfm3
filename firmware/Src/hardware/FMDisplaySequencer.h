@@ -51,6 +51,7 @@ public:
     void encoderTurned(int instrument, int encoder, int ticks);
     void buttonPressed(int instrument, int button);
     void buttonLongPressed(int instrument, int button);
+    void twoButtonsPressed(int button1, int button2);
     void encoderTurnedWhileButtonPressed(int encoder6, int ticks, int button);
     void* getValuePointer(int valueType, int encoder);
     void setRefreshStatusPointer(int *refreshStatus, int *endRefreshStatus) {

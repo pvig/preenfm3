@@ -380,6 +380,18 @@ void FMDisplaySequencer::encoderTurned(int instrument, int encoder, int ticks) {
     }
 }
 
+void FMDisplaySequencer::twoButtonsPressed(int button1, int button2) {
+    if (seqMode_ == SEQ_MODE_SCENE
+            && button1 >= BUTTON_PFM3_1 && button1 <= BUTTON_PFM3_4
+            && button2 >= BUTTON_PFM3_1 && button2 <= BUTTON_PFM3_4
+            && button1 != button2) {
+        uint8_t srcIdx = (uint8_t) (button1 - BUTTON_PFM3_1);
+        uint8_t dstIdx = (uint8_t) (button2 - BUTTON_PFM3_1);
+        sequencer_->copyScene(srcIdx, dstIdx);
+        refresh(12, 3);
+    }
+}
+
 void FMDisplaySequencer::buttonLongPressed(int instrument, int button) {
     if (button == BUTTON_PFM3_6) {
         sequencer_->stop();

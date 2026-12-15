@@ -44,6 +44,8 @@ enum SEQ_VERSION {
 
 #define SEQ_SUB_COUNT          6
 #define SEQ_SCENE_COUNT        4
+#define SEQ_SPEED_COUNT        5   // 0=/8, 1=/4, 2=/2, 3=x1, 4=x2
+#define SEQ_SPEED_NORMAL       3u  // x1
 #define SEQ_STEP_SUB_BASE    128u  // values[3] = 128..133 encodes Hyperstep Sub1..Sub6 (values[2] = 64 + transpose)
 #define SEQ_SUB_TRANSP_ZERO   64u
 #define SEQ_SCALE_COUNT       10   // 0=Chrom, 1=Maj, 2=Min, 3=Dor, 4=Phr, 5=Lyd, 6=Mix, 7=HMin, 8=PMin, 9=PMaj
@@ -232,7 +234,7 @@ public:
     void    setGlobalSwing(uint8_t swingPct);
     uint8_t getGlobalVelPct() const;     // 25..150 (%)
     void    setGlobalVelPct(uint8_t velPct);
-    uint8_t getGlobalTempoRatio() const; // 0=/2, 1=x1, 2=x2
+    uint8_t getGlobalTempoRatio() const; // 0=/8, 1=/4, 2=/2, 3=x1, 4=x2
     void    setGlobalTempoRatio(uint8_t ratio);
 
     uint8_t getActiveScene() const;      // 0..3 or 0xFF
@@ -242,6 +244,7 @@ public:
     bool    isSceneValid(uint8_t idx) const;
     void    getSceneParams(uint8_t idx, uint8_t &scalePacked, int8_t &trp, uint8_t &swing, uint8_t &velPct, uint8_t &tempoRatio, uint8_t &muteMask) const;
     void    storeCurrentToScene(uint8_t idx);
+    void    copyScene(uint8_t srcIdx, uint8_t dstIdx);
     void    recallScene(uint8_t idx, bool fromMidi = false);
 
     bool isExternalClockEnabled() {

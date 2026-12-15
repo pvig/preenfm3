@@ -118,7 +118,7 @@ void Sequencer::reset(bool synthNoteOff) {
         seqExtra.globalTranspose = 0;
         seqExtra.globalSwing = 50;
         seqExtra.globalVelPct = 100;
-        seqExtra.globalTempoRatio = 1;
+        seqExtra.globalTempoRatio = SEQ_SPEED_NORMAL;
         seqExtra.tempoHalfRem = 0;
         seqExtra.activeScene = 0xFFu;
         seqExtra.pendingScene = 0xFFu;
@@ -128,7 +128,7 @@ void Sequencer::reset(bool synthNoteOff) {
             seqExtra.scenes[sc].transpose = 0;
             seqExtra.scenes[sc].swing = 50;
             seqExtra.scenes[sc].velPct = 100;
-            seqExtra.scenes[sc].tempoRatio = 1;
+            seqExtra.scenes[sc].tempoRatio = SEQ_SPEED_NORMAL;
             seqExtra.scenes[sc].muteMask = 0;
             for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
                 seqExtra.scenes[sc].roles[t] = 0;
@@ -258,12 +258,13 @@ void Sequencer::setMotionClockDiv(int instrument, uint8_t div) {
 
 void Sequencer::advancePolymetricTick(uint16_t deltaTicks) {
     uint8_t ratio = seqExtra.globalTempoRatio;
-    if (ratio == 0u) {
-        // Half-time (/2) preserving 1-bit remainder so no ticks are lost
+    if (ratio < SEQ_SPEED_NORMAL) {
+        // Divided speed: 0=/8 (shift 3), 1=/4 (shift 2), 2=/2 (shift 1) with exact remainder
+        uint8_t shift = (uint8_t) (SEQ_SPEED_NORMAL - ratio);
         uint32_t acc = (uint32_t) deltaTicks + (uint32_t) seqExtra.tempoHalfRem;
-        seqExtra.absTick += (acc >> 1);
-        seqExtra.tempoHalfRem = (uint8_t) (acc & 1u);
-    } else if (ratio == 2u) {
+        seqExtra.absTick += (acc >> shift);
+        seqExtra.tempoHalfRem = (uint8_t) (acc & ((1u << shift) - 1u));
+    } else if (ratio == 4u) {
         // Double-time (x2)
         seqExtra.absTick += ((uint32_t) deltaTicks << 1);
     } else {

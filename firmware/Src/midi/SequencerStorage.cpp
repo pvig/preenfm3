@@ -65,7 +65,7 @@ void Sequencer::getFullDefaultState(uint8_t* buffer, uint32_t *size, uint8_t seq
     buffer[index++] = 0;      // globalTranspose
     buffer[index++] = 50;     // globalSwing (%)
     buffer[index++] = 100;    // globalVelPct (%)
-    buffer[index++] = 1;      // globalTempoRatio (x1)
+    buffer[index++] = SEQ_SPEED_NORMAL; // globalTempoRatio (x1)
     buffer[index++] = 0;      // sceneSyncMode (Imm)
     buffer[index++] = 0xFFu;  // activeScene (none)
     for (int sc = 0; sc < SEQ_SCENE_COUNT; sc++) {
@@ -73,7 +73,7 @@ void Sequencer::getFullDefaultState(uint8_t* buffer, uint32_t *size, uint8_t seq
         buffer[index++] = 0;   // transpose
         buffer[index++] = 50;  // swing
         buffer[index++] = 100; // velPct
-        buffer[index++] = 1;   // tempoRatio
+        buffer[index++] = SEQ_SPEED_NORMAL; // tempoRatio
         buffer[index++] = 0;   // muteMask
         for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
             buffer[index++] = 0; // voiceRole (All)
@@ -180,7 +180,7 @@ void Sequencer::setFullState(uint8_t* buffer) {
     setGlobalTranspose(0);
     setGlobalSwing(50);
     setGlobalVelPct(100);
-    setGlobalTempoRatio(1);
+    setGlobalTempoRatio(SEQ_SPEED_NORMAL);
     setSceneSyncMode(0);
     seqExtra.activeScene = 0xFFu;
     seqExtra.pendingScene = 0xFFu;
@@ -189,7 +189,7 @@ void Sequencer::setFullState(uint8_t* buffer) {
         seqExtra.scenes[sc].transpose = 0;
         seqExtra.scenes[sc].swing = 50;
         seqExtra.scenes[sc].velPct = 100;
-        seqExtra.scenes[sc].tempoRatio = 1;
+        seqExtra.scenes[sc].tempoRatio = SEQ_SPEED_NORMAL;
         seqExtra.scenes[sc].muteMask = 0;
         for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
             seqExtra.scenes[sc].roles[t] = 0;
@@ -370,7 +370,7 @@ void Sequencer::loadStateVersion3(uint8_t* buffer) {
         uint8_t vp = buffer[index++];
         s.velPct = (vp < 25u) ? 25u : ((vp > 150u) ? 150u : vp);
         uint8_t rat = buffer[index++];
-        s.tempoRatio = (rat <= 2u) ? rat : 1u;
+        s.tempoRatio = (rat < SEQ_SPEED_COUNT) ? rat : SEQ_SPEED_NORMAL;
         s.muteMask = buffer[index++];
         for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
             s.roles[t] = buffer[index++];

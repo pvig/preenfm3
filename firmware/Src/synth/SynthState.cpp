@@ -331,6 +331,11 @@ void SynthState::twoButtonsPressed(int button1, int button2) {
             propagateAfterNewMixerLoad();
         }
         break;
+    default:
+        if (fullState.synthMode == SYNTH_MODE_SEQUENCER) {
+            displaySequencer->twoButtonsPressed(button1, button2);
+        }
+        break;
     }
 
 #ifdef PPMIMAGE_ENABLE
