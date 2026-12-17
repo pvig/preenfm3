@@ -255,8 +255,15 @@ public:
 
     void setStepMode(bool stepMode) {
         cleanCurrentState();
+        if (!stepMode) {
+            setLiveStepRecording(0, false);
+        }
         this->stepMode_ = stepMode;
     }
+    bool isLiveStepRecording() const;
+    void setLiveStepRecording(uint8_t instrument, bool enable);
+    uint8_t getLivePlayheadIndex(uint8_t instrument) const;
+    bool consumeLiveStepDirty();
     void stepClearAll(int instrument);
     bool stepRecordNotes(int instrument, int stepCursor, int stepSize);
     void stepClearPart(int instrument, int stepCursor, int stepSize);
@@ -282,8 +289,10 @@ public:
 private:
     void processActionBetwen(int instrument, uint16_t startTimer, uint16_t endTimer);
     void processStepTrack(int instrument, uint16_t endTimer);
+    void writeLiveStepCell(int instrument, uint8_t recIdx);
     void processSubTrack(int instrument);
     void emitTrackNoteOff(uint8_t instrument);
+    void emitStepCellNotes(int instrument, const StepSeqValue &cell, int8_t extraTrp);
     uint8_t applyTrackPitch(uint8_t instrument, uint8_t rawNote, int8_t extraTrp) const;
     void processNotesTrack(int instrument, uint16_t startTimer, uint16_t endTimer);
     void resyncNextAction(int instrument, uint16_t newInstrumentTimer);

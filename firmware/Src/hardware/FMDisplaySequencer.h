@@ -123,6 +123,7 @@ private:
     void encoderTurnedCC(int instrument, int encoder, int ticks);
     void tempoClickPerf();
     void tempoClickScene();
+    void tempoClickStep(int instrument);
     void tempoClickCC();
     int getActiveMaxSubSteps(int instrument) const;
     void alignStepCursor(int instrument);

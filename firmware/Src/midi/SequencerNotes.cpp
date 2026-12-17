@@ -130,6 +130,58 @@ void Sequencer::insertNote(uint8_t instrument, uint8_t note, uint8_t velocity) {
         return;
     }
 
+    // While running on Step screen: Live Legato Rec if armed, otherwise free live play
+    if (running_) {
+        if (seqExtra.liveStepRec == 0) {
+            return;
+        }
+        uint8_t recTrack = seqExtra.liveStepTrack;
+        if (recTrack >= NUMBER_OF_TIMBRES) {
+            return;
+        }
+        if (velocity > 0) {
+            bool alreadyHeld = false;
+            for (int n = 0; n < seqExtra.liveStepHeldCount; ++n) {
+                if (seqExtra.liveStepHeldNotes[n] == note) {
+                    alreadyHeld = true;
+                    break;
+                }
+            }
+            if (!alreadyHeld && seqExtra.liveStepHeldCount < 5u) {
+                seqExtra.liveStepHeldNotes[seqExtra.liveStepHeldCount++] = note;
+            }
+            seqExtra.liveStepVel = velocity;
+            // New attack starts a fresh unique ID; notes landing within ~20 ticks (~35ms) group as one chord
+            bool isFreshChord = (seqExtra.liveStepHeldCount == 1u)
+                || ((seqExtra.absTick - seqExtra.liveStepChordTick) > 20u);
+            if (isFreshChord || seqExtra.liveStepUid == 0u) {
+                seqExtra.liveStepUid = stepUniqueValue_[recTrack]++;
+                if (seqExtra.liveStepUid == 0u) {
+                    seqExtra.liveStepUid = stepUniqueValue_[recTrack]++;
+                }
+                seqExtra.liveStepChordTick = seqExtra.absTick;
+                seqExtra.liveStepLastIdx = 0xFFu;
+            }
+            uint8_t recIdx = (uint8_t) (getNoteTimerNow(recTrack) >> 4);
+            writeLiveStepCell((int) recTrack, recIdx);
+        } else {
+            for (int n = 0; n < seqExtra.liveStepHeldCount; ++n) {
+                if (seqExtra.liveStepHeldNotes[n] == note) {
+                    for (int k = n; k + 1 < seqExtra.liveStepHeldCount; ++k) {
+                        seqExtra.liveStepHeldNotes[k] = seqExtra.liveStepHeldNotes[k + 1];
+                    }
+                    seqExtra.liveStepHeldCount--;
+                    seqExtra.liveStepHeldNotes[seqExtra.liveStepHeldCount] = 0;
+                    break;
+                }
+            }
+            if (seqExtra.liveStepHeldCount == 0u) {
+                seqExtra.liveStepLastIdx = 0xFFu;
+            }
+        }
+        return;
+    }
+
     if (velocity > 0) {
         if (stepNumberOfNotesOn_ == 0) {
             tmpStepValue_.full = 0l;

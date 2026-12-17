@@ -274,28 +274,8 @@ void Sequencer::initMotionState() {
         seqExtra.subs[s].clockDiv = 1;
     }
     seqExtra.modWheelTargetCC = 1; // CC_MODWHEEL
-    seqExtra.globalScale = 0;
-    seqExtra.globalTranspose = 0;
-    seqExtra.globalSwing = 50;
-    seqExtra.globalVelPct = 100;
-    seqExtra.globalTempoRatio = SEQ_SPEED_NORMAL;
-    seqExtra.tempoHalfRem = 0;
-    seqExtra.activeScene = 0xFFu;
-    seqExtra.pendingScene = 0xFFu;
-    seqExtra.sceneSyncMode = 0;
-    for (int sc = 0; sc < SEQ_SCENE_COUNT; ++sc) {
-        seqExtra.scenes[sc].scalePacked = 0;
-        seqExtra.scenes[sc].transpose = 0;
-        seqExtra.scenes[sc].swing = 50;
-        seqExtra.scenes[sc].velPct = 100;
-        seqExtra.scenes[sc].tempoRatio = SEQ_SPEED_NORMAL;
-        seqExtra.scenes[sc].muteMask = 0;
-        for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
-            seqExtra.scenes[sc].roles[t] = 0;
-        }
-        seqExtra.scenes[sc].hasArp = 0;
-        seqExtra.scenes[sc].valid = 0;
-    }
+    seqResetGlobalAndScenes();
+    seqResetLiveStepRec();
     resetActionPool();
 }
 

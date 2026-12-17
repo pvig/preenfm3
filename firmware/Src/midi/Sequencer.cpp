@@ -114,28 +114,7 @@ void Sequencer::reset(bool synthNoteOff) {
                 stepNotes[s][k].full = 0;
             }
         }
-        seqExtra.globalScale = 0;
-        seqExtra.globalTranspose = 0;
-        seqExtra.globalSwing = 50;
-        seqExtra.globalVelPct = 100;
-        seqExtra.globalTempoRatio = SEQ_SPEED_NORMAL;
-        seqExtra.tempoHalfRem = 0;
-        seqExtra.activeScene = 0xFFu;
-        seqExtra.pendingScene = 0xFFu;
-        seqExtra.sceneSyncMode = 0;
-        for (int sc = 0; sc < SEQ_SCENE_COUNT; ++sc) {
-            seqExtra.scenes[sc].scalePacked = 0;
-            seqExtra.scenes[sc].transpose = 0;
-            seqExtra.scenes[sc].swing = 50;
-            seqExtra.scenes[sc].velPct = 100;
-            seqExtra.scenes[sc].tempoRatio = SEQ_SPEED_NORMAL;
-            seqExtra.scenes[sc].muteMask = 0;
-            for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
-                seqExtra.scenes[sc].roles[t] = 0;
-            }
-            seqExtra.scenes[sc].hasArp = 0;
-            seqExtra.scenes[sc].valid = 0;
-        }
+        seqResetGlobalAndScenes();
         for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
             stepUniqueValue_[i] = 1;
             transpose_[i] = 0;
@@ -147,6 +126,7 @@ void Sequencer::reset(bool synthNoteOff) {
 
     lastFreeAction_ = NUMBER_OF_TIMBRES * 2;
     resetActionPool();
+    setLiveStepRecording(0, false);
     midiTickCounterLastSent_ = 0;
     resetMotionState();
 }
@@ -395,6 +375,7 @@ void Sequencer::start() {
 
 void Sequencer::stop() {
     flushMotionRecorders(true);
+    setLiveStepRecording(0, false);
     running_ = false;
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
         seqExtra.tracks[i].activeSub = 0xFFu;
@@ -539,7 +520,8 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
     }
 
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
-        if (!seqActivated_[i] && !stepActivated_[instrumentStepSeq_[i]]) {
+        bool liveRecTrack = (seqExtra.liveStepRec != 0 && i == (int) seqExtra.liveStepTrack);
+        if (!seqActivated_[i] && !stepActivated_[instrumentStepSeq_[i]] && !liveRecTrack) {
             continue;
         }
 

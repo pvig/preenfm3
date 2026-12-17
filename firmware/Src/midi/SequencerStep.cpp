@@ -107,7 +107,68 @@ void Sequencer::emitTrackNoteOff(uint8_t instrument) {
     }
 }
 
+void Sequencer::emitStepCellNotes(int instrument, const StepSeqValue &cell, int8_t extraTrp) {
+    uint8_t vel = applyGlobalVel(cell.values[2]);
+    if (vel == 0 || instrument < 0 || instrument >= NUMBER_OF_TIMBRES || synth_ == 0) {
+        return;
+    }
+    SeqTrackExtra &tr = seqExtra.tracks[instrument];
+    int emitted = 0;
+    for (int n = 0; n < 5; ++n) {
+        uint8_t raw = cell.values[3 + n];
+        if (raw == 0 || raw >= SEQ_STEP_SUB_BASE) {
+            continue;
+        }
+        uint8_t pitch = applyTrackPitch((uint8_t) instrument, raw, extraTrp);
+        bool dup = false;
+        for (int k = 0; k < emitted; ++k) {
+            if (tr.soundingNotes[k] == pitch) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) {
+            continue;
+        }
+        tr.soundingNotes[emitted++] = pitch;
+        synth_->noteOnFromSequencer((uint8_t) instrument, (int16_t) pitch, vel);
+    }
+}
+
+void Sequencer::writeLiveStepCell(int instrument, uint8_t recIdx) {
+    if (instrument < 0 || instrument >= NUMBER_OF_TIMBRES || seqExtra.liveStepHeldCount == 0u) {
+        return;
+    }
+    int seqNumber = instrumentStepSeq_[instrument];
+    StepSeqValue cell;
+    cell.full = 0;
+    cell.unique = seqExtra.liveStepUid;
+    cell.values[2] = seqExtra.liveStepVel;
+    for (int n = 0; n < seqExtra.liveStepHeldCount && n < 5; ++n) {
+        cell.values[3 + n] = seqExtra.liveStepHeldNotes[n];
+    }
+    stepNotes[seqNumber][recIdx] = cell;
+    if (unlikely(!stepActivated_[seqNumber])) {
+        stepActivated_[seqNumber] = true;
+    }
+    // Prevent double-triggering the note we just played live on the keyboard
+    if (instrumentStepIndex_[instrument] != recIdx) {
+        emitTrackNoteOff((uint8_t) instrument);
+        instrumentStepIndex_[instrument] = recIdx;
+    }
+    instrumentStepLastUnique_[instrument] = seqExtra.liveStepUid;
+    seqExtra.liveStepLastIdx = recIdx;
+    seqExtra.liveStepDirty = 1;
+}
+
 void Sequencer::processStepTrack(int instrument, uint16_t endTimer) {
+    if (seqExtra.liveStepRec != 0 && instrument == (int) seqExtra.liveStepTrack && seqExtra.liveStepHeldCount > 0u) {
+        uint8_t recIdx = (uint8_t) (endTimer >> 4);
+        if (recIdx != seqExtra.liveStepLastIdx) {
+            writeLiveStepCell(instrument, recIdx);
+        }
+        return;
+    }
     if (!stepActivated_[instrumentStepSeq_[instrument]] || muted_[instrument]) {
         return;
     }
@@ -146,30 +207,7 @@ void Sequencer::processStepTrack(int instrument, uint16_t endTimer) {
 
     // Normal note(s) or empty step: stop any active Hyperstep on this track
     tr.activeSub = 0xFFu;
-
-    uint8_t vel = applyGlobalVel(stepNotes[seqNumber][currentIndex].values[2]);
-    if (vel > 0) {
-        int emitted = 0;
-        for (int n = 0; n < 5; n++) {
-            uint8_t raw = stepNotes[seqNumber][currentIndex].values[3 + n];
-            if (raw == 0 || raw >= SEQ_STEP_SUB_BASE) {
-                continue;
-            }
-            uint8_t pitch = applyTrackPitch((uint8_t) instrument, raw, 0);
-            bool dup = false;
-            for (int k = 0; k < emitted; k++) {
-                if (tr.soundingNotes[k] == pitch) {
-                    dup = true;
-                    break;
-                }
-            }
-            if (dup) {
-                continue;
-            }
-            tr.soundingNotes[emitted++] = pitch;
-            synth_->noteOnFromSequencer((uint8_t) instrument, (int16_t) pitch, vel);
-        }
-    }
+    emitStepCellNotes(instrument, stepNotes[seqNumber][currentIndex], 0);
 }
 
 void Sequencer::processSubTrack(int instrument) {
@@ -205,31 +243,7 @@ void Sequencer::processSubTrack(int instrument) {
     tr.activeSubLastUnique = newUnique;
 
     emitTrackNoteOff((uint8_t) instrument);
-
-    uint8_t vel = applyGlobalVel(stepNotes[subSeqSlot][curIdx].values[2]);
-    if (vel > 0) {
-        int8_t subTrp = tr.activeSubTranspose;
-        int emitted = 0;
-        for (int n = 0; n < 5; n++) {
-            uint8_t raw = stepNotes[subSeqSlot][curIdx].values[3 + n];
-            if (raw == 0 || raw >= SEQ_STEP_SUB_BASE) {
-                continue;
-            }
-            uint8_t pitch = applyTrackPitch((uint8_t) instrument, raw, subTrp);
-            bool dup = false;
-            for (int k = 0; k < emitted; k++) {
-                if (tr.soundingNotes[k] == pitch) {
-                    dup = true;
-                    break;
-                }
-            }
-            if (dup) {
-                continue;
-            }
-            tr.soundingNotes[emitted++] = pitch;
-            synth_->noteOnFromSequencer((uint8_t) instrument, (int16_t) pitch, vel);
-        }
-    }
+    emitStepCellNotes(instrument, stepNotes[subSeqSlot][curIdx], tr.activeSubTranspose);
 }
 
 // ---------------------------------------------------------------------------
@@ -431,6 +445,36 @@ void Sequencer::storeCurrentToScene(uint8_t idx) {
     sc.valid = 1;
     seqExtra.activeScene = idx;
     seqExtra.pendingScene = 0xFFu;
+}
+
+bool Sequencer::isLiveStepRecording() const {
+    return seqExtra.liveStepRec != 0;
+}
+
+void Sequencer::setLiveStepRecording(uint8_t instrument, bool enable) {
+    seqExtra.liveStepRec = (enable && instrument < NUMBER_OF_TIMBRES) ? 1u : 0u;
+    seqExtra.liveStepTrack = (instrument < NUMBER_OF_TIMBRES) ? instrument : 0u;
+    seqExtra.liveStepHeldCount = 0;
+    for (int n = 0; n < 5; ++n) {
+        seqExtra.liveStepHeldNotes[n] = 0;
+    }
+    seqExtra.liveStepLastIdx = 0xFFu;
+    seqExtra.liveStepUid = 0;
+}
+
+uint8_t Sequencer::getLivePlayheadIndex(uint8_t instrument) const {
+    if (!running_ || instrument >= NUMBER_OF_TIMBRES) {
+        return 0xFFu;
+    }
+    return (uint8_t) (getNoteTimerNow(instrument) >> 4);
+}
+
+bool Sequencer::consumeLiveStepDirty() {
+    if (seqExtra.liveStepDirty != 0) {
+        seqExtra.liveStepDirty = 0;
+        return true;
+    }
+    return false;
 }
 
 void Sequencer::copyScene(uint8_t srcIdx, uint8_t dstIdx) {

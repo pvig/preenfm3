@@ -104,6 +104,15 @@ struct SeqExtraState {
     uint8_t           activeScene;          // 0..SEQ_SCENE_COUNT-1 or 0xFF
     uint8_t           pendingScene;         // 0..SEQ_SCENE_COUNT-1 or 0xFF
     uint8_t           sceneSyncMode;        // 0=Imm, 1=Beat, 2=Bar
+    uint8_t           liveStepRec;          // 1 = Live Legato Step Rec armed on Step screen
+    uint8_t           liveStepTrack;        // Track (0..5) armed for Live Step Rec
+    uint8_t           liveStepHeldCount;    // Currently held MIDI notes (0..5)
+    uint8_t           liveStepHeldNotes[5]; // Currently held MIDI pitches
+    uint8_t           liveStepVel;          // Velocity of active held note/chord
+    uint8_t           liveStepLastIdx;      // Last written sub-step index (0..255, 0xFF = none)
+    uint8_t           liveStepDirty;        // Set when live step rec writes new data (for UI refresh)
+    uint16_t          liveStepUid;          // Active unique ID for current legato hold
+    uint32_t          liveStepChordTick;    // absTick of last chord-start NoteOn (for chord grouping)
     SeqScene          scenes[SEQ_SCENE_COUNT];
     SeqTrackExtra     tracks[NUMBER_OF_TIMBRES];
     SeqSubExtra       subs[SEQ_SUB_COUNT];
@@ -114,5 +123,48 @@ struct SeqExtraState {
 extern SeqMidiAction actions[SEQ_ACTION_SIZE];
 extern StepSeqValue  stepNotes[NUMBER_OF_STEP_SEQUENCES][256];
 extern SeqExtraState seqExtra;
+
+static inline void seqResetGlobalAndScenes() {
+    seqExtra.globalScale = 0;
+    seqExtra.globalTranspose = 0;
+    seqExtra.globalSwing = 50;
+    seqExtra.globalVelPct = 100;
+    seqExtra.globalTempoRatio = SEQ_SPEED_NORMAL;
+    seqExtra.tempoHalfRem = 0;
+    seqExtra.activeScene = 0xFFu;
+    seqExtra.pendingScene = 0xFFu;
+    seqExtra.sceneSyncMode = 0;
+    for (int sc = 0; sc < SEQ_SCENE_COUNT; ++sc) {
+        SeqScene &s = seqExtra.scenes[sc];
+        s.scalePacked = 0;
+        s.transpose = 0;
+        s.swing = 50;
+        s.velPct = 100;
+        s.tempoRatio = SEQ_SPEED_NORMAL;
+        s.muteMask = 0;
+        for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+            s.roles[t] = 0;
+            for (int p = 0; p < SEQ_SCENE_ARP_PARAMS; ++p) {
+                s.arp[t][p] = 0;
+            }
+        }
+        s.hasArp = 0;
+        s.valid = 0;
+    }
+}
+
+static inline void seqResetLiveStepRec() {
+    seqExtra.liveStepRec = 0;
+    seqExtra.liveStepTrack = 0;
+    seqExtra.liveStepHeldCount = 0;
+    for (int n = 0; n < 5; ++n) {
+        seqExtra.liveStepHeldNotes[n] = 0;
+    }
+    seqExtra.liveStepVel = 100;
+    seqExtra.liveStepLastIdx = 0xFFu;
+    seqExtra.liveStepDirty = 0;
+    seqExtra.liveStepUid = 0;
+    seqExtra.liveStepChordTick = 0;
+}
 
 #endif /* MIDI_SEQUENCER_INTERNAL_H_ */

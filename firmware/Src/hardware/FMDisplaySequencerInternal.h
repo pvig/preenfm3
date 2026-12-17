@@ -39,6 +39,7 @@ struct SeqUiState {
     uint8_t lastSelectedInstrument;
     uint8_t activeSceneCache;
     uint8_t pendingSceneCache;
+    uint8_t stepPlayheadCache;    // Last drawn playhead sub-step index (0..255, 0xFF = none)
     float   lastVolume[NUMBER_OF_TIMBRES];
     float   lastGainReduction[NUMBER_OF_TIMBRES];
 };

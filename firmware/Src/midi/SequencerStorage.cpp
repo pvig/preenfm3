@@ -4,6 +4,54 @@
 
 #include "SequencerInternal.h"
 
+static void writeSceneToBuffer(const SeqScene &s, uint8_t *buffer, int &index) {
+    buffer[index++] = s.scalePacked;
+    buffer[index++] = (uint8_t) s.transpose;
+    buffer[index++] = s.swing;
+    buffer[index++] = s.velPct;
+    buffer[index++] = s.tempoRatio;
+    buffer[index++] = s.muteMask;
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        buffer[index++] = s.roles[t];
+    }
+    buffer[index++] = s.hasArp ? 1 : 0;
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        for (int p = 0; p < SEQ_SCENE_ARP_PARAMS; p++) {
+            buffer[index++] = s.arp[t][p];
+        }
+    }
+    buffer[index++] = s.valid ? 1 : 0;
+}
+
+static void readSceneFromBuffer(SeqScene &s, const uint8_t *buffer, uint32_t &index) {
+    uint8_t packed = buffer[index++];
+    uint8_t root = ((packed >> 4) & 0x0Fu) % 12u;
+    uint8_t st = packed & 0x0Fu;
+    if (st >= SEQ_SCALE_COUNT) st = 0;
+    s.scalePacked = (uint8_t) ((root << 4) | st);
+    int8_t trp = (int8_t) buffer[index++];
+    if (trp < -24) trp = -24;
+    else if (trp > 24) trp = 24;
+    s.transpose = trp;
+    uint8_t swg = buffer[index++];
+    s.swing = (swg < 50u) ? 50u : ((swg > 75u) ? 75u : swg);
+    uint8_t vp = buffer[index++];
+    s.velPct = (vp < 25u) ? 25u : ((vp > 150u) ? 150u : vp);
+    uint8_t rat = buffer[index++];
+    s.tempoRatio = (rat < SEQ_SPEED_COUNT) ? rat : SEQ_SPEED_NORMAL;
+    s.muteMask = buffer[index++];
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        s.roles[t] = buffer[index++];
+    }
+    s.hasArp = (buffer[index++] != 0) ? 1u : 0u;
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        for (int p = 0; p < SEQ_SCENE_ARP_PARAMS; p++) {
+            s.arp[t][p] = buffer[index++];
+        }
+    }
+    s.valid = (buffer[index++] != 0) ? 1u : 0u;
+}
+
 void Sequencer::getFullDefaultState(uint8_t* buffer, uint32_t *size, uint8_t seqNumber) {
     int index = 0;
     buffer[index++] = (uint8_t) SEQ_CURRENT_VERSION;
@@ -149,23 +197,7 @@ void Sequencer::getFullState(uint8_t* buffer, uint32_t *size) {
     buffer[index++] = getSceneSyncMode();
     buffer[index++] = getActiveScene();
     for (int sc = 0; sc < SEQ_SCENE_COUNT; sc++) {
-        const SeqScene &s = seqExtra.scenes[sc];
-        buffer[index++] = s.scalePacked;
-        buffer[index++] = (uint8_t) s.transpose;
-        buffer[index++] = s.swing;
-        buffer[index++] = s.velPct;
-        buffer[index++] = s.tempoRatio;
-        buffer[index++] = s.muteMask;
-        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-            buffer[index++] = s.roles[t];
-        }
-        buffer[index++] = s.hasArp ? 1 : 0;
-        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-            for (int p = 0; p < SEQ_SCENE_ARP_PARAMS; p++) {
-                buffer[index++] = s.arp[t][p];
-            }
-        }
-        buffer[index++] = s.valid ? 1 : 0;
+        writeSceneToBuffer(seqExtra.scenes[sc], buffer, index);
     }
 
     *size = index;
@@ -176,27 +208,7 @@ void Sequencer::setFullState(uint8_t* buffer) {
         setSubSteps(s, 16);
         setSubClockDiv(s, 1);
     }
-    setGlobalScalePacked(0);
-    setGlobalTranspose(0);
-    setGlobalSwing(50);
-    setGlobalVelPct(100);
-    setGlobalTempoRatio(SEQ_SPEED_NORMAL);
-    setSceneSyncMode(0);
-    seqExtra.activeScene = 0xFFu;
-    seqExtra.pendingScene = 0xFFu;
-    for (int sc = 0; sc < SEQ_SCENE_COUNT; sc++) {
-        seqExtra.scenes[sc].scalePacked = 0;
-        seqExtra.scenes[sc].transpose = 0;
-        seqExtra.scenes[sc].swing = 50;
-        seqExtra.scenes[sc].velPct = 100;
-        seqExtra.scenes[sc].tempoRatio = SEQ_SPEED_NORMAL;
-        seqExtra.scenes[sc].muteMask = 0;
-        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-            seqExtra.scenes[sc].roles[t] = 0;
-        }
-        seqExtra.scenes[sc].hasArp = 0;
-        seqExtra.scenes[sc].valid = 0;
-    }
+    seqResetGlobalAndScenes();
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         setTrackHarmFollow((uint8_t) t, true);
         setTrackSceneFollow((uint8_t) t, true);
@@ -355,33 +367,7 @@ void Sequencer::loadStateVersion3(uint8_t* buffer) {
     seqExtra.activeScene = (actSc < SEQ_SCENE_COUNT) ? actSc : 0xFFu;
     seqExtra.pendingScene = 0xFFu;
     for (int sc = 0; sc < SEQ_SCENE_COUNT; sc++) {
-        SeqScene &s = seqExtra.scenes[sc];
-        uint8_t packed = buffer[index++];
-        uint8_t root = ((packed >> 4) & 0x0Fu) % 12u;
-        uint8_t st = packed & 0x0Fu;
-        if (st >= SEQ_SCALE_COUNT) st = 0;
-        s.scalePacked = (uint8_t) ((root << 4) | st);
-        int8_t trp = (int8_t) buffer[index++];
-        if (trp < -24) trp = -24;
-        else if (trp > 24) trp = 24;
-        s.transpose = trp;
-        uint8_t swg = buffer[index++];
-        s.swing = (swg < 50u) ? 50u : ((swg > 75u) ? 75u : swg);
-        uint8_t vp = buffer[index++];
-        s.velPct = (vp < 25u) ? 25u : ((vp > 150u) ? 150u : vp);
-        uint8_t rat = buffer[index++];
-        s.tempoRatio = (rat < SEQ_SPEED_COUNT) ? rat : SEQ_SPEED_NORMAL;
-        s.muteMask = buffer[index++];
-        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-            s.roles[t] = buffer[index++];
-        }
-        s.hasArp = (buffer[index++] != 0) ? 1u : 0u;
-        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-            for (int p = 0; p < SEQ_SCENE_ARP_PARAMS; p++) {
-                s.arp[t][p] = buffer[index++];
-            }
-        }
-        s.valid = (buffer[index++] != 0) ? 1u : 0u;
+        readSceneFromBuffer(seqExtra.scenes[sc], buffer, index);
     }
     if (seqExtra.activeScene < SEQ_SCENE_COUNT && seqExtra.scenes[seqExtra.activeScene].valid != 0) {
         applySceneNow(seqExtra.activeScene, true);

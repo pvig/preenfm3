@@ -135,6 +135,7 @@ void FMDisplaySequencer::refreshStepDetailByStep(int instrument, int &refreshSta
     switch (refreshStatus) {
         case 16:
             tft_->fillArea(2, Y_START_SEQ + 2, 236, 166, COLOR_BLACK);
+            seqUi.stepPlayheadCache = 0xFF;
             tft_->fillArea(6, Y_START_SEQ + 20, 228, 1, COLOR_DARK_YELLOW);
             break;
         case 15:
@@ -228,6 +229,7 @@ void FMDisplaySequencer::refreshStepSequencerByStep(int instrument, int &refresh
     switch (refreshStatus) {
         case 16:
             tft_->fillArea(2, Y_START_SEQ + 2, 236, 166, COLOR_BLACK);
+            seqUi.stepPlayheadCache = 0xFF;
             drawStepGridBars(tft_, getActiveMaxSubSteps(instrument), subMode);
             break;
         case 15: {
@@ -571,4 +573,28 @@ void FMDisplaySequencer::updateCurrentData() {
     stepCurrentData_ = isEditingSub()
         ? sequencer_->getSubStepData(seqUi.editingSub, stepCursor_)
         : sequencer_->getStepData(stepCurrentInstrument_, stepCursor_);
+}
+
+void FMDisplaySequencer::tempoClickStep(int instrument) {
+    if (isEditingSub() || seqUi.editingStep) {
+        return;
+    }
+    if (sequencer_->consumeLiveStepDirty()) {
+        stepRedrawSequenceIndex_ = 0;
+        refresh(14, 14);
+    }
+    uint8_t curIdx = sequencer_->getLivePlayheadIndex((uint8_t) instrument);
+    if (curIdx != seqUi.stepPlayheadCache) {
+        if (seqUi.stepPlayheadCache < 255) {
+            int ox = X_START_STEP + (seqUi.stepPlayheadCache % 64) * 3 + 1;
+            int oy = Y_START_STEP + (seqUi.stepPlayheadCache / 64) * Y_HEIGHT - 13;
+            tft_->fillArea(ox, oy, 3, 2, COLOR_BLACK);
+        }
+        seqUi.stepPlayheadCache = curIdx;
+        if (curIdx < 255) {
+            int nx = X_START_STEP + (curIdx % 64) * 3 + 1;
+            int ny = Y_START_STEP + (curIdx / 64) * Y_HEIGHT - 13;
+            tft_->fillArea(nx, ny, 3, 2, sequencer_->isLiveStepRecording() ? COLOR_RED : COLOR_GREEN);
+        }
+    }
 }
