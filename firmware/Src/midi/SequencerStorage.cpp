@@ -116,23 +116,12 @@ void Sequencer::getFullDefaultState(uint8_t* buffer, uint32_t *size, uint8_t seq
     buffer[index++] = SEQ_SPEED_NORMAL; // globalTempoRatio (x1)
     buffer[index++] = 0;      // sceneSyncMode (Imm)
     buffer[index++] = 0xFFu;  // activeScene (none)
+    SeqScene defScene = {};
+    defScene.swing = 50;
+    defScene.velPct = 100;
+    defScene.tempoRatio = SEQ_SPEED_NORMAL;
     for (int sc = 0; sc < SEQ_SCENE_COUNT; sc++) {
-        buffer[index++] = 0;   // scalePacked
-        buffer[index++] = 0;   // transpose
-        buffer[index++] = 50;  // swing
-        buffer[index++] = 100; // velPct
-        buffer[index++] = SEQ_SPEED_NORMAL; // tempoRatio
-        buffer[index++] = 0;   // muteMask
-        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-            buffer[index++] = 0; // voiceRole (All)
-        }
-        buffer[index++] = 0;   // hasArp
-        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-            for (int p = 0; p < SEQ_SCENE_ARP_PARAMS; p++) {
-                buffer[index++] = 0;
-            }
-        }
-        buffer[index++] = 0;   // valid
+        writeSceneToBuffer(defScene, buffer, index);
     }
 
     *size = index;

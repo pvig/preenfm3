@@ -134,6 +134,84 @@ static void drawSceneRecallButton(TftDisplay *tft, Sequencer *seq, uint8_t idx) 
         isPend ? COLOR_CYAN : (isAct ? COLOR_YELLOW : COLOR_DARK_YELLOW));
 }
 
+void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
+    if (seqMode_ == SEQ_MODE_MUTE) {
+        drawMuteOverlayButton(tft_, sequencer_, btn);
+        return;
+    }
+    if (seqMode_ == SEQ_MODE_SCENE) {
+        if (btn < SEQ_SCENE_COUNT) {
+            drawSceneRecallButton(tft_, sequencer_, btn);
+        } else if (btn == 4) {
+            tft_->drawSimpleButton("Back", 270, 29, 4, COLOR_BLACK, COLOR_YELLOW);
+        } else {
+            refreshPlayButton();
+        }
+        return;
+    }
+    switch (btn) {
+        case 0:
+            if (seqMode_ == SEQ_MODE_NORMAL) {
+                if (seqUi.viewingTrack) {
+                    tft_->drawSimpleButton("Scene", 270, 29, 0, COLOR_CYAN, COLOR_DARK_YELLOW);
+                } else {
+                    tft_->drawSimpleButton("Track", 270, 29, 0, COLOR_WHITE, COLOR_DARK_YELLOW);
+                }
+            } else if (seqMode_ == SEQ_MODE_STEP && seqUi.editingStep) {
+                tft_->drawSimpleButton("Back", 270, 29, 0, COLOR_BLACK, COLOR_YELLOW);
+            } else if (seqMode_ == SEQ_MODE_STEP && seqUi.editingSub >= 0) {
+                tft_->drawSimpleButton("Back", 270, 29, 0, COLOR_BLACK, COLOR_ORANGE);
+            } else {
+                tft_->drawSimpleButton("Perf", 270, 29, 0, COLOR_WHITE, COLOR_DARK_YELLOW);
+            }
+            break;
+        case 1:
+            if (seqMode_ == SEQ_MODE_STEP) {
+                if (seqUi.editingStep) {
+                    tft_->drawSimpleButton("Step+", 270, 29, 1, COLOR_BLACK, COLOR_YELLOW);
+                } else if (seqUi.editingSub >= 0) {
+                    tft_->drawSimpleButton("Edit", 270, 29, 1, COLOR_ORANGE, COLOR_DARK_YELLOW);
+                } else {
+                    uint8_t v3 = ((uint8_t *) &stepCurrentData_)[3];
+                    bool onSub = seqIsHyperstep(v3);
+                    seqUi.cursorOnSubCache = onSub ? 1 : 0;
+                    tft_->drawSimpleButton(onSub ? "Sub>" : "Edit", 270, 29, 1,
+                        onSub ? COLOR_ORANGE : COLOR_YELLOW, COLOR_DARK_YELLOW);
+                }
+            } else {
+                tft_->drawSimpleButton("Step", 270, 29, 1, COLOR_WHITE, COLOR_DARK_YELLOW);
+            }
+            break;
+        case 2:
+            if (seqMode_ == SEQ_MODE_CC) {
+                tft_->drawSimpleButton("ClrCC", 270, 29, 2, COLOR_BLACK, COLOR_CYAN);
+            } else {
+                tft_->drawSimpleButton("CC", 270, 29, 2, COLOR_CYAN, COLOR_DARK_YELLOW);
+            }
+            break;
+        case 3:
+            if (seqMode_ == SEQ_MODE_STEP && !seqUi.editingStep && seqUi.editingSub < 0) {
+                bool liveRec = sequencer_->isLiveStepRecording();
+                tft_->drawSimpleButton("Rec", 270, 29, 3,
+                    liveRec ? COLOR_WHITE : COLOR_RED,
+                    liveRec ? COLOR_RED : COLOR_DARK_YELLOW);
+            } else {
+                seqDrawMuteButton(tft_, sequencer_, instrument);
+            }
+            break;
+        case 4:
+            if (seqMode_ == SEQ_MODE_STEP) {
+                tft_->drawSimpleButton("ClrSt", 270, 29, 4, COLOR_ORANGE, COLOR_DARK_YELLOW);
+            } else {
+                seqDrawRecButton(tft_, sequencer_, instrument);
+            }
+            break;
+        case 5:
+            refreshPlayButton();
+            break;
+    }
+}
+
 void FMDisplaySequencer::refreshSequencerByStep(int instrument, int &refreshStatus, int &endRefreshStatus) {
     if (refreshStatus <= 16 && refreshStatus >= 9) {
         if (seqMode_ == SEQ_MODE_STEP) {
@@ -217,90 +295,12 @@ void FMDisplaySequencer::refreshSequencerByStep(int instrument, int &refreshStat
             }
             break;
         case 6:
-            if (seqMode_ == SEQ_MODE_MUTE) {
-                drawMuteOverlayButton(tft_, sequencer_, 0);
-            } else if (seqMode_ == SEQ_MODE_SCENE) {
-                drawSceneRecallButton(tft_, sequencer_, 0);
-            } else if (seqMode_ == SEQ_MODE_NORMAL) {
-                if (seqUi.viewingTrack) {
-                    tft_->drawSimpleButton("Scene", 270, 29, 0, COLOR_CYAN, COLOR_DARK_YELLOW);
-                } else {
-                    tft_->drawSimpleButton("Track", 270, 29, 0, COLOR_WHITE, COLOR_DARK_YELLOW);
-                }
-            } else if (seqMode_ == SEQ_MODE_STEP && seqUi.editingStep) {
-                tft_->drawSimpleButton("Back", 270, 29, 0, COLOR_BLACK, COLOR_YELLOW);
-            } else if (seqMode_ == SEQ_MODE_STEP && seqUi.editingSub >= 0) {
-                tft_->drawSimpleButton("Back", 270, 29, 0, COLOR_BLACK, COLOR_ORANGE);
-            } else {
-                tft_->drawSimpleButton("Perf", 270, 29, 0, COLOR_WHITE, COLOR_DARK_YELLOW);
-            }
-            break;
         case 5:
-            if (seqMode_ == SEQ_MODE_MUTE) {
-                drawMuteOverlayButton(tft_, sequencer_, 1);
-            } else if (seqMode_ == SEQ_MODE_SCENE) {
-                drawSceneRecallButton(tft_, sequencer_, 1);
-            } else if (seqMode_ == SEQ_MODE_STEP) {
-                if (seqUi.editingStep) {
-                    tft_->drawSimpleButton("Step+", 270, 29, 1, COLOR_BLACK, COLOR_YELLOW);
-                } else if (seqUi.editingSub >= 0) {
-                    tft_->drawSimpleButton("Edit", 270, 29, 1, COLOR_ORANGE, COLOR_DARK_YELLOW);
-                } else {
-                    uint8_t v3 = ((uint8_t *) &stepCurrentData_)[3];
-                    bool onSub = seqIsHyperstep(v3);
-                    seqUi.cursorOnSubCache = onSub ? 1 : 0;
-                    if (onSub) {
-                        tft_->drawSimpleButton("Sub>", 270, 29, 1, COLOR_ORANGE, COLOR_DARK_YELLOW);
-                    } else {
-                        tft_->drawSimpleButton("Edit", 270, 29, 1, COLOR_YELLOW, COLOR_DARK_YELLOW);
-                    }
-                }
-            } else {
-                tft_->drawSimpleButton("Step", 270, 29, 1, COLOR_WHITE, COLOR_DARK_YELLOW);
-            }
-            break;
         case 4:
-            if (seqMode_ == SEQ_MODE_MUTE) {
-                drawMuteOverlayButton(tft_, sequencer_, 2);
-            } else if (seqMode_ == SEQ_MODE_SCENE) {
-                drawSceneRecallButton(tft_, sequencer_, 2);
-            } else if (seqMode_ == SEQ_MODE_CC) {
-                tft_->drawSimpleButton("ClrCC", 270, 29, 2, COLOR_BLACK, COLOR_CYAN);
-            } else {
-                tft_->drawSimpleButton("CC", 270, 29, 2, COLOR_CYAN, COLOR_DARK_YELLOW);
-            }
-            break;
         case 3:
-            if (seqMode_ == SEQ_MODE_MUTE) {
-                drawMuteOverlayButton(tft_, sequencer_, 3);
-            } else if (seqMode_ == SEQ_MODE_SCENE) {
-                drawSceneRecallButton(tft_, sequencer_, 3);
-            } else if (seqMode_ == SEQ_MODE_STEP && !seqUi.editingStep && seqUi.editingSub < 0) {
-                bool liveRec = sequencer_->isLiveStepRecording();
-                tft_->drawSimpleButton("Rec", 270, 29, 3,
-                    liveRec ? COLOR_WHITE : COLOR_RED,
-                    liveRec ? COLOR_RED : COLOR_DARK_YELLOW);
-            } else {
-                seqDrawMuteButton(tft_, sequencer_, instrument);
-            }
-            break;
         case 2:
-            if (seqMode_ == SEQ_MODE_MUTE) {
-                drawMuteOverlayButton(tft_, sequencer_, 4);
-            } else if (seqMode_ == SEQ_MODE_SCENE) {
-                tft_->drawSimpleButton("Back", 270, 29, 4, COLOR_BLACK, COLOR_YELLOW);
-            } else if (seqMode_ == SEQ_MODE_STEP) {
-                tft_->drawSimpleButton("ClrSt", 270, 29, 4, COLOR_ORANGE, COLOR_DARK_YELLOW);
-            } else {
-                seqDrawRecButton(tft_, sequencer_, instrument);
-            }
-            break;
         case 1:
-            if (seqMode_ == SEQ_MODE_MUTE) {
-                drawMuteOverlayButton(tft_, sequencer_, 5);
-            } else {
-                refreshPlayButton();
-            }
+            drawSeqButton(instrument, (uint8_t) (6 - refreshStatus));
             break;
     }
 
@@ -520,45 +520,18 @@ void FMDisplaySequencer::buttonPressed(int instrument, int button) {
         return;
     }
 
-    // Performance Scenes screen (B1..B4 recall, hold B1..B4 store, B5 Back / hold Sync, B6 Play)
     if (seqMode_ == SEQ_MODE_SCENE) {
-        if (button == BUTTON_PFM3_MENU || button == BUTTON_PFM3_5) {
-            seqMode_ = SEQ_MODE_NORMAL;
-            seqUi.viewingTrack = 0;
-            refresh(16, 0);
-            return;
-        }
-        if (button >= BUTTON_PFM3_1 && button <= BUTTON_PFM3_4) {
-            uint8_t scIdx = (uint8_t) (button - BUTTON_PFM3_1);
-            sequencer_->recallScene(scIdx);
-            seqDrawHeaderScale(tft_, sequencer_);
-            refresh(14, 3);
-            return;
-        }
-        if (button == BUTTON_PFM3_6) {
-            if (sequencer_->isRunning()) {
-                sequencer_->stop();
-            } else {
-                sequencer_->start();
-            }
-            refreshPlayButton();
-            refresh(17, 17);
-        }
+        buttonPressedScene(button);
+        return;
+    }
+
+    if (seqMode_ == SEQ_MODE_STEP && buttonPressedStep(instrument, button)) {
         return;
     }
 
     switch (button) {
         case BUTTON_PFM3_1:
-            if (seqMode_ == SEQ_MODE_STEP && seqUi.editingStep) {
-                // Back from Step Detail to Step/Sub grid
-                seqUi.editingStep = 0;
-                refresh(16, 0);
-            } else if (seqMode_ == SEQ_MODE_STEP && seqUi.editingSub >= 0) {
-                // Back from Sub editor to parent track Step screen
-                seqUi.editingSub = -1;
-                stepCursor_ = seqUi.parentStepCursor;
-                refresh(16, 0);
-            } else if (seqMode_ != SEQ_MODE_NORMAL) {
+            if (seqMode_ != SEQ_MODE_NORMAL) {
                 seqUi.editingSub = -1;
                 seqUi.editingStep = 0;
                 seqUi.viewingTrack = 0;
@@ -578,37 +551,14 @@ void FMDisplaySequencer::buttonPressed(int instrument, int button) {
             }
             break;
         case BUTTON_PFM3_2:
-            if (seqMode_ != SEQ_MODE_STEP) {
-                seqUi.editingSub = -1;
-                seqUi.editingStep = 0;
-                seqUi.viewingTrack = 0;
-                seqMode_ = SEQ_MODE_STEP;
-                sequencer_->setStepMode(true);
-                seqSyncModWheelTarget(sequencer_, synthState_, false);
-                alignStepCursor(instrument);
-                refresh(16, 0);
-            } else if (seqUi.editingStep) {
-                // In Step Detail, B2 (Step+) advances to next step while staying in Step Detail
-                moveStepCursor(instrument, 1);
-                refresh(15, 11);
-            } else if (seqUi.editingSub >= 0) {
-                // In Sub grid, B2 (Edit) enters Step Detail for the substep's current step
-                seqUi.editingStep = 1;
-                refresh(16, 0);
-            } else {
-                // On Step grid, B2 is contextual: Sub> if cursor is on a Hyperstep, Edit otherwise
-                sequencer_->setLiveStepRecording(0, false);
-                uint64_t data = sequencer_->getStepData(instrument, stepCursor_);
-                uint8_t v3 = ((uint8_t *) &data)[3];
-                if (seqIsHyperstep(v3)) {
-                    seqUi.parentStepCursor = stepCursor_;
-                    seqUi.editingSub = (int8_t) (v3 - SEQ_STEP_SUB_BASE);
-                    stepCursor_ = 0;
-                } else {
-                    seqUi.editingStep = 1;
-                }
-                refresh(16, 0);
-            }
+            seqUi.editingSub = -1;
+            seqUi.editingStep = 0;
+            seqUi.viewingTrack = 0;
+            seqMode_ = SEQ_MODE_STEP;
+            sequencer_->setStepMode(true);
+            seqSyncModWheelTarget(sequencer_, synthState_, false);
+            alignStepCursor(instrument);
+            refresh(16, 0);
             break;
         case BUTTON_PFM3_3:
             if (seqMode_ != SEQ_MODE_CC) {
@@ -626,11 +576,6 @@ void FMDisplaySequencer::buttonPressed(int instrument, int button) {
             }
             break;
         case BUTTON_PFM3_4:
-            if (seqMode_ == SEQ_MODE_STEP && !seqUi.editingStep && seqUi.editingSub < 0) {
-                sequencer_->setLiveStepRecording((uint8_t) instrument, !sequencer_->isLiveStepRecording());
-                refresh(3, 3);
-                break;
-            }
             sequencer_->toggleMuted((uint8_t) instrument);
             if (seqMode_ == SEQ_MODE_NORMAL) {
                 if (seqUi.viewingTrack) {
@@ -642,31 +587,15 @@ void FMDisplaySequencer::buttonPressed(int instrument, int button) {
             refresh(3, 3);
             break;
         case BUTTON_PFM3_5:
-            if (seqMode_ == SEQ_MODE_STEP) {
-                // Short press B5 on Step/Sub screen: Clear current step
-                if (seqUi.editingSub >= 0) {
-                    sequencer_->subClearPart(seqUi.editingSub, stepCursor_, stepSize_);
+            sequencer_->toggleRecording((uint8_t) instrument);
+            if (seqMode_ == SEQ_MODE_NORMAL) {
+                if (seqUi.viewingTrack) {
+                    refresh(12, 12);
                 } else {
-                    sequencer_->stepClearPart(instrument, stepCursor_, stepSize_);
+                    refreshInstrument(instrument);
                 }
-                if (seqUi.editingStep) {
-                    refresh(14, 11);
-                } else {
-                    clearSequence(stepCursor_, stepCursor_ + stepSize_);
-                    moveStepCursor(instrument, 1);
-                    refreshStepCursor();
-                }
-            } else {
-                sequencer_->toggleRecording((uint8_t) instrument);
-                if (seqMode_ == SEQ_MODE_NORMAL) {
-                    if (seqUi.viewingTrack) {
-                        refresh(12, 12);
-                    } else {
-                        refreshInstrument(instrument);
-                    }
-                }
-                refresh(2, 2);
             }
+            refresh(2, 2);
             break;
         case BUTTON_PFM3_6:
             if (sequencer_->isRunning()) {

@@ -113,6 +113,7 @@ public:
 private:
     // Per-screen handlers (implemented in SeqScreenPerf.cpp, SeqScreenStep.cpp, SeqScreenCC.cpp)
     void refreshPerfScreenByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
+    void drawSeqButton(int instrument, uint8_t btn);
     void refreshSceneScreenByStep(int &refreshStatus, int &endRefreshStatus);
     void refreshStepSequencerByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
     void refreshStepDetailByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
@@ -121,6 +122,8 @@ private:
     void encoderTurnedScene(int encoder, int ticks);
     void encoderTurnedStep(int instrument, int encoder, int ticks);
     void encoderTurnedCC(int instrument, int encoder, int ticks);
+    void buttonPressedScene(int button);
+    bool buttonPressedStep(int instrument, int button);
     void tempoClickPerf();
     void tempoClickScene();
     void tempoClickStep(int instrument);

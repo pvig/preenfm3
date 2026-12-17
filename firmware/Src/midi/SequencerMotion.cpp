@@ -236,6 +236,49 @@ static void resetTrackExtra(SeqTrackExtra &tr, int t, bool resetSettings) {
     }
 }
 
+void seqResetGlobalAndScenes() {
+    seqExtra.globalScale = 0;
+    seqExtra.globalTranspose = 0;
+    seqExtra.globalSwing = 50;
+    seqExtra.globalVelPct = 100;
+    seqExtra.globalTempoRatio = SEQ_SPEED_NORMAL;
+    seqExtra.tempoHalfRem = 0;
+    seqExtra.activeScene = 0xFFu;
+    seqExtra.pendingScene = 0xFFu;
+    seqExtra.sceneSyncMode = 0;
+    for (int sc = 0; sc < SEQ_SCENE_COUNT; ++sc) {
+        SeqScene &s = seqExtra.scenes[sc];
+        s.scalePacked = 0;
+        s.transpose = 0;
+        s.swing = 50;
+        s.velPct = 100;
+        s.tempoRatio = SEQ_SPEED_NORMAL;
+        s.muteMask = 0;
+        for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+            s.roles[t] = 0;
+            for (int p = 0; p < SEQ_SCENE_ARP_PARAMS; ++p) {
+                s.arp[t][p] = 0;
+            }
+        }
+        s.hasArp = 0;
+        s.valid = 0;
+    }
+}
+
+void seqResetLiveStepRec() {
+    seqExtra.liveStepRec = 0;
+    seqExtra.liveStepTrack = 0;
+    seqExtra.liveStepHeldCount = 0;
+    for (int n = 0; n < 5; ++n) {
+        seqExtra.liveStepHeldNotes[n] = 0;
+    }
+    seqExtra.liveStepVel = 100;
+    seqExtra.liveStepLastIdx = 0xFFu;
+    seqExtra.liveStepDirty = 0;
+    seqExtra.liveStepUid = 0;
+    seqExtra.liveStepChordTick = 0;
+}
+
 void Sequencer::initMotionState() {
     seqExtra.absTick = 0;
     seqExtra.motionTickClock = 0;

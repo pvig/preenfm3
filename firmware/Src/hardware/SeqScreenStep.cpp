@@ -598,3 +598,65 @@ void FMDisplaySequencer::tempoClickStep(int instrument) {
         }
     }
 }
+
+bool FMDisplaySequencer::buttonPressedStep(int instrument, int button) {
+    switch (button) {
+        case BUTTON_PFM3_1:
+            if (seqUi.editingStep) {
+                seqUi.editingStep = 0;
+                refresh(16, 0);
+                return true;
+            }
+            if (seqUi.editingSub >= 0) {
+                seqUi.editingSub = -1;
+                stepCursor_ = seqUi.parentStepCursor;
+                refresh(16, 0);
+                return true;
+            }
+            return false;
+        case BUTTON_PFM3_2:
+            if (seqUi.editingStep) {
+                moveStepCursor(instrument, 1);
+                refresh(15, 11);
+            } else if (seqUi.editingSub >= 0) {
+                seqUi.editingStep = 1;
+                refresh(16, 0);
+            } else {
+                sequencer_->setLiveStepRecording(0, false);
+                uint64_t data = sequencer_->getStepData(instrument, stepCursor_);
+                uint8_t v3 = ((uint8_t *) &data)[3];
+                if (seqIsHyperstep(v3)) {
+                    seqUi.parentStepCursor = stepCursor_;
+                    seqUi.editingSub = (int8_t) (v3 - SEQ_STEP_SUB_BASE);
+                    stepCursor_ = 0;
+                } else {
+                    seqUi.editingStep = 1;
+                }
+                refresh(16, 0);
+            }
+            return true;
+        case BUTTON_PFM3_4:
+            if (!seqUi.editingStep && seqUi.editingSub < 0) {
+                sequencer_->setLiveStepRecording((uint8_t) instrument, !sequencer_->isLiveStepRecording());
+                refresh(3, 3);
+                return true;
+            }
+            return false;
+        case BUTTON_PFM3_5:
+            if (seqUi.editingSub >= 0) {
+                sequencer_->subClearPart(seqUi.editingSub, stepCursor_, stepSize_);
+            } else {
+                sequencer_->stepClearPart(instrument, stepCursor_, stepSize_);
+            }
+            if (seqUi.editingStep) {
+                refresh(14, 11);
+            } else {
+                clearSequence(stepCursor_, stepCursor_ + stepSize_);
+                moveStepCursor(instrument, 1);
+                refreshStepCursor();
+            }
+            return true;
+        default:
+            return false;
+    }
+}
