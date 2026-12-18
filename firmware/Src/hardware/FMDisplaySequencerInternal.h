@@ -39,6 +39,7 @@ struct SeqUiState {
     uint8_t lastSelectedInstrument;
     uint8_t activeSceneCache;
     uint8_t pendingSceneCache;
+    uint8_t barResyncCache;       // Cached Sequencer::isBarResyncPending() for B5 highlight
     uint8_t stepPlayheadCache;    // Last drawn playhead sub-step index (0..255, 0xFF = none)
     uint8_t bannerBgCache;        // Cached TFT_COLOR for top 240x21 banner
     uint8_t borderColCache;       // Cached TFT_COLOR for 2px frame border
@@ -164,7 +165,7 @@ static inline void seqPrintMidiChannel(TftDisplay *tft, uint8_t ch, bool compact
 }
 
 static inline void seqDrawHeaderScale(TftDisplay *tft, Sequencer *seq) {
-    tft->fillArea(6, 24, 150, 12, COLOR_BLACK);
+    tft->fillArea(6, 24, 228, 12, COLOR_BLACK);
     tft->setCharBackgroundColor(COLOR_BLACK);
     tft->setCursorInPixel(6, 25);
     tft->setCharColor(COLOR_LIGHT_GRAY);
@@ -188,6 +189,13 @@ static inline void seqDrawHeaderScale(TftDisplay *tft, Sequencer *seq) {
         if (gTrp > 0) tft->printSmallChar('+');
         seqPrintSmallInt(tft, (int) gTrp);
     }
+    uint8_t swg = seq->getGlobalSwing();
+    tft->setCursorInPixel(172, 25);
+    tft->setCharColor(COLOR_LIGHT_GRAY);
+    seqPrintSmallStr(tft, "Swg:");
+    tft->setCharColor(swg == 50u ? COLOR_GRAY : COLOR_GREEN);
+    seqPrintSmallInt(tft, (int) swg);
+    tft->printSmallChar('%');
 }
 
 #endif /* FMDISPLAY_SEQUENCER_INTERNAL_H_ */

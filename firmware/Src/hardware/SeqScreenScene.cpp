@@ -10,24 +10,24 @@ static const char * const seqSpeedNames[SEQ_SPEED_COUNT] = {"/8", "/4", "/2", "x
 static void drawSceneBoxLabels(TftDisplay *tft) {
     tft->setCharBackgroundColor(COLOR_BLACK);
     tft->setCharColor(COLOR_LIGHT_GRAY);
-    tft->setCursorInPixel(6,   Y_START_SEQ + 20); seqPrintSmallStr(tft, "Root");
-    tft->setCursorInPixel(86,  Y_START_SEQ + 20); seqPrintSmallStr(tft, "Scale");
+    tft->setCursorInPixel(6,   Y_START_SEQ + 20); seqPrintSmallStr(tft, "Vel");
+    tft->setCursorInPixel(86,  Y_START_SEQ + 20); seqPrintSmallStr(tft, "Speed");
     tft->setCursorInPixel(166, Y_START_SEQ + 20); seqPrintSmallStr(tft, "Trp");
-    tft->setCursorInPixel(6,   Y_START_SEQ + 56); seqPrintSmallStr(tft, "Swing");
-    tft->setCursorInPixel(86,  Y_START_SEQ + 56); seqPrintSmallStr(tft, "Vel");
-    tft->setCursorInPixel(166, Y_START_SEQ + 56); seqPrintSmallStr(tft, "Speed");
+    tft->setCursorInPixel(6,   Y_START_SEQ + 56); seqPrintSmallStr(tft, "Root");
+    tft->setCursorInPixel(86,  Y_START_SEQ + 56); seqPrintSmallStr(tft, "Scale");
+    tft->setCursorInPixel(166, Y_START_SEQ + 56); seqPrintSmallStr(tft, "Swing");
 }
 
 static void drawSceneValRootScale(TftDisplay *tft, Sequencer *seq) {
     uint8_t rt = seq->getScaleRoot() % 12;
     uint8_t st = seq->getScaleType();
-    tft->fillArea(6, Y_START_SEQ + 32, 148, 20, COLOR_BLACK);
+    tft->fillArea(6, Y_START_SEQ + 68, 148, 20, COLOR_BLACK);
     tft->setCharBackgroundColor(COLOR_BLACK);
-    tft->setCursorInPixel(6, Y_START_SEQ + 32);
+    tft->setCursorInPixel(6, Y_START_SEQ + 68);
     tft->setCharColor(st == 0 ? COLOR_GRAY : COLOR_YELLOW);
     tft->print(seqNoteNames[rt]);
 
-    tft->setCursorInPixel(86, Y_START_SEQ + 32);
+    tft->setCursorInPixel(86, Y_START_SEQ + 68);
     if (st == 0 || st >= SEQ_SCALE_COUNT) {
         tft->setCharColor(COLOR_GRAY);
         tft->print("Off");
@@ -49,9 +49,9 @@ static void drawSceneValTrp(TftDisplay *tft, Sequencer *seq) {
 
 static void drawSceneValSwing(TftDisplay *tft, Sequencer *seq) {
     uint8_t swg = seq->getGlobalSwing();
-    tft->fillArea(6, Y_START_SEQ + 68, 66, 20, COLOR_BLACK);
+    tft->fillArea(166, Y_START_SEQ + 68, 66, 20, COLOR_BLACK);
     tft->setCharBackgroundColor(COLOR_BLACK);
-    tft->setCursorInPixel(6, Y_START_SEQ + 68);
+    tft->setCursorInPixel(166, Y_START_SEQ + 68);
     tft->setCharColor(swg == 50 ? COLOR_WHITE : COLOR_GREEN);
     tft->print((int) swg);
     tft->print('%');
@@ -59,9 +59,9 @@ static void drawSceneValSwing(TftDisplay *tft, Sequencer *seq) {
 
 static void drawSceneValVel(TftDisplay *tft, Sequencer *seq) {
     uint8_t vel = seq->getGlobalVelPct();
-    tft->fillArea(86, Y_START_SEQ + 68, 66, 20, COLOR_BLACK);
+    tft->fillArea(6, Y_START_SEQ + 32, 66, 20, COLOR_BLACK);
     tft->setCharBackgroundColor(COLOR_BLACK);
-    tft->setCursorInPixel(86, Y_START_SEQ + 68);
+    tft->setCursorInPixel(6, Y_START_SEQ + 32);
     tft->setCharColor(vel == 100 ? COLOR_WHITE : (vel < 100 ? COLOR_CYAN : COLOR_YELLOW));
     tft->print((int) vel);
     tft->print('%');
@@ -69,9 +69,9 @@ static void drawSceneValVel(TftDisplay *tft, Sequencer *seq) {
 
 static void drawSceneValSpeed(TftDisplay *tft, Sequencer *seq) {
     uint8_t rat = seq->getGlobalTempoRatio();
-    tft->fillArea(166, Y_START_SEQ + 68, 66, 20, COLOR_BLACK);
+    tft->fillArea(86, Y_START_SEQ + 32, 66, 20, COLOR_BLACK);
     tft->setCharBackgroundColor(COLOR_BLACK);
-    tft->setCursorInPixel(166, Y_START_SEQ + 68);
+    tft->setCursorInPixel(86, Y_START_SEQ + 32);
     tft->setCharColor(rat == SEQ_SPEED_NORMAL ? COLOR_WHITE : COLOR_ORANGE);
     tft->print(seqSpeedNames[rat < SEQ_SPEED_COUNT ? rat : SEQ_SPEED_NORMAL]);
 }
@@ -176,13 +176,13 @@ void FMDisplaySequencer::refreshSceneScreenByStep(int &refreshStatus, int &endRe
             break;
         }
         case 14:
-            drawSceneValRootScale(tft_, sequencer_);
+            drawSceneValVel(tft_, sequencer_);
+            drawSceneValSpeed(tft_, sequencer_);
             drawSceneValTrp(tft_, sequencer_);
             break;
         case 13:
+            drawSceneValRootScale(tft_, sequencer_);
             drawSceneValSwing(tft_, sequencer_);
-            drawSceneValVel(tft_, sequencer_);
-            drawSceneValSpeed(tft_, sequencer_);
             break;
         case 12:
             drawSceneCard(tft_, sequencer_, synthState_, 0);
@@ -209,25 +209,27 @@ void FMDisplaySequencer::refreshSceneScreenByStep(int &refreshStatus, int &endRe
 
 void FMDisplaySequencer::encoderTurnedScene(int encoder, int ticks) {
     switch (encoder) {
-        case 0: { // Enc 1: Global Scale Root
-            int root = ((int) sequencer_->getScaleRoot() + (ticks > 0 ? 1 : -1) + 12) % 12;
-            sequencer_->setScaleRoot((uint8_t) root);
-            drawSceneValRootScale(tft_, sequencer_);
-            seqDrawHeaderScale(tft_, sequencer_);
-            break;
-        }
-        case 1: { // Enc 2: Global Scale Type
-            int st = (int) sequencer_->getScaleType() + (ticks > 0 ? 1 : -1);
-            if (st < 0) st = 0;
-            if (st >= SEQ_SCALE_COUNT) st = SEQ_SCALE_COUNT - 1;
-            if (st != (int) sequencer_->getScaleType()) {
-                sequencer_->setScaleType((uint8_t) st);
-                drawSceneValRootScale(tft_, sequencer_);
-                seqDrawHeaderScale(tft_, sequencer_);
+        case 0: { // Enc 1: Global Velocity % (25..150% in 5% steps)
+            int vel = (int) sequencer_->getGlobalVelPct() + (ticks > 0 ? 5 : -5);
+            if (vel < 25) vel = 25;
+            if (vel > 150) vel = 150;
+            if (vel != (int) sequencer_->getGlobalVelPct()) {
+                sequencer_->setGlobalVelPct((uint8_t) vel);
+                drawSceneValVel(tft_, sequencer_);
             }
             break;
         }
-        case 2: { // Enc 3: Global Transpose (-24..+24)
+        case 1: { // Enc 2: Global Speed Ratio (/8, /4, /2, x1, x2)
+            int rat = (int) sequencer_->getGlobalTempoRatio() + (ticks > 0 ? 1 : -1);
+            if (rat < 0) rat = 0;
+            if (rat >= SEQ_SPEED_COUNT) rat = SEQ_SPEED_COUNT - 1;
+            if (rat != (int) sequencer_->getGlobalTempoRatio()) {
+                sequencer_->setGlobalTempoRatio((uint8_t) rat);
+                drawSceneValSpeed(tft_, sequencer_);
+            }
+            break;
+        }
+        case 2: { // Enc 3: Global Transpose (-24..+24) — aligned with Perf
             int trp = (int) sequencer_->getGlobalTranspose() + ticks;
             if (trp < -24) trp = -24;
             if (trp > 24) trp = 24;
@@ -238,33 +240,32 @@ void FMDisplaySequencer::encoderTurnedScene(int encoder, int ticks) {
             }
             break;
         }
-        case 3: { // Enc 4: Global Swing (50..75%)
+        case 3: { // Enc 4: Global Scale Root — aligned with Perf
+            int root = ((int) sequencer_->getScaleRoot() + (ticks > 0 ? 1 : -1) + 12) % 12;
+            sequencer_->setScaleRoot((uint8_t) root);
+            drawSceneValRootScale(tft_, sequencer_);
+            seqDrawHeaderScale(tft_, sequencer_);
+            break;
+        }
+        case 4: { // Enc 5: Global Scale Type — aligned with Perf
+            int st = (int) sequencer_->getScaleType() + (ticks > 0 ? 1 : -1);
+            if (st < 0) st = 0;
+            if (st >= SEQ_SCALE_COUNT) st = SEQ_SCALE_COUNT - 1;
+            if (st != (int) sequencer_->getScaleType()) {
+                sequencer_->setScaleType((uint8_t) st);
+                drawSceneValRootScale(tft_, sequencer_);
+                seqDrawHeaderScale(tft_, sequencer_);
+            }
+            break;
+        }
+        case 5: { // Enc 6: Global Swing (50..75%) — aligned with Perf
             int swg = (int) sequencer_->getGlobalSwing() + ticks;
             if (swg < 50) swg = 50;
             if (swg > 75) swg = 75;
             if (swg != (int) sequencer_->getGlobalSwing()) {
                 sequencer_->setGlobalSwing((uint8_t) swg);
                 drawSceneValSwing(tft_, sequencer_);
-            }
-            break;
-        }
-        case 4: { // Enc 5: Global Velocity % (25..150% in 5% steps)
-            int vel = (int) sequencer_->getGlobalVelPct() + (ticks > 0 ? 5 : -5);
-            if (vel < 25) vel = 25;
-            if (vel > 150) vel = 150;
-            if (vel != (int) sequencer_->getGlobalVelPct()) {
-                sequencer_->setGlobalVelPct((uint8_t) vel);
-                drawSceneValVel(tft_, sequencer_);
-            }
-            break;
-        }
-        case 5: { // Enc 6: Global Speed Ratio (/8, /4, /2, x1, x2)
-            int rat = (int) sequencer_->getGlobalTempoRatio() + (ticks > 0 ? 1 : -1);
-            if (rat < 0) rat = 0;
-            if (rat >= SEQ_SPEED_COUNT) rat = SEQ_SPEED_COUNT - 1;
-            if (rat != (int) sequencer_->getGlobalTempoRatio()) {
-                sequencer_->setGlobalTempoRatio((uint8_t) rat);
-                drawSceneValSpeed(tft_, sequencer_);
+                seqDrawHeaderScale(tft_, sequencer_);
             }
             break;
         }

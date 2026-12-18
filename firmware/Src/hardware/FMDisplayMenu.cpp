@@ -68,7 +68,8 @@ void FMDisplayMenu::refreshMenuByStep(int currentTimbre, int refreshStatus) {
             switch (synthState_->fullState.currentMenuItem->menuType) {
 
                 case MENUTYPE_WITHSUBMENU:
-                    if (button < synthState_->fullState.currentMenuItem->maxValue) {
+                    if (button < synthState_->fullState.currentMenuItem->maxValue
+                            && synthState_->fullState.currentMenuItem->subMenu[button] != MENU_NONE) {
                         const char *name = MenuItemUtil::getMenuItem(synthState_->fullState.currentMenuItem->subMenu[button])->name;
                         tft_->drawButton(name, 270, 29, button, 0, 1, COLOR_DARK_RED);
                         return;
@@ -460,6 +461,10 @@ void FMDisplayMenu::buttonPressed(int currentTimbre, int button) {
     if (button > maxButton) {
         return;
     }
+    if (fullState->currentMenuItem->menuType == MENUTYPE_WITHSUBMENU
+            && fullState->currentMenuItem->subMenu[button] == MENU_NONE) {
+        return;
+    }
 
     if (button < 5) {
         // store previous choice
@@ -625,6 +630,9 @@ void FMDisplayMenu::buttonPressed(int currentTimbre, int button) {
                 break;
             case MENU_DEFAULT_SEQUENCER_LOAD:
                 synthState_->getStorage()->getSequenceBank()->loadDefaultSequence();
+                break;
+            case MENU_SEQUENCER_INIT:
+                synthState_->getStorage()->getSequenceBank()->initSequence();
                 break;
             case MENU_PRESET_NEW:
                 synthState_->loadNewPreset(currentTimbre);
@@ -881,6 +889,11 @@ void FMDisplayMenu::newMenuState(FullState *fullState) {
             tft_->setCharColor(COLOR_LIGHT_GRAY);
             tft_->setCursor(0, 12);
             tft_->print("Clear deflt Sequencer");
+            break;
+        case MENU_SEQUENCER_INIT:
+            tft_->setCharColor(COLOR_LIGHT_GRAY);
+            tft_->setCursor(0, 12);
+            tft_->print("Init Sequencer ?");
             break;
 
         default:

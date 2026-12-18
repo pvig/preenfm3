@@ -105,7 +105,7 @@ struct SeqExtraState {
     uint8_t           activeScene;          // 0..SEQ_SCENE_COUNT-1 or 0xFF
     uint8_t           pendingScene;         // 0..SEQ_SCENE_COUNT-1 or 0xFF
     uint8_t           sceneSyncMode;        // 0=Imm, 1=Beat, 2=Bar
-    volatile uint8_t  resyncPending;        // Set by UI thread, consumed atomically in mainSequencerTic()
+    volatile uint8_t  resyncPending;        // 0=none, 1=immediate, 2=bar-quantized (consumed in mainSequencerTic)
     volatile uint8_t  resyncTrackMask;      // 6-bit mask for per-track Track ReSync in mainSequencerTic()
     uint8_t           liveStepRec;          // 1 = Live Legato Step Rec armed on Step screen
     uint8_t           liveStepTrack;        // Track (0..5) armed for Live Step Rec

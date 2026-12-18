@@ -50,6 +50,7 @@ FMDisplaySequencer::FMDisplaySequencer() {
     seqUi.lastSelectedInstrument = 0;
     seqUi.activeSceneCache = 0xFF;
     seqUi.pendingSceneCache = 0xFF;
+    seqUi.barResyncCache = 0xFF;
     seqUi.stepPlayheadCache = 0xFF;
     seqUi.bannerBgCache = 0xFF;
     seqUi.borderColCache = 0xFF;
@@ -222,7 +223,11 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
             } else if (seqMode_ == SEQ_MODE_CC) {
                 tft_->drawSimpleButton("ClrCC", 270, 29, 4, COLOR_ORANGE, COLOR_DARK_YELLOW);
             } else {
-                tft_->drawSimpleButton("ReSync", 270, 29, 4, COLOR_WHITE, COLOR_DARK_YELLOW);
+                bool pending = sequencer_->isBarResyncPending();
+                seqUi.barResyncCache = pending ? 1u : 0u;
+                tft_->drawSimpleButton("ReSync", 270, 29, 4,
+                    pending ? COLOR_BLACK : COLOR_WHITE,
+                    pending ? COLOR_CYAN : COLOR_DARK_YELLOW);
             }
             break;
         case 5:
@@ -599,9 +604,9 @@ void FMDisplaySequencer::buttonLongPressed(int instrument, int button) {
                 sequencer_->clearCC((uint8_t) instrument);
                 refresh(14, 9);
             } else if (seqMode_ == SEQ_MODE_NORMAL) {
-                // Long press B5 on Perf / Track: Global ReSync (all tracks + CC motion)
-                sequencer_->requestResync();
-                refresh(17, 17);
+                // Long press B5 on Perf / Track: Bar-quantized ReSync (all tracks at next bar)
+                sequencer_->requestBarResync();
+                refresh(2, 2);
             }
             break;
     }

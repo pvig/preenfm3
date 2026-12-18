@@ -104,6 +104,8 @@ public:
 
     void rewind();
     void requestResync();
+    void requestBarResync();
+    bool isBarResyncPending() const;
     void requestTrackResync(uint8_t instrument);
 
     void reset(bool synthNoteOff);

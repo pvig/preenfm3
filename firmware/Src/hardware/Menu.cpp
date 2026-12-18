@@ -146,8 +146,8 @@ const struct MenuItem allMenus[]  = {
                 MENU_SEQUENCER,
                 "Seq",
                 MENUTYPE_WITHSUBMENU,
-                3,
-                { MENU_SEQUENCER_LOAD_SELECT, MENU_SEQUENCER_SAVE_SELECT, MENU_DEFAULT_SEQUENCER}
+                5,
+                { MENU_SEQUENCER_LOAD_SELECT, MENU_SEQUENCER_SAVE_SELECT, MENU_DEFAULT_SEQUENCER, MENU_NONE, MENU_SEQUENCER_INIT }
         },
         {
                 MENU_SEQUENCER_SAVE_SELECT,
@@ -168,6 +168,13 @@ const struct MenuItem allMenus[]  = {
                 "Load",
                 MENUTYPE_FILESELECT_LOAD,
                 NUMBEROFPREENFMSEQUENCES,
+                {MENU_DONE}
+        },
+        {
+                MENU_SEQUENCER_INIT,
+                "Init",
+                MENUTYPE_CONFIRM,
+                1,
                 {MENU_DONE}
         },
         // == DEFAULT MIXER

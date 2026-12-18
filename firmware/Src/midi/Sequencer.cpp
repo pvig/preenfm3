@@ -89,6 +89,18 @@ void Sequencer::requestResync() {
     }
 }
 
+void Sequencer::requestBarResync() {
+    if (running_) {
+        seqExtra.resyncPending = (seqExtra.resyncPending == 2u) ? 0u : 2u;
+    } else {
+        rewind();
+    }
+}
+
+bool Sequencer::isBarResyncPending() const {
+    return seqExtra.resyncPending == 2u;
+}
+
 void Sequencer::requestTrackResync(uint8_t instrument) {
     if (instrument >= NUMBER_OF_TIMBRES) {
         return;
@@ -523,7 +535,7 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
         }
     }
 
-    if (unlikely(seqExtra.resyncPending != 0u)) {
+    if (unlikely(seqExtra.resyncPending == 1u)) {
         seqExtra.resyncPending = 0u;
         rewind();
         counter = 0;
@@ -575,6 +587,15 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
 
     if ((current16bitTimer_ & 0x300) != lastBeat_) {
         lastBeat_ = current16bitTimer_ & 0x300;
+        if (unlikely(seqExtra.resyncPending == 2u && lastBeat_ == 0u)) {
+            seqExtra.resyncPending = 0u;
+            rewind();
+            previousCurrent16bitTimer_ = 1;
+            lastBeat_ = 1;
+            songPosition_ = 0;
+            midiTickCounter_ = 0.0f;
+            current16bitTimer_ = 0;
+        }
         if (unlikely(seqExtra.pendingScene < SEQ_SCENE_COUNT)) {
             if (seqExtra.sceneSyncMode == 1u || (seqExtra.sceneSyncMode == 2u && lastBeat_ == 0u)) {
                 applySceneNow(seqExtra.pendingScene);

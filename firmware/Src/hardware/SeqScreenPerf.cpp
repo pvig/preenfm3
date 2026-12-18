@@ -383,6 +383,7 @@ void FMDisplaySequencer::encoderTurnedPerf(int instrument, int encoder, int tick
             if (swg > 75) swg = 75;
             if (swg != (int) sequencer_->getGlobalSwing()) {
                 sequencer_->setGlobalSwing((uint8_t) swg);
+                seqDrawHeaderScale(tft_, sequencer_);
             }
             break;
         }
@@ -390,6 +391,13 @@ void FMDisplaySequencer::encoderTurnedPerf(int instrument, int encoder, int tick
 }
 
 void FMDisplaySequencer::tempoClickPerf() {
+    if (seqMode_ == SEQ_MODE_NORMAL) {
+        uint8_t br = sequencer_->isBarResyncPending() ? 1u : 0u;
+        if (br != seqUi.barResyncCache) {
+            seqUi.barResyncCache = br;
+            refresh(2, 2);
+        }
+    }
     if (seqMode_ == SEQ_MODE_NORMAL && seqUi.viewingTrack) {
         return;
     }
