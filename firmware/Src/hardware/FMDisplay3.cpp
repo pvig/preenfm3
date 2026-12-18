@@ -252,7 +252,7 @@ void FMDisplay3::midiClock(bool show) {
             tft_->setCharBackgroundColor(COLOR_DARK_BLUE);
             break;
         case SYNTH_MODE_SEQUENCER:
-            tft_->setCharBackgroundColor(COLOR_DARK_YELLOW);
+            tft_->setCharBackgroundColor((TFT_COLOR) displaySequencer_->getBannerColor());
             break;
         default:
             break;
@@ -287,7 +287,7 @@ void FMDisplay3::noteOn(int timbre, bool show) {
             tft_->setCharBackgroundColor(COLOR_DARK_BLUE);
             break;
         case SYNTH_MODE_SEQUENCER:
-            tft_->setCharBackgroundColor(COLOR_DARK_YELLOW);
+            tft_->setCharBackgroundColor((TFT_COLOR) displaySequencer_->getBannerColor());
             break;
         default:
             break;

@@ -104,6 +104,8 @@ public:
         return seqMode_;
     }
 
+    uint8_t getBannerColor() const;
+
     const char* getSequenceName();
 
     void cleanCurrentState();
@@ -114,6 +116,7 @@ private:
     // Per-screen handlers (implemented in SeqScreenPerf.cpp, SeqScreenStep.cpp, SeqScreenCC.cpp)
     void refreshPerfScreenByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
     void drawSeqButton(int instrument, uint8_t btn);
+    void syncSeqTheme(int instrument, bool force = false);
     void refreshSceneScreenByStep(int &refreshStatus, int &endRefreshStatus);
     void refreshStepSequencerByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
     void refreshStepDetailByStep(int instrument, int &refreshStatus, int &endRefreshStatus);

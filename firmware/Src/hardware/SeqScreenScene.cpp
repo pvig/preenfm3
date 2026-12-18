@@ -156,8 +156,8 @@ void FMDisplaySequencer::refreshSceneScreenByStep(int &refreshStatus, int &endRe
     switch (refreshStatus) {
         case 16:
             tft_->fillArea(2, Y_START_SEQ + 2, 236, 166, COLOR_BLACK);
-            tft_->fillArea(6, Y_START_SEQ + 16, 228, 1, COLOR_DARK_YELLOW);
-            tft_->fillArea(6, Y_START_SEQ + 93, 228, 1, COLOR_DARK_GRAY);
+            tft_->fillArea(6, Y_START_SEQ + 16, 228, 1, COLOR_YELLOW);
+            tft_->fillArea(6, Y_START_SEQ + 93, 228, 1, COLOR_DARK_YELLOW);
             drawSceneBoxLabels(tft_);
             break;
         case 15: {
@@ -281,6 +281,7 @@ void FMDisplaySequencer::buttonPressedScene(int button) {
     if (button >= BUTTON_PFM3_1 && button <= BUTTON_PFM3_4) {
         uint8_t scIdx = (uint8_t) (button - BUTTON_PFM3_1);
         sequencer_->recallScene(scIdx);
+        syncSeqTheme(0, false);
         seqDrawHeaderScale(tft_, sequencer_);
         refresh(14, 3);
         return;
@@ -302,6 +303,7 @@ void FMDisplaySequencer::tempoClickScene() {
     if (act != seqUi.activeSceneCache || pend != seqUi.pendingSceneCache) {
         seqUi.activeSceneCache = act;
         seqUi.pendingSceneCache = pend;
+        syncSeqTheme(0, false);
         seqDrawHeaderScale(tft_, sequencer_);
         refresh(14, 3);
     }

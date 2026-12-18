@@ -136,7 +136,7 @@ void FMDisplaySequencer::refreshStepDetailByStep(int instrument, int &refreshSta
         case 16:
             tft_->fillArea(2, Y_START_SEQ + 2, 236, 166, COLOR_BLACK);
             seqUi.stepPlayheadCache = 0xFF;
-            tft_->fillArea(6, Y_START_SEQ + 20, 228, 1, COLOR_DARK_YELLOW);
+            tft_->fillArea(6, Y_START_SEQ + 20, 228, 1, subMode ? COLOR_WHITE : COLOR_YELLOW);
             break;
         case 15:
             tft_->fillArea(2, Y_START_SEQ + 2, 236, 16, COLOR_BLACK);
@@ -251,7 +251,7 @@ void FMDisplaySequencer::refreshStepSequencerByStep(int instrument, int &refresh
                                  : (int) sequencer_->getNoteClockDiv(instrument);
             seqPrintSmallInt(tft_, curDiv);
 
-            tft_->fillArea(6, Y_START_SEQ + 42, 228, 1, COLOR_DARK_YELLOW);
+            tft_->fillArea(6, Y_START_SEQ + 42, 228, 1, subMode ? COLOR_ORANGE : COLOR_DARK_YELLOW);
             stepRedrawSequenceIndex_ = 0;
             break;
         }
@@ -635,9 +635,19 @@ bool FMDisplaySequencer::buttonPressedStep(int instrument, int button) {
                 refresh(16, 0);
             }
             return true;
+        case BUTTON_PFM3_3:
+            seqUi.editingSub = -1;
+            seqUi.editingStep = 0;
+            seqUi.viewingTrack = 1;
+            seqMode_ = SEQ_MODE_NORMAL;
+            sequencer_->setStepMode(false);
+            seqSyncModWheelTarget(sequencer_, synthState_, false);
+            refresh(16, 0);
+            return true;
         case BUTTON_PFM3_4:
             if (!seqUi.editingStep && seqUi.editingSub < 0) {
                 sequencer_->setLiveStepRecording((uint8_t) instrument, !sequencer_->isLiveStepRecording());
+                syncSeqTheme(instrument, false);
                 refresh(3, 3);
                 return true;
             }

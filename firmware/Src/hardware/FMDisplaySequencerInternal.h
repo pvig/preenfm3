@@ -40,6 +40,9 @@ struct SeqUiState {
     uint8_t activeSceneCache;
     uint8_t pendingSceneCache;
     uint8_t stepPlayheadCache;    // Last drawn playhead sub-step index (0..255, 0xFF = none)
+    uint8_t bannerBgCache;        // Cached TFT_COLOR for top 240x21 banner
+    uint8_t borderColCache;       // Cached TFT_COLOR for 2px frame border
+    const char *bannerTagCache;   // Cached breadcrumb tag pointer
     float   lastVolume[NUMBER_OF_TIMBRES];
     float   lastGainReduction[NUMBER_OF_TIMBRES];
 };

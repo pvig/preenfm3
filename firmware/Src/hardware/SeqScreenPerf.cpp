@@ -90,7 +90,7 @@ void FMDisplaySequencer::refreshPerfScreenByStep(int instrument, int &refreshSta
         switch (refreshStatus) {
             case 16:
                 tft_->fillArea(2, Y_START_SEQ + 2, 236, 166, COLOR_BLACK);
-                tft_->fillArea(6, Y_START_SEQ + 20, 228, 1, COLOR_DARK_YELLOW);
+                tft_->fillArea(6, Y_START_SEQ + 20, 228, 1, COLOR_YELLOW);
                 drawTrackBoxLabels(tft_);
                 break;
             case 15: {
@@ -153,9 +153,9 @@ void FMDisplaySequencer::refreshPerfScreenByStep(int instrument, int &refreshSta
                     seqPrintSmallStr(tft_, "Active");
                 }
 
-                tft_->setCursorInPixel(158, Y_START_SEQ + 150);
-                tft_->setCharColor(COLOR_CYAN);
-                seqPrintSmallStr(tft_, "B1:Scene");
+                tft_->setCursorInPixel(164, Y_START_SEQ + 150);
+                tft_->setCharColor(COLOR_YELLOW);
+                seqPrintSmallStr(tft_, "B1:Perf");
 
                 // Skip empty cases 11..9 when continuing to case 8 (clear hints) & 6 (B1)
                 if (endRefreshStatus < 9) {
