@@ -42,7 +42,8 @@ struct SeqUiState {
     uint8_t stepPlayheadCache;    // Last drawn playhead sub-step index (0..255, 0xFF = none)
     uint8_t bannerBgCache;        // Cached TFT_COLOR for top 240x21 banner
     uint8_t borderColCache;       // Cached TFT_COLOR for 2px frame border
-    const char *bannerTagCache;   // Cached breadcrumb tag pointer
+    uint8_t bannerInstCache;      // Cached track badge in banner (0..5, or 0xFF = hidden)
+    uint8_t bannerPageCache;      // Cached SeqPageTheme::pageId
     float   lastVolume[NUMBER_OF_TIMBRES];
     float   lastGainReduction[NUMBER_OF_TIMBRES];
 };
@@ -82,9 +83,9 @@ static inline void seqDrawMuteButton(TftDisplay *tft, Sequencer *seq, int instru
         muted ? COLOR_GRAY : COLOR_GREEN, COLOR_DARK_YELLOW);
 }
 
-static inline void seqDrawRecButton(TftDisplay *tft, Sequencer *seq, int instrument) {
+static inline void seqDrawRecButton(TftDisplay *tft, Sequencer *seq, int instrument, uint8_t btn = 3) {
     bool rec = seq->isRecording(instrument);
-    tft->drawSimpleButton("RecCC", 270, 29, 4,
+    tft->drawSimpleButton("RecCC", 270, 29, btn,
         rec ? COLOR_WHITE : COLOR_RED,
         rec ? COLOR_RED : COLOR_DARK_YELLOW);
 }

@@ -116,6 +116,7 @@ private:
     // Per-screen handlers (implemented in SeqScreenPerf.cpp, SeqScreenStep.cpp, SeqScreenCC.cpp)
     void refreshPerfScreenByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
     void drawSeqButton(int instrument, uint8_t btn);
+    void enterScreen(SequencerButtonMode mode, uint8_t viewingTrack = 0);
     void syncSeqTheme(int instrument, bool force = false);
     void refreshSceneScreenByStep(int &refreshStatus, int &endRefreshStatus);
     void refreshStepSequencerByStep(int instrument, int &refreshStatus, int &endRefreshStatus);

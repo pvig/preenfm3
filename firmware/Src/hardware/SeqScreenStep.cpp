@@ -313,9 +313,9 @@ void FMDisplaySequencer::refreshStepSequencerByStep(int instrument, int &refresh
             if (!subMode && (onSub ? 1 : 0) != seqUi.cursorOnSubCache) {
                 seqUi.cursorOnSubCache = onSub ? 1 : 0;
                 if (onSub) {
-                    tft_->drawSimpleButton("Sub>", 270, 29, 1, COLOR_ORANGE, COLOR_DARK_YELLOW);
+                    tft_->drawSimpleButton("Sub>", 270, 29, 0, COLOR_ORANGE, COLOR_DARK_YELLOW);
                 } else {
-                    tft_->drawSimpleButton("Edit", 270, 29, 1, COLOR_YELLOW, COLOR_DARK_YELLOW);
+                    tft_->drawSimpleButton("Edit", 270, 29, 0, COLOR_YELLOW, COLOR_DARK_YELLOW);
                 }
             }
             break;
@@ -541,7 +541,7 @@ void FMDisplaySequencer::encoderTurnedStep(int instrument, int encoder, int tick
 void FMDisplaySequencer::encoderTurnedWhileButtonPressed(int encoder6, int ticks, int button) {
     (void) encoder6;
     if (seqMode_ == SEQ_MODE_STEP && !isEditingSub() && !seqUi.editingStep) {
-        if (button == BUTTON_PFM3_2) {
+        if (button == BUTTON_PFM3_1) {
             sequencer_->changeCurrentNote(stepCurrentInstrument_, stepCursor_, stepSize_, ticks);
         } else if (button == BUTTON_PFM3_5) {
             sequencer_->changeCurrentVelocity(stepCurrentInstrument_, stepCursor_, stepSize_, ticks);
@@ -605,21 +605,9 @@ bool FMDisplaySequencer::buttonPressedStep(int instrument, int button) {
             if (seqUi.editingStep) {
                 seqUi.editingStep = 0;
                 refresh(16, 0);
-                return true;
-            }
-            if (seqUi.editingSub >= 0) {
+            } else if (seqUi.editingSub >= 0) {
                 seqUi.editingSub = -1;
                 stepCursor_ = seqUi.parentStepCursor;
-                refresh(16, 0);
-                return true;
-            }
-            return false;
-        case BUTTON_PFM3_2:
-            if (seqUi.editingStep) {
-                moveStepCursor(instrument, 1);
-                refresh(15, 11);
-            } else if (seqUi.editingSub >= 0) {
-                seqUi.editingStep = 1;
                 refresh(16, 0);
             } else {
                 sequencer_->setLiveStepRecording(0, false);
@@ -635,14 +623,23 @@ bool FMDisplaySequencer::buttonPressedStep(int instrument, int button) {
                 refresh(16, 0);
             }
             return true;
+        case BUTTON_PFM3_2:
+            if (seqUi.editingStep) {
+                moveStepCursor(instrument, 1);
+                refresh(15, 11);
+            } else if (seqUi.editingSub >= 0) {
+                seqUi.editingStep = 1;
+                refresh(16, 0);
+            } else {
+                // Step -> Perf (toggle symmetry on B2)
+                enterScreen(SEQ_MODE_NORMAL);
+            }
+            return true;
         case BUTTON_PFM3_3:
-            seqUi.editingSub = -1;
-            seqUi.editingStep = 0;
-            seqUi.viewingTrack = 1;
-            seqMode_ = SEQ_MODE_NORMAL;
-            sequencer_->setStepMode(false);
-            seqSyncModWheelTarget(sequencer_, synthState_, false);
-            refresh(16, 0);
+            if (seqUi.editingStep || seqUi.editingSub >= 0) {
+                return true;
+            }
+            enterScreen(SEQ_MODE_NORMAL, 1);
             return true;
         case BUTTON_PFM3_4:
             if (!seqUi.editingStep && seqUi.editingSub < 0) {

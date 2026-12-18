@@ -202,7 +202,7 @@ void Encoders::checkStatus(uint8_t encoderType, uint8_t encoderPush) {
                     buttonUsedFromSomethingElse_[k] = true;
                 }
             } else {
-                if (buttonTimer_[k] > 350 && !buttonUsedFromSomethingElse_[k]) {
+                if (buttonTimer_[k] > 200 && !buttonUsedFromSomethingElse_[k]) {
                     actions_.insert((EncoderAction){ ENCODER_LONG_BUTTON_PRESSED, 0, 0, k, 0});
                     buttonUsedFromSomethingElse_[k] = true;
                 }

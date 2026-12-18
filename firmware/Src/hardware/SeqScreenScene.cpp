@@ -272,18 +272,16 @@ void FMDisplaySequencer::encoderTurnedScene(int encoder, int ticks) {
 }
 
 void FMDisplaySequencer::buttonPressedScene(int button) {
-    if (button == BUTTON_PFM3_MENU || button == BUTTON_PFM3_5) {
-        seqMode_ = SEQ_MODE_NORMAL;
-        seqUi.viewingTrack = 0;
-        refresh(16, 0);
+    if (button == BUTTON_PFM3_MENU || button == BUTTON_PFM3_1) {
+        enterScreen(SEQ_MODE_NORMAL);
         return;
     }
-    if (button >= BUTTON_PFM3_1 && button <= BUTTON_PFM3_4) {
-        uint8_t scIdx = (uint8_t) (button - BUTTON_PFM3_1);
+    if (button >= BUTTON_PFM3_2 && button <= BUTTON_PFM3_5) {
+        uint8_t scIdx = (uint8_t) (button - BUTTON_PFM3_2);
         sequencer_->recallScene(scIdx);
         syncSeqTheme(0, false);
         seqDrawHeaderScale(tft_, sequencer_);
-        refresh(14, 3);
+        refresh(14, 2);
         return;
     }
     if (button == BUTTON_PFM3_6) {
@@ -305,6 +303,6 @@ void FMDisplaySequencer::tempoClickScene() {
         seqUi.pendingSceneCache = pend;
         syncSeqTheme(0, false);
         seqDrawHeaderScale(tft_, sequencer_);
-        refresh(14, 3);
+        refresh(14, 2);
     }
 }

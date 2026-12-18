@@ -103,6 +103,8 @@ public:
     void setNewSeqValueFromMidi(uint8_t timbre, uint8_t seqValue, uint8_t newValue);
 
     void rewind();
+    void requestResync();
+    void requestTrackResync(uint8_t instrument);
 
     void reset(bool synthNoteOff);
     void clear(uint8_t instrument);

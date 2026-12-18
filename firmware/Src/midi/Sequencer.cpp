@@ -70,13 +70,42 @@ void Sequencer::rewind() {
     midiClockTimer_ = 0;
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
         seqExtra.tracks[i].activeSub = 0xFFu;
+        seqExtra.tracks[i].phaseOriginTick = 0u;
         emitTrackNoteOff((uint8_t) i);
         lastInstrument16bitTimer_[i] = 0;
         nextActionTimerOutOfSync_[i] = true;
         instrumentStepIndex_[i] = 255;
         instrumentStepLastUnique_[i] = 0;
     }
+    seqExtra.resyncTrackMask = 0u;
     onSequencerRewind();
+}
+
+void Sequencer::requestResync() {
+    if (running_) {
+        seqExtra.resyncPending = 1u;
+    } else {
+        rewind();
+    }
+}
+
+void Sequencer::requestTrackResync(uint8_t instrument) {
+    if (instrument >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    if (running_) {
+        seqExtra.resyncTrackMask |= (uint8_t) (1u << instrument);
+    } else {
+        seqExtra.tracks[instrument].phaseOriginTick = 0u;
+        seqExtra.tracks[instrument].activeSub = 0xFFu;
+        emitTrackNoteOff(instrument);
+        lastInstrument16bitTimer_[instrument] = 0;
+        nextActionTimerOutOfSync_[instrument] = true;
+        instrumentStepIndex_[instrument] = 255;
+        instrumentStepLastUnique_[instrument] = 0;
+        seqExtra.tracks[instrument].motionLastTimer = 0;
+        seqExtra.tracks[instrument].motionCursorOutOfSync = 1;
+    }
 }
 
 void Sequencer::reset(bool synthNoteOff) {
@@ -255,7 +284,9 @@ void Sequencer::advancePolymetricTick(uint16_t deltaTicks) {
 uint16_t Sequencer::getNoteTimerNow(uint8_t instrument) const {
     uint16_t noteLen = getInstrumentTimerLen(instrument);
     uint8_t div = getNoteClockDiv(instrument);
-    uint32_t divTick = (div > 1u) ? (seqExtra.absTick / (uint32_t) div) : seqExtra.absTick;
+    uint32_t relTick = (instrument < NUMBER_OF_TIMBRES)
+        ? (seqExtra.absTick - seqExtra.tracks[instrument].phaseOriginTick) : seqExtra.absTick;
+    uint32_t divTick = (div > 1u) ? (relTick / (uint32_t) div) : relTick;
     return (noteLen > 0) ? (uint16_t) (divTick % (uint32_t) noteLen) : 0;
 }
 
@@ -272,7 +303,9 @@ uint16_t Sequencer::getMotionTimerNow(uint8_t instrument) const {
     uint8_t md = (instrument < NUMBER_OF_TIMBRES) ? seqExtra.tracks[instrument].motionClockDiv : 0;
     uint8_t div = (md == 0) ? getNoteClockDiv(instrument) : md;
     if (div < 1u) div = 1u;
-    uint32_t divTick = (div > 1u) ? (seqExtra.absTick / (uint32_t) div) : seqExtra.absTick;
+    uint32_t relTick = (instrument < NUMBER_OF_TIMBRES)
+        ? (seqExtra.absTick - seqExtra.tracks[instrument].phaseOriginTick) : seqExtra.absTick;
+    uint32_t divTick = (div > 1u) ? (relTick / (uint32_t) div) : relTick;
     return (mLen > 0) ? (uint16_t) (divTick % (uint32_t) mLen) : 0;
 }
 
@@ -377,6 +410,8 @@ void Sequencer::stop() {
     flushMotionRecorders(true);
     setLiveStepRecording(0, false);
     running_ = false;
+    seqExtra.resyncPending = 0u;
+    seqExtra.resyncTrackMask = 0u;
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
         seqExtra.tracks[i].activeSub = 0xFFu;
         emitTrackNoteOff((uint8_t) i);
@@ -485,6 +520,40 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
         }
         for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
             lastInstrument16bitTimer_[i] = 0;
+        }
+    }
+
+    if (unlikely(seqExtra.resyncPending != 0u)) {
+        seqExtra.resyncPending = 0u;
+        rewind();
+        counter = 0;
+        previousCurrent16bitTimer_ = 1;
+        lastBeat_ = 1;
+        songPosition_ = 0;
+        midiTickCounter_ = 0.0f;
+    }
+
+    uint8_t trMask = seqExtra.resyncTrackMask;
+    if (unlikely(trMask != 0u)) {
+        seqExtra.resyncTrackMask &= (uint8_t) ~trMask;
+        for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+            if ((trMask & (1u << t)) == 0u) {
+                continue;
+            }
+            seqExtra.tracks[t].phaseOriginTick = seqExtra.absTick;
+            seqExtra.tracks[t].activeSub = 0xFFu;
+            emitTrackNoteOff(t);
+            lastInstrument16bitTimer_[t] = 0;
+            nextActionTimerOutOfSync_[t] = true;
+            instrumentStepIndex_[t] = 255;
+            instrumentStepLastUnique_[t] = 0;
+            seqExtra.tracks[t].motionLastTimer = 0;
+            seqExtra.tracks[t].motionCursorOutOfSync = 1;
+            for (int p = 0; p < MOTION_MAX_PLAY_SLOTS; ++p) {
+                if (seqExtra.playSlots[p].active && seqExtra.playSlots[p].instrument == t) {
+                    seqExtra.playSlots[p].active = 0;
+                }
+            }
         }
     }
 
