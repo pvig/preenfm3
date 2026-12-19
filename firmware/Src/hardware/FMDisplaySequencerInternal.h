@@ -27,6 +27,7 @@
 struct SeqUiState {
     uint8_t motionStatusCache[NUMBER_OF_TIMBRES];
     uint8_t activatedCache[NUMBER_OF_TIMBRES];
+    uint8_t phaseBarCache[NUMBER_OF_TIMBRES]; // Cached 2px phase bar fill width on Perf (0..228, 0xFF = none)
     uint8_t memoryCache;
     uint8_t ccSelectedLayer;      // 0=ModW, 1=U-CC1, 2=U-CC2, 3=V-Role, 4=V-Rule, 5=All
     uint8_t voiceUiCache;         // Cached (cptPart << 4) | cptRule for live CC screen refresh
@@ -38,8 +39,8 @@ struct SeqUiState {
     uint8_t lastSelectedInstrument;
     uint8_t activeSceneCache;
     uint8_t pendingSceneCache;
-    uint8_t sceneFlashIdx;        // Scene button index flashing yellow after Save (0..3 or 0xFF)
-    uint8_t sceneFlashTicks;      // Remaining tempoClick ticks for the Save flash
+    uint8_t btnFlashIdx;          // Button index flashing yellow after action (0..5 or 0xFF)
+    uint8_t btnFlashTicks;        // Remaining tempoClick ticks for the button flash
     uint8_t barResyncCache;       // Cached Sequencer::isBarResyncPending() for B5 highlight
     uint8_t stepPlayheadCache;    // Last drawn playhead sub-step index (0..255, 0xFF = none)
     uint8_t bannerBgCache;        // Cached TFT_COLOR for top 240x21 banner
@@ -193,7 +194,7 @@ static inline void seqPrintMidiChannel(TftDisplay *tft, uint8_t ch, bool compact
     }
 }
 
-static inline void seqDrawHeaderScale(TftDisplay *tft, Sequencer *seq) {
+static inline void seqDrawHeaderScale(TftDisplay *tft, Sequencer *seq, int trackCtx = -1) {
     tft->fillArea(6, 24, 228, 12, COLOR_BLACK);
     tft->setCharBackgroundColor(COLOR_BLACK);
     tft->setCursorInPixel(6, 25);
@@ -208,7 +209,7 @@ static inline void seqDrawHeaderScale(TftDisplay *tft, Sequencer *seq) {
         tft->setCharColor(COLOR_GRAY);
         seqPrintSmallStr(tft, "Off");
     } else {
-        tft->setCharColor(COLOR_CYAN);
+        tft->setCharColor(COLOR_GOLD);
         seqPrintSmallStr(tft, seqScaleNames[st]);
     }
     int8_t gTrp = seq->getGlobalTranspose();
@@ -218,13 +219,27 @@ static inline void seqDrawHeaderScale(TftDisplay *tft, Sequencer *seq) {
         if (gTrp > 0) tft->printSmallChar('+');
         seqPrintSmallInt(tft, (int) gTrp);
     }
-    uint8_t swg = seq->getGlobalSwing();
-    tft->setCursorInPixel(172, 25);
-    tft->setCharColor(COLOR_LIGHT_GRAY);
-    seqPrintSmallStr(tft, "Swg:");
-    tft->setCharColor(swg == 50u ? COLOR_GRAY : COLOR_GREEN);
-    seqPrintSmallInt(tft, (int) swg);
-    tft->printSmallChar('%');
+    if (trackCtx >= 0 && trackCtx < NUMBER_OF_TIMBRES) {
+        uint8_t nLen = seq->getNoteSteps(trackCtx);
+        uint8_t nDiv = seq->getNoteClockDiv(trackCtx);
+        tft->setCursorInPixel(164, 25);
+        tft->setCharColor(COLOR_LIGHT_GRAY);
+        seqPrintSmallStr(tft, "L");
+        tft->setCharColor(COLOR_YELLOW);
+        seqPrintSmallInt(tft, (int) nLen);
+        tft->setCharColor(COLOR_LIGHT_GRAY);
+        seqPrintSmallStr(tft, " /");
+        tft->setCharColor(nDiv > 1u ? COLOR_GOLD : COLOR_GRAY);
+        seqPrintSmallInt(tft, (int) nDiv);
+    } else {
+        uint8_t swg = seq->getGlobalSwing();
+        tft->setCursorInPixel(172, 25);
+        tft->setCharColor(COLOR_LIGHT_GRAY);
+        seqPrintSmallStr(tft, "Swg:");
+        tft->setCharColor(swg == 50u ? COLOR_GRAY : COLOR_GOLD);
+        seqPrintSmallInt(tft, (int) swg);
+        tft->printSmallChar('%');
+    }
 }
 
 #endif /* FMDISPLAY_SEQUENCER_INTERNAL_H_ */

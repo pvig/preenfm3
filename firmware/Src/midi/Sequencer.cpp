@@ -280,12 +280,12 @@ void Sequencer::setMotionClockDiv(int instrument, uint8_t div) {
 void Sequencer::advancePolymetricTick(uint16_t deltaTicks) {
     uint8_t ratio = seqExtra.globalTempoRatio;
     if (ratio < SEQ_SPEED_NORMAL) {
-        // Divided speed: 0=/8 (shift 3), 1=/4 (shift 2), 2=/2 (shift 1) with exact remainder
+        // Divided speed: 0=/32 (shift 5) .. 4=/2 (shift 1) with exact remainder
         uint8_t shift = (uint8_t) (SEQ_SPEED_NORMAL - ratio);
         uint32_t acc = (uint32_t) deltaTicks + (uint32_t) seqExtra.tempoHalfRem;
         seqExtra.absTick += (acc >> shift);
         seqExtra.tempoHalfRem = (uint8_t) (acc & ((1u << shift) - 1u));
-    } else if (ratio == 4u) {
+    } else if (ratio == (SEQ_SPEED_NORMAL + 1u)) {
         // Double-time (x2)
         seqExtra.absTick += ((uint32_t) deltaTicks << 1);
     } else {
@@ -328,6 +328,18 @@ bool Sequencer::isTrackSounding(uint8_t instrument) const {
     const SeqTrackExtra &tr = seqExtra.tracks[instrument];
     return (tr.soundingNotes[0] | tr.soundingNotes[1] | tr.soundingNotes[2]
           | tr.soundingNotes[3] | tr.soundingNotes[4]) != 0u;
+}
+
+uint8_t Sequencer::getTrackPhaseWidth(uint8_t instrument, uint8_t maxWidth) const {
+    if (instrument >= NUMBER_OF_TIMBRES) {
+        return 0u;
+    }
+    uint16_t len = getInstrumentTimerLen((int) instrument);
+    if (len == 0u) {
+        return 0u;
+    }
+    uint32_t w = ((uint32_t) getNoteTimerNow(instrument) * (uint32_t) maxWidth) / (uint32_t) len;
+    return (w > maxWidth) ? maxWidth : (uint8_t) w;
 }
 
 bool Sequencer::setSeqActivated(uint8_t instrument) {

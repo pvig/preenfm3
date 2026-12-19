@@ -249,6 +249,7 @@ void FMDisplaySequencer::refreshPerfScreenByStep(int instrument, int &refreshSta
             uint8_t mState = seqGetMotionVisualState(sequencer_, inst);
             seqUi.motionStatusCache[inst] = mState;
             seqDrawMotionBadge(tft_, inst, mState);
+            seqUi.phaseBarCache[inst] = 0xFFu;
             break;
         }
         default:
@@ -438,6 +439,28 @@ void FMDisplaySequencer::tempoClickPerf() {
                     bool isCompressed = synthState_->mixerState.instrumentState_[timbre].compressorType > 0;
                     tft_->drawLevelMetter(X_PERF_NUM, Y_START_SEQ + 7 + timbre * 27 + 20, 230, 3, 5, volume, isCompressed, gr);
                 }
+            }
+        }
+    } else {
+        // Lightweight 2px polymetric loop phase bar under each track row
+        int curInst = synthState_->getCurrentTimbre();
+        for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
+            bool active = sequencer_->isStepActivated(i) || sequencer_->isSeqActivated((uint8_t) i);
+            uint8_t fillW = 0u;
+            if (active && sequencer_->isRunning()) {
+                fillW = sequencer_->getTrackPhaseWidth((uint8_t) i, 228u);
+            }
+            uint8_t prev = seqUi.phaseBarCache[i];
+            if (prev == 0xFFu || fillW < prev || (uint8_t) (fillW - prev) >= 2u) {
+                int by = Y_START_SEQ + 7 + i * 27 + 21;
+                if (prev == 0xFFu || fillW < prev) {
+                    tft_->fillArea(X_PERF_NUM, by, 228, 2, COLOR_DARK_GRAY);
+                }
+                if (fillW > 0u) {
+                    tft_->fillArea(X_PERF_NUM, by, fillW, 2,
+                        (i == curInst) ? COLOR_YELLOW : (sequencer_->isMuted(i) ? COLOR_GRAY : COLOR_GOLD));
+                }
+                seqUi.phaseBarCache[i] = fillW;
             }
         }
     }

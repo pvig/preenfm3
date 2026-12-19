@@ -37,6 +37,7 @@ FMDisplaySequencer::FMDisplaySequencer() {
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
         seqUi.motionStatusCache[i] = 0xFF;
         seqUi.activatedCache[i] = 0xFF;
+        seqUi.phaseBarCache[i] = 0xFF;
         seqUi.lastVolume[i] = 0.0f;
         seqUi.lastGainReduction[i] = 0.0f;
     }
@@ -50,8 +51,8 @@ FMDisplaySequencer::FMDisplaySequencer() {
     seqUi.lastSelectedInstrument = 0;
     seqUi.activeSceneCache = 0xFF;
     seqUi.pendingSceneCache = 0xFF;
-    seqUi.sceneFlashIdx = 0xFF;
-    seqUi.sceneFlashTicks = 0;
+    seqUi.btnFlashIdx = 0xFF;
+    seqUi.btnFlashTicks = 0;
     seqUi.barResyncCache = 0xFF;
     seqUi.stepPlayheadCache = 0xFF;
     seqUi.bannerBgCache = 0xFF;
@@ -132,10 +133,16 @@ static void drawMuteOverlayButton(TftDisplay *tft, Sequencer *seq, uint8_t idx) 
         seq->isMuted(idx) ? COLOR_GRAY : COLOR_GREEN, COLOR_DARK_YELLOW);
 }
 
+static void drawHoldHintMark(TftDisplay *tft, uint8_t btn) {
+    int left = (btn % 3) * 80 + 40 - 36;
+    int by = 270 + (btn > 2 ? 29 : 0);
+    tft->fillArea(left, by, 72, 1, COLOR_GOLD);
+}
+
 static void drawSceneRecallButton(TftDisplay *tft, Sequencer *seq, uint8_t idx) {
     char lbl[3] = {'S', (char) ('1' + idx), '\0'};
     uint8_t btn = (uint8_t) (idx + 1);
-    bool isFlash = (seqUi.sceneFlashIdx == idx && seqUi.sceneFlashTicks > 0u);
+    bool isFlash = (seqUi.btnFlashIdx == btn && seqUi.btnFlashTicks > 0u);
     bool isAct = (seq->getActiveScene() == idx);
     bool isPend = (seq->getPendingScene() == idx);
     if (isFlash) {
@@ -151,23 +158,30 @@ static void drawSceneRecallButton(TftDisplay *tft, Sequencer *seq, uint8_t idx) 
         tft->drawSimpleButton(lbl, 270, 29, btn,
             seq->isSceneValid(idx) ? COLOR_WHITE : COLOR_GRAY, COLOR_DARK_YELLOW);
     }
+    drawHoldHintMark(tft, btn);
 }
 
 void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
     if (seqMode_ == SEQ_MODE_MUTE) {
         drawMuteOverlayButton(tft_, sequencer_, btn);
+        if (btn == 0) {
+            drawHoldHintMark(tft_, 0);
+        }
         return;
     }
     if (seqMode_ == SEQ_MODE_SCENE) {
         if (btn == 0) {
             tft_->drawSimpleButton("Back", 270, 29, 0, COLOR_BLACK, COLOR_GOLD);
+            drawHoldHintMark(tft_, 0);
         } else if (btn <= SEQ_SCENE_COUNT) {
             drawSceneRecallButton(tft_, sequencer_, (uint8_t) (btn - 1));
         } else {
             refreshPlayButton();
+            drawHoldHintMark(tft_, 5);
         }
         return;
     }
+    bool flashB4 = (btn == 4 && seqUi.btnFlashIdx == 4 && seqUi.btnFlashTicks > 0u);
     switch (btn) {
         case 0:
             if (seqMode_ == SEQ_MODE_NORMAL) {
@@ -176,18 +190,24 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
                 } else {
                     tft_->drawSimpleButton("Scene", 270, 29, 0, COLOR_WHITE, COLOR_DARK_YELLOW);
                 }
+                drawHoldHintMark(tft_, 0);
             } else if (seqMode_ == SEQ_MODE_STEP) {
                 if (seqUi.editingStep || seqUi.editingSub >= 0) {
                     tft_->drawSimpleButton("Back", 270, 29, 0, COLOR_BLACK, COLOR_GOLD);
+                    if (!seqUi.editingStep) {
+                        drawHoldHintMark(tft_, 0);
+                    }
                 } else {
                     uint8_t v3 = ((uint8_t *) &stepCurrentData_)[3];
                     bool onSub = seqIsHyperstep(v3);
                     seqUi.cursorOnSubCache = onSub ? 1 : 0;
                     tft_->drawSimpleButton(onSub ? "Sub>" : "Edit", 270, 29, 0,
                         COLOR_WHITE, COLOR_DARK_YELLOW);
+                    drawHoldHintMark(tft_, 0);
                 }
             } else {
                 tft_->drawSimpleButton("Perf", 270, 29, 0, COLOR_WHITE, COLOR_DARK_YELLOW);
+                drawHoldHintMark(tft_, 0);
             }
             break;
         case 1:
@@ -201,6 +221,9 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
                 }
             } else {
                 tft_->drawSimpleButton("Step", 270, 29, 1, COLOR_WHITE, COLOR_DARK_YELLOW);
+                if (seqMode_ == SEQ_MODE_NORMAL) {
+                    drawHoldHintMark(tft_, 1);
+                }
             }
             break;
         case 2:
@@ -230,19 +253,25 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
             break;
         case 4:
             if (seqMode_ == SEQ_MODE_STEP) {
-                tft_->drawSimpleButton("ClrSt", 270, 29, 4, COLOR_GOLD, COLOR_DARK_YELLOW);
+                tft_->drawSimpleButton("ClrSt", 270, 29, 4,
+                    flashB4 ? COLOR_BLACK : COLOR_GOLD,
+                    flashB4 ? COLOR_YELLOW : COLOR_DARK_YELLOW);
             } else if (seqMode_ == SEQ_MODE_CC) {
-                tft_->drawSimpleButton("ClrCC", 270, 29, 4, COLOR_GOLD, COLOR_DARK_YELLOW);
+                tft_->drawSimpleButton("ClrCC", 270, 29, 4,
+                    flashB4 ? COLOR_BLACK : COLOR_GOLD,
+                    flashB4 ? COLOR_YELLOW : COLOR_DARK_YELLOW);
             } else {
                 bool pending = sequencer_->isBarResyncPending();
                 seqUi.barResyncCache = pending ? 1u : 0u;
                 tft_->drawSimpleButton("ReSync", 270, 29, 4,
-                    pending ? COLOR_BLACK : COLOR_GOLD,
-                    pending ? COLOR_CYAN : COLOR_DARK_YELLOW);
+                    (flashB4 || pending) ? COLOR_BLACK : COLOR_GOLD,
+                    flashB4 ? COLOR_YELLOW : (pending ? COLOR_CYAN : COLOR_DARK_YELLOW));
             }
+            drawHoldHintMark(tft_, 4);
             break;
         case 5:
             refreshPlayButton();
+            drawHoldHintMark(tft_, 5);
             break;
     }
 }
@@ -358,13 +387,8 @@ void FMDisplaySequencer::syncSeqTheme(int instrument, bool force) {
         seqUi.bannerInstCache = wantInst;
         drawBannerTrackBadge(tft_, wantInst);
     }
-    if (force || seqUi.borderColCache != (uint8_t) th.borderCol) {
-        seqUi.borderColCache = (uint8_t) th.borderCol;
-        tft_->fillArea(0, Y_START_SEQ, 240, 2, th.borderCol);
-        tft_->fillArea(0, Y_START_SEQ + 168, 240, 2, th.borderCol);
-        tft_->fillArea(0, Y_START_SEQ + 2, 2, 166, th.borderCol);
-        tft_->fillArea(238, Y_START_SEQ + 2, 2, 166, th.borderCol);
-    }
+    // Clean borderless central area: alert state (Rec / Pending Scene) still reflected via buttons/header
+    seqUi.borderColCache = (uint8_t) th.borderCol;
 }
 
 void FMDisplaySequencer::refreshSequencerByStep(int instrument, int &refreshStatus, int &endRefreshStatus) {
@@ -409,7 +433,10 @@ void FMDisplaySequencer::refreshSequencerByStep(int instrument, int &refreshStat
                     tft_->print(' ');
                 }
             }
-            seqDrawHeaderScale(tft_, sequencer_);
+            int trackCtx = (seqMode_ == SEQ_MODE_STEP || seqMode_ == SEQ_MODE_CC
+                            || (seqMode_ == SEQ_MODE_NORMAL && seqUi.viewingTrack))
+                ? instrument : -1;
+            seqDrawHeaderScale(tft_, sequencer_, trackCtx);
             break;
         }
         case 18: {
@@ -569,8 +596,8 @@ void FMDisplaySequencer::buttonLongPressed(int instrument, int button) {
         } else if (button >= BUTTON_PFM3_2 && button <= BUTTON_PFM3_5) {
             uint8_t scIdx = (uint8_t) (button - BUTTON_PFM3_2);
             sequencer_->storeCurrentToScene(scIdx);
-            seqUi.sceneFlashIdx = scIdx;
-            seqUi.sceneFlashTicks = 3;
+            seqUi.btnFlashIdx = (uint8_t) (scIdx + 1u);
+            seqUi.btnFlashTicks = 3;
             refresh(12, 2);
         }
         return;
@@ -710,10 +737,15 @@ void FMDisplaySequencer::buttonPressed(int instrument, int button) {
             if (seqMode_ == SEQ_MODE_CC) {
                 uint8_t ccFilter = seqGetCCLayerFilter(synthState_, seqUi.ccSelectedLayer);
                 sequencer_->clearCC((uint8_t) instrument, ccFilter);
-                refresh(14, 9);
+                seqUi.btnFlashIdx = 4;
+                seqUi.btnFlashTicks = 2;
+                refresh(14, 2);
             } else {
-                // Perf / Track: Track ReSync (current track only; Hold B5 = global ReSync all tracks)
+                // Perf / Track: Track ReSync (current track only; Hold B5 = Bar ReSync)
                 sequencer_->requestTrackResync((uint8_t) instrument);
+                seqUi.btnFlashIdx = 4;
+                seqUi.btnFlashTicks = 2;
+                refresh(2, 2);
             }
             break;
         case BUTTON_PFM3_6:
@@ -754,6 +786,15 @@ void FMDisplaySequencer::tempoClick() {
         tft_->print('%');
     }
 
+    if (seqUi.btnFlashTicks > 0u) {
+        seqUi.btnFlashTicks--;
+        if (seqUi.btnFlashTicks == 0u && seqUi.btnFlashIdx < 6u) {
+            uint8_t oldBtn = seqUi.btnFlashIdx;
+            seqUi.btnFlashIdx = 0xFFu;
+            refresh(6 - oldBtn, 6 - oldBtn);
+        }
+    }
+
     if (seqMode_ == SEQ_MODE_NORMAL || seqMode_ == SEQ_MODE_MUTE) {
         tempoClickPerf();
     } else if (seqMode_ == SEQ_MODE_SCENE) {
@@ -783,7 +824,16 @@ void FMDisplaySequencer::sequencerWasUpdated(uint8_t timbre, uint8_t seqValue, u
             break;
         case SEQ_VALUE_PLAY_INST:
         case SEQ_VALUE_RECORD_INST:
-            if (seqMode_ == SEQ_MODE_NORMAL || seqMode_ == SEQ_MODE_MUTE) {
+            if (seqUi.btnFlashTicks > 0u) {
+        seqUi.btnFlashTicks--;
+        if (seqUi.btnFlashTicks == 0u && seqUi.btnFlashIdx < 6u) {
+            uint8_t oldBtn = seqUi.btnFlashIdx;
+            seqUi.btnFlashIdx = 0xFFu;
+            refresh(6 - oldBtn, 6 - oldBtn);
+        }
+    }
+
+    if (seqMode_ == SEQ_MODE_NORMAL || seqMode_ == SEQ_MODE_MUTE) {
                 refreshAllInstruments();
             }
             refresh(3, 2);
@@ -794,7 +844,16 @@ void FMDisplaySequencer::sequencerWasUpdated(uint8_t timbre, uint8_t seqValue, u
             }
             break;
         case SEQ_VALUE_TRANSPOSE:
-            if (seqMode_ == SEQ_MODE_NORMAL || seqMode_ == SEQ_MODE_MUTE) {
+            if (seqUi.btnFlashTicks > 0u) {
+        seqUi.btnFlashTicks--;
+        if (seqUi.btnFlashTicks == 0u && seqUi.btnFlashIdx < 6u) {
+            uint8_t oldBtn = seqUi.btnFlashIdx;
+            seqUi.btnFlashIdx = 0xFFu;
+            refresh(6 - oldBtn, 6 - oldBtn);
+        }
+    }
+
+    if (seqMode_ == SEQ_MODE_NORMAL || seqMode_ == SEQ_MODE_MUTE) {
                 refreshAllInstruments();
             }
             break;
@@ -804,7 +863,16 @@ void FMDisplaySequencer::sequencerWasUpdated(uint8_t timbre, uint8_t seqValue, u
                 refresh(14, 2);
             } else {
                 refresh(19, 19);
-                if (seqMode_ == SEQ_MODE_NORMAL || seqMode_ == SEQ_MODE_MUTE) {
+                if (seqUi.btnFlashTicks > 0u) {
+        seqUi.btnFlashTicks--;
+        if (seqUi.btnFlashTicks == 0u && seqUi.btnFlashIdx < 6u) {
+            uint8_t oldBtn = seqUi.btnFlashIdx;
+            seqUi.btnFlashIdx = 0xFFu;
+            refresh(6 - oldBtn, 6 - oldBtn);
+        }
+    }
+
+    if (seqMode_ == SEQ_MODE_NORMAL || seqMode_ == SEQ_MODE_MUTE) {
                     refreshAllInstruments();
                 }
             }

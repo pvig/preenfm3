@@ -100,8 +100,8 @@ struct SeqExtraState {
     int8_t            globalTranspose;      // -24..+24 semitones (applied to harmFollow tracks)
     uint8_t           globalSwing;          // 50..75 (%)
     uint8_t           globalVelPct;         // 25..150 (%) global velocity multiplier
-    uint8_t           globalTempoRatio;     // 0=/8, 1=/4, 2=/2, 3=x1, 4=x2
-    uint8_t           tempoHalfRem;         // Fractional remainder accumulator (0..7) for /2, /4, /8
+    uint8_t           globalTempoRatio;     // 0=/32, 1=/16, 2=/8, 3=/4, 4=/2, 5=x1, 6=x2
+    uint8_t           tempoHalfRem;         // Fractional remainder accumulator (0..31) for /2../32
     uint8_t           activeScene;          // 0..SEQ_SCENE_COUNT-1 or 0xFF
     uint8_t           pendingScene;         // 0..SEQ_SCENE_COUNT-1 or 0xFF
     uint8_t           sceneSyncMode;        // 0=Imm, 1=Beat, 2=Bar

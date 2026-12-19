@@ -662,6 +662,9 @@ bool FMDisplaySequencer::buttonPressedStep(int instrument, int button) {
                 moveStepCursor(instrument, 1);
                 refreshStepCursor();
             }
+            seqUi.btnFlashIdx = 4;
+            seqUi.btnFlashTicks = 2;
+            refresh(2, 2);
             return true;
         default:
             return false;

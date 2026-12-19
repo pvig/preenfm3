@@ -44,8 +44,8 @@ enum SEQ_VERSION {
 
 #define SEQ_SUB_COUNT          6
 #define SEQ_SCENE_COUNT        4
-#define SEQ_SPEED_COUNT        5   // 0=/8, 1=/4, 2=/2, 3=x1, 4=x2
-#define SEQ_SPEED_NORMAL       3u  // x1
+#define SEQ_SPEED_COUNT        7   // 0=/32, 1=/16, 2=/8, 3=/4, 4=/2, 5=x1, 6=x2
+#define SEQ_SPEED_NORMAL       5u  // x1
 #define SEQ_STEP_SUB_BASE    128u  // values[3] = 128..133 encodes Hyperstep Sub1..Sub6 (values[2] = 64 + transpose)
 #define SEQ_SUB_TRANSP_ZERO   64u
 #define SEQ_SCALE_COUNT       10   // 0=Chrom, 1=Maj, 2=Min, 3=Dor, 4=Phr, 5=Lyd, 6=Mix, 7=HMin, 8=PMin, 9=PMaj
@@ -171,6 +171,7 @@ public:
         return stepActivated_[seqNumber];
     }
     bool isTrackSounding(uint8_t instrument) const;
+    uint8_t getTrackPhaseWidth(uint8_t instrument, uint8_t maxWidth) const;
 
     float getPrecount() {
         return precount_;
