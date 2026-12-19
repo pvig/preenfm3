@@ -3,6 +3,7 @@
  */
 
 #include "SequencerInternal.h"
+#include "SequencerGenerator.h"
 #include "Synth.h"
 #include "FMDisplaySequencer.h"
 
@@ -179,7 +180,11 @@ void Sequencer::processStepTrack(int instrument, uint16_t endTimer) {
         return;
     }
     int seqNumber = instrumentStepSeq_[instrument];
+    uint8_t prevIndex = instrumentStepIndex_[instrument];
     instrumentStepIndex_[instrument] = currentIndex;
+    if (currentIndex == 0u && prevIndex > 0u && prevIndex < 255u) {
+        seqGenNotifyTrackLoopWrap((uint8_t) instrument);
+    }
     uint16_t newUnique = stepNotes[seqNumber][currentIndex].unique;
 
     if (instrumentStepLastUnique_[instrument] == newUnique && currentIndex != 0) {

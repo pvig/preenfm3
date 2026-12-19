@@ -213,6 +213,12 @@ void preenfm3Loop() {
         fmDisplay3.tempoClick();
     }
 
+    if (unlikely(sequencer.processPendingEvolutions())) {
+        if (synthState.fullState.synthMode == SYNTH_MODE_SEQUENCER) {
+            fmDisplay3.setRefreshStatus(17);
+        }
+    }
+
     while (fmDisplay3.needRefresh() && tft.getNumberOfPendingActions() < 48) {
         fmDisplay3.refreshAllScreenByStep();
     }

@@ -254,3 +254,13 @@ void Sequencer::recallScene(uint8_t idx, bool fromMidi) {
         synth_->sendMidiCCOut(114u, idx);
     }
 }
+
+bool Sequencer::isArpDetached() const {
+    return (synth_ != 0 && synth_->isArpDetached());
+}
+
+void Sequencer::applyGeneratedScene(uint8_t idx) {
+    if (idx < SEQ_SCENE_COUNT) {
+        applySceneNow(idx);
+    }
+}

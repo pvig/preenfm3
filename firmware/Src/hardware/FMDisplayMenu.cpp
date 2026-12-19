@@ -15,6 +15,7 @@
  */
 
 #include "FMDisplayMenu.h"
+#include "SequencerGenerator.h"
 #include "SynthState.h"
 #include "TftDisplay.h"
 #include "version.h"
@@ -126,6 +127,28 @@ void FMDisplayMenu::refreshMenuByStep(int currentTimbre, int refreshStatus) {
                         // Default Empty button
                         tft_->drawSimpleButton("Yes", 270, 29, button, COLOR_YELLOW, COLOR_DARK_RED);
                         return;
+                    }
+                    break;
+                case MENUTYPE_SEQ_GEN:
+                    switch (button) {
+                        case 0:
+                            tft_->drawSimpleButton("Gen", 270, 29, button, COLOR_YELLOW, COLOR_DARK_RED);
+                            return;
+                        case 1:
+                            tft_->drawSimpleButton("Mut", 270, 29, button, COLOR_GOLD, COLOR_DARK_RED);
+                            return;
+                        case 2:
+                            tft_->drawSimpleButton("Note", 270, 29, button, COLOR_WHITE, COLOR_DARK_RED);
+                            return;
+                        case 3:
+                            tft_->drawSimpleButton("Rhtm", 270, 29, button, COLOR_WHITE, COLOR_DARK_RED);
+                            return;
+                        case 4:
+                            tft_->drawSimpleButton("Undo", 270, 29, button, seqGenCanUndo() ? COLOR_CYAN : COLOR_GRAY, COLOR_DARK_RED);
+                            return;
+                        case 5:
+                            tft_->drawSimpleBorderButton("Back", 270, 29, button, COLOR_LIGHT_GRAY, COLOR_DARK_RED);
+                            return;
                     }
                     break;
                 default:
@@ -272,6 +295,13 @@ void FMDisplayMenu::encoderTurned(int currentTimbre, int encoder, int ticks) {
             }
             return;
             break;
+        case MENU_SEQUENCER_GEN: {
+            Sequencer *seq = storage_->getSequenceBank()->getSequencer();
+            if (seqGenChangeParam(seq, encoder, ticks)) {
+                synthState_->propagateNewMenuSelect();
+            }
+            return;
+        }
         default:
             break;
     }
@@ -393,6 +423,38 @@ void FMDisplayMenu::buttonPressed(int currentTimbre, int button) {
             synthState_->restoreTestNote();
             return;
         }
+    }
+
+    // Special treatment for Sequencer Generator & Evolution
+    if (unlikely(fullState->currentMenuItem->menuState == MENU_SEQUENCER_GEN)) {
+        Sequencer *seq = storage_->getSequenceBank()->getSequencer();
+        switch (button) {
+            case 0:
+                seqGenActionGen(seq);
+                break;
+            case 1:
+                seqGenActionMutate(seq);
+                break;
+            case 2:
+                seqGenActionNotes(seq);
+                break;
+            case 3:
+                seqGenActionRhythm(seq);
+                break;
+            case 4:
+                seqGenActionUndo(seq);
+                break;
+            case 5:
+                fullState->currentMenuItem = getMenuBack(currentTimbre);
+                synthState_->propagateNewMenuState();
+                synthState_->propagateNewMenuSelect();
+                return;
+            default:
+                return;
+        }
+        tft_->drawSimpleButton("Undo", 270, 29, 4, seqGenCanUndo() ? COLOR_CYAN : COLOR_GRAY, COLOR_DARK_RED);
+        synthState_->propagateNewMenuSelect();
+        return;
     }
 
     // Enter name ?
@@ -708,6 +770,9 @@ void FMDisplayMenu::buttonPressed(int currentTimbre, int button) {
         case MENU_PRESET_RANDOMIZER:
             copySynthParams((char*) synthState_->params, (char*) &synthState_->backupParams);
             break;
+        case MENU_SEQUENCER_GEN:
+            seqGenOnEnterMenu(storage_->getSequenceBank()->getSequencer(), (uint8_t) currentTimbre);
+            break;
         case MENU_SD_CREATE_PRESET_FILE:
             copyAndTransformString(fullState->name, "Bank");
             break;
@@ -975,6 +1040,23 @@ void FMDisplayMenu::displayMenuState(FullState *fullState) {
             tft_->setCursor(1, 9);
             tft_->print("Indices   Modulation");
             break;
+        case MENU_SEQUENCER_GEN: {
+            tft_->setCharBackgroundColor(COLOR_BLACK);
+            tft_->setCharColor(COLOR_GRAY);
+            tft_->setCursorInPixel(12, 134);
+            tft_->printSmallChars("Target");
+            tft_->setCursorInPixel(90, 134);
+            tft_->printSmallChars("Style");
+            tft_->setCursorInPixel(168, 134);
+            tft_->printSmallChars("Dens");
+            tft_->setCursorInPixel(12, 186);
+            tft_->printSmallChars("Mut%");
+            tft_->setCursorInPixel(90, 186);
+            tft_->printSmallChars("Spice");
+            tft_->setCursorInPixel(168, 186);
+            tft_->printSmallChars("Evolve");
+            break;
+        }
         case MENU_CONFIG_SETTINGS:
             previousConfigSetting_ = 255;
             break;
@@ -1121,6 +1203,53 @@ displayChars: tft_->setCharBackgroundColor(COLOR_BLACK);
             tft_->setCursor(13, 10);
             tft_->print(otherRandomizer[(int) fullState->randomizer.Modl]);
             break;
+        case MENU_SEQUENCER_GEN: {
+            Sequencer *seq = storage_->getSequenceBank()->getSequencer();
+            char buf[10];
+            tft_->setCharBackgroundColor(COLOR_BLACK);
+
+            // Status badge in header row (right side)
+            tft_->fillArea(160, menuStateRow_ * TFT_BIG_CHAR_HEIGHT, 76, TFT_BIG_CHAR_HEIGHT, COLOR_BLACK);
+            const char *badge = seqGenGetStatusBadge(seq);
+            TFT_COLOR badgeCol = (badge[0] == 'E' && badge[1] == 'V') ? COLOR_CYAN
+                               : ((badge[0] == 'E') ? COLOR_GRAY : COLOR_YELLOW);
+            tft_->setCharColor(badgeCol);
+            tft_->setCursorInPixel(166, menuStateRow_ * TFT_BIG_CHAR_HEIGHT);
+            tft_->print(badge);
+
+            // Row 1 values (E1 Target, E2 Style/Arc, E3 Dens)
+            tft_->fillArea(12, 152, 224, 22, COLOR_BLACK);
+            tft_->setCharColor(COLOR_YELLOW);
+            tft_->setCursorInPixel(12, 152);
+            tft_->print(seqGenGetTargetLabel(buf));
+
+            tft_->setCharColor(seqGenIsTargetSceneMode() ? COLOR_CYAN : COLOR_WHITE);
+            tft_->setCursorInPixel(90, 152);
+            tft_->print(seqGenGetStyleLabel());
+
+            tft_->setCharColor(COLOR_WHITE);
+            tft_->setCursorInPixel(168, 152);
+            tft_->print((int) seqGenGetDensity());
+            tft_->print('%');
+
+            // Row 2 values (E4 Mut%, E5 Spice, E6 Evolve)
+            tft_->fillArea(12, 204, 224, 22, COLOR_BLACK);
+            tft_->setCharColor(COLOR_GOLD);
+            tft_->setCursorInPixel(12, 204);
+            tft_->print((int) seqGenGetMutPct());
+            tft_->print('%');
+
+            tft_->setCharColor(COLOR_WHITE);
+            tft_->setCursorInPixel(90, 204);
+            tft_->print((int) seqGenGetSpice());
+            tft_->print('%');
+
+            const char *evoLbl = seqGenGetEvolveLabel();
+            tft_->setCharColor((evoLbl[0] == 'O' && evoLbl[1] == 'f') ? COLOR_GRAY : COLOR_CYAN);
+            tft_->setCursorInPixel(168, 204);
+            tft_->print(evoLbl);
+            break;
+        }
         case MENU_CONFIG_SETTINGS:
             if (previousConfigSetting_ != fullState->menuSelect) {
                 tft_->pauseRefresh();

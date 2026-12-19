@@ -1,0 +1,1371 @@
+/*
+ * SequencerGenerator.cpp — Musical Sequence Generator, Diatonic Mutator,
+ * Declarative Scene Arc Recipes (SEQ_SCENE_RECIPES), and Auto-Evolve (Drift / Orbit).
+ *
+ * 0 bytes DTCMRAM: all runtime state & Undo/Anchor snapshots live in .ram_d1.
+ * All heavy work runs in the main loop (never inside Audio ISR or SysTick).
+ */
+
+#include "SequencerGenerator.h"
+#include "SequencerInternal.h"
+#include "Synth.h"
+#include "stm32h7xx_hal.h"
+#include <string.h>
+
+extern RNG_HandleTypeDef hrng;
+
+// ---------------------------------------------------------------------------
+// Scale Pitch-Class Masks (matching SequencerStep.cpp 0..9)
+// ---------------------------------------------------------------------------
+static const uint16_t genScaleMasks[SEQ_SCALE_COUNT] = {
+    0x0FFFu, // 0: Chromatic
+    0x0AB5u, // 1: Major          (0,2,4,5,7,9,11)
+    0x05ADu, // 2: Natural Minor  (0,2,3,5,7,8,10)
+    0x06ADu, // 3: Dorian         (0,2,3,5,7,9,10)
+    0x05ABu, // 4: Phrygian       (0,1,3,5,7,8,10)
+    0x0AC5u, // 5: Lydian         (0,2,4,6,7,9,11)
+    0x06B5u, // 6: Mixolydian     (0,2,4,5,7,9,10)
+    0x09ADu, // 7: Harmonic Minor (0,2,3,5,7,8,11)
+    0x04A9u, // 8: Pentatonic Min (0,3,5,7,10)
+    0x0295u  // 9: Pentatonic Maj (0,2,4,7,9)
+};
+
+// Scale indices for declarative recipes
+enum {
+    SC_CHROM = 0,
+    SC_MAJ   = 1,
+    SC_MIN   = 2,
+    SC_DOR   = 3,
+    SC_PHR   = 4,
+    SC_LYD   = 5,
+    SC_MIX   = 6,
+    SC_HMIN  = 7,
+    SC_PMIN  = 8,
+    SC_PMAJ  = 9
+};
+
+// Speed indices (SEQ_SPEED_COUNT = 7: 0=/32, 1=/16, 2=/8, 3=/4, 4=/2, 5=x1, 6=x2)
+enum {
+    SPD_D2 = 4,
+    SPD_X1 = 5,
+    SPD_X2 = 6
+};
+
+// Arp constants matching FMDisplayEditor.cpp / Timbre.cpp
+// arp[7] = { clock(0=Off,2=Ext), dir(0=Up,1=Dn,2=UpDn,4=Rand), oct(1..3), pat(0..21), div(8=1/4,10=1/8,11=1/12,12=1/16), dur(0..16), latch(0/1) }
+#define ARP_OFF()                              { 0, 0, 1, 0, 12, 12, 0 }
+#define ARP_EXT(dir, oct, pat, div, dur)       { 2, (dir), (oct), (pat), (div), (dur), 0 }
+
+// ---------------------------------------------------------------------------
+// Declarative Scene Arc Recipes in Flash (0 bytes RAM)
+// To add a new recipe, simply append one entry to sceneArcRecipes[]!
+// ---------------------------------------------------------------------------
+struct SceneSlotSpec {
+    int8_t  rootOffset;  // Semitone offset from current Global Root
+    uint8_t scaleType;   // SC_CHROM..SC_PMAJ
+    int8_t  trp;         // Global transpose (-24..+24)
+    uint8_t velPct;      // 25..150 (%)
+    uint8_t speedIdx;    // 0..6 (SPD_D2=4, SPD_X1=5, SPD_X2=6)
+    uint8_t swing;       // 50..75 (%)
+    uint8_t muteMask;    // 6-bit mask (bit t = 1 => track t muted)
+    uint8_t roles[NUMBER_OF_TIMBRES]; // CPT_PART_* per timbre
+    uint8_t arp[3][SEQ_SCENE_ARP_PARAMS]; // Detached Arp presets for T1..T3
+};
+
+struct SceneArcRecipe {
+    const char   *name;      // Short label (max 7 chars)
+    uint8_t       baseStyle; // Motif style used in All+Scn mode
+    uint8_t       hasArp;    // 1 if arp[][] should be written when Arp in Preset == No
+    SceneSlotSpec slots[SEQ_SCENE_COUNT];
+};
+
+static const SceneArcRecipe sceneArcRecipes[] = {
+    // 1. Reflets dans l'eau — Mediantes chromatiques (+4 / +8 / -3)
+    {
+        "Mediant", SEQ_GEN_STYLE_AIRY, 0,
+        {
+            {  0, SC_PMAJ,   0,  75, SPD_X1, 50, 0x00,
+               { CPT_PART_LOWER, CPT_PART_UPPER, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  4, SC_LYD,    4,  95, SPD_X1, 50, 0x00,
+               { CPT_PART_EVEN, CPT_PART_ODD, CPT_PART_RISE, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  8, SC_LYD,    8, 110, SPD_X1, 50, 0x00,
+               { CPT_PART_EVEN, CPT_PART_ODD, CPT_PART_RISE, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  9, SC_DOR,   -3,  60, SPD_D2, 50, 0x03, // T1-T2 muted
+               { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } }
+        }
+    },
+    // 2. Pagodes / Estampes — Pedale fixe (Trp = 0), rotation modale
+    {
+        "Modal", SEQ_GEN_STYLE_AIRY, 0,
+        {
+            {  0, SC_PMAJ,   0,  80, SPD_X1, 50, 0x00,
+               { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  0, SC_DOR,    0,  90, SPD_X1, 50, 0x00,
+               { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  5, SC_LYD,    0, 105, SPD_X1, 50, 0x00,
+               { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  9, SC_PMIN,   0,  65, SPD_D2, 50, 0x00,
+               { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } }
+        }
+    },
+    // 3. L'Apres-midi d'un faune — Triton (+6) et ton entier
+    {
+        "Tritone", SEQ_GEN_STYLE_AIRY, 0,
+        {
+            {  0, SC_LYD,    0,  70, SPD_X1, 50, 0x00,
+               { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  6, SC_LYD,    6,  85, SPD_X1, 50, 0x00,
+               { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  7, SC_MIX,    7, 100, SPD_X1, 50, 0x00,
+               { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            { 10, SC_PMAJ,  -2,  55, SPD_D2, 50, 0x00,
+               { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } }
+        }
+    },
+    // 4. La Cathedrale engloutie — Clair-obscur grave & solennel
+    {
+        "Cathedr", SEQ_GEN_STYLE_CHORD, 0,
+        {
+            {  0, SC_DOR,  -12,  60, SPD_D2, 54, 0x00,
+               { CPT_PART_BASS, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  0, SC_LYD,    0, 115, SPD_X1, 55, 0x00,
+               { CPT_PART_BASS, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  3, SC_MAJ,    3, 125, SPD_X1, 56, 0x00,
+               { CPT_PART_BASS, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  0, SC_PHR,  -12,  55, SPD_D2, 54, 0x00,
+               { CPT_PART_BASS, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } }
+        }
+    },
+    // 5. Jeux d'eau / Harpe impressionniste (Arp detache)
+    {
+        "Harp", SEQ_GEN_STYLE_CHORD, 1,
+        {
+            {  0, SC_PMAJ,   0,  70, SPD_X1, 50, 0x06, // T2, T3 muted
+               { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  0, SC_LYD,    0,  90, SPD_X1, 50, 0x04, // T3 muted
+               { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_EXT(0, 2, 0, 12, 12), ARP_OFF() } },
+            {  4, SC_LYD,    4, 115, SPD_X1, 50, 0x00,
+               { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_EXT(2, 2, 0, 12, 12), ARP_EXT(4, 3, 0, 10, 11) } },
+            {  9, SC_DOR,   -3,  55, SPD_D2, 50, 0x00,
+               { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_EXT(1, 1, 0, 10, 10), ARP_OFF() } }
+        }
+    },
+    // 6. Carillon polyrythmique (1/8 vs 1/12 triolet vs 1/16)
+    {
+        "Chimes", SEQ_GEN_STYLE_CHORD, 1,
+        {
+            {  0, SC_PMAJ,   0,  75, SPD_X1, 50, 0x04, // T3 muted
+               { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_EXT(0, 1, 0, 10, 11), ARP_OFF() } },
+            {  0, SC_DOR,    0,  90, SPD_X1, 50, 0x00,
+               { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_EXT(0, 1, 0, 10, 11), ARP_EXT(1, 2, 0, 11, 12), ARP_OFF() } },
+            {  3, SC_LYD,    3, 120, SPD_X1, 50, 0x00,
+               { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_EXT(2, 1, 0, 10, 11), ARP_EXT(0, 2, 0, 12, 12), ARP_EXT(4, 3, 0, 11, 12) } },
+            {  7, SC_PMIN,  -5,  50, SPD_X1, 50, 0x01, // T1 muted
+               { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_EXT(1, 1, 0, 10, 13), ARP_EXT(1, 2, 0, 8, 12) } }
+        }
+    },
+    // 7. Minimalisme FM (Steve Reich / Brian Eno)
+    {
+        "Minimal", SEQ_GEN_STYLE_CHORD, 1,
+        {
+            {  0, SC_PMAJ,   0,  80, SPD_X1, 50, 0x00,
+               { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_EXT(0, 1, 0, 10, 12), ARP_OFF(), ARP_OFF() } },
+            {  0, SC_PMAJ,   0,  95, SPD_X1, 54, 0x00,
+               { CPT_PART_EVEN, CPT_PART_ODD, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_EXT(0, 1, 0, 12, 12), ARP_EXT(0, 1, 1, 12, 12), ARP_OFF() } },
+            {  7, SC_LYD,    7, 115, SPD_X1, 58, 0x00,
+               { CPT_PART_EVEN, CPT_PART_ODD, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_EXT(2, 2, 0, 12, 12), ARP_EXT(4, 2, 1, 12, 12), ARP_OFF() } },
+            {  0, SC_DOR,    0,  60, SPD_D2, 50, 0x00,
+               { CPT_PART_LOWER, CPT_PART_UPPER, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_EXT(1, 1, 0, 10, 11), ARP_OFF() } }
+        }
+    },
+    // 8. Morphing Pad <-> Pulse (Intro / Couplet / Drop / Break)
+    {
+        "PadPlse", SEQ_GEN_STYLE_CHORD, 1,
+        {
+            {  0, SC_MIN,    0,  70, SPD_X1, 50, 0x04, // T3 muted
+               { CPT_PART_LOWER, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  0, SC_MIN,    0,  95, SPD_X1, 50, 0x04, // T3 muted
+               { CPT_PART_LOWER, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_EXT(0, 1, 2, 12, 13), ARP_OFF(), ARP_OFF() } },
+            {  8, SC_LYD,    8, 130, SPD_X1, 50, 0x00,
+               { CPT_PART_LOWER, CPT_PART_INNER, CPT_PART_RISE, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_EXT(0, 2, 2, 12, 13), ARP_OFF(), ARP_EXT(2, 2, 0, 12, 12) } },
+            {  7, SC_PHR,    7,  60, SPD_X1, 50, 0x01, // T1 muted
+               { CPT_PART_LOWER, CPT_PART_ALL, CPT_PART_FALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_EXT(1, 1, 0, 10, 10) } }
+        }
+    }
+};
+
+static const uint8_t SEQ_SCENE_RECIPE_COUNT = (uint8_t) (sizeof(sceneArcRecipes) / sizeof(sceneArcRecipes[0]));
+// Last index is procedural "RandArc"
+static const uint8_t SEQ_SCENE_STYLE_COUNT = SEQ_SCENE_RECIPE_COUNT + 1u;
+
+// ---------------------------------------------------------------------------
+// Labels in Flash
+// ---------------------------------------------------------------------------
+static const char* const trackStyleLabels[SEQ_GEN_TRACK_STYLE_COUNT] = {
+    "Bass", "Lead", "Arp", "Chord", "Airy", "Acid", "Perc", "Auto"
+};
+
+static const char* const evolveLabels[SEQ_GEN_EVO_COUNT] = {
+    "Off", "D:1B", "D:2B", "D:4B", "D:8B", "O:1B", "O:2B", "O:4B", "O:8B"
+};
+
+static const uint8_t evolveCadenceBars[SEQ_GEN_EVO_COUNT] = {
+    0, 1, 2, 4, 8, 1, 2, 4, 8
+};
+
+// ---------------------------------------------------------------------------
+// Runtime State & Undo / Anchor Snapshots in .ram_d1 (0 bytes DTCMRAM!)
+// ---------------------------------------------------------------------------
+struct SeqGenRamState {
+    uint8_t      target;                             // 0..8 (SeqGenTarget)
+    uint8_t      trackStyle;                         // 0..7 (SeqGenTrackStyle)
+    uint8_t      sceneStyle;                         // 0..SEQ_SCENE_STYLE_COUNT-1
+    uint8_t      density;                            // 10..95 (%)
+    uint8_t      mutPct;                             // 5..60 (%)
+    uint8_t      spice;                              // 0..100 (%)
+    uint8_t      evolveMode[NUMBER_OF_TIMBRES];      // 0..8 per track
+    uint8_t      evolveMutPct[NUMBER_OF_TIMBRES];    // 5..60 per track
+    uint8_t      evolveBarCounter[NUMBER_OF_TIMBRES];
+    volatile uint8_t evolvePendingMask;              // 6-bit mask set on loop wrap
+    uint8_t      undoValid;                          // 0 = none, 1 = steps, 2 = scenes, 3 = both
+    uint8_t      undoTrackMask;                      // 6-bit mask of tracks saved in undoSteps
+    uint8_t      undoStepActivated[NUMBER_OF_TIMBRES];
+    uint8_t      anchorValidMask;                    // 6-bit mask of tracks with valid anchor
+    uint16_t     uniqueCounter;
+    uint32_t     rngState;
+    StepSeqValue undoSteps[NUMBER_OF_TIMBRES][256];
+    StepSeqValue anchorSteps[NUMBER_OF_TIMBRES][256];
+    SeqScene     undoScenes[SEQ_SCENE_COUNT];
+};
+
+static SeqGenRamState seqGen __attribute__((section(".ram_d2c")));
+static bool seqGenInitialized = false;
+
+// ---------------------------------------------------------------------------
+// Fast Hardware RNG + LCG Fallback (never blocks)
+// ---------------------------------------------------------------------------
+static uint32_t seqGenRand() {
+    if ((hrng.Instance->SR & RNG_SR_DRDY) != 0u) {
+        uint32_t hw = hrng.Instance->DR;
+        seqGen.rngState ^= hw;
+        return hw;
+    }
+    if (seqGen.rngState == 0u) {
+        seqGen.rngState = seqExtra.absTick ^ 0xA53C91E7u;
+    }
+    seqGen.rngState = seqGen.rngState * 1664525u + 1013904223u;
+    return seqGen.rngState;
+}
+
+static uint32_t seqGenRandRange(uint32_t maxExclusive) {
+    if (maxExclusive <= 1u) {
+        return 0u;
+    }
+    return seqGenRand() % maxExclusive;
+}
+
+static uint16_t nextUniqueId() {
+    seqGen.uniqueCounter++;
+    if (seqGen.uniqueCounter == 0u) {
+        seqGen.uniqueCounter = 1u;
+    }
+    return seqGen.uniqueCounter;
+}
+
+static void ensureInit() {
+    if (!seqGenInitialized) {
+        __HAL_RCC_D2SRAM3_CLK_ENABLE();
+        memset(&seqGen, 0, sizeof(seqGen));
+        seqGen.target = 0;
+        seqGen.trackStyle = SEQ_GEN_STYLE_AUTO;
+        seqGen.sceneStyle = 0;
+        seqGen.density = 55;
+        seqGen.mutPct = 20;
+        seqGen.spice = 40;
+        seqGen.uniqueCounter = 100;
+        seqGen.rngState = 0x13579BDFu;
+        seqGenInitialized = true;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scale & Euclidean Helpers
+// ---------------------------------------------------------------------------
+static int buildScaleNotes(uint8_t root, uint8_t scaleType, uint8_t minPitch, uint8_t maxPitch, uint8_t *out, int maxOut) {
+    if (scaleType >= SEQ_SCALE_COUNT) {
+        scaleType = 0;
+    }
+    uint16_t mask = genScaleMasks[scaleType];
+    root = (uint8_t) (root % 12u);
+    int count = 0;
+    for (int p = (int) minPitch; p <= (int) maxPitch && count < maxOut; ++p) {
+        int pc = (p - (int) root) % 12;
+        if (pc < 0) pc += 12;
+        if ((mask & (1u << pc)) != 0u) {
+            out[count++] = (uint8_t) p;
+        }
+    }
+    if (count == 0 && maxOut > 0) {
+        out[0] = (minPitch >= 1u) ? minPitch : 60u;
+        count = 1;
+    }
+    return count;
+}
+
+static uint8_t shiftNoteInScale(uint8_t pitch, int deltaDeg, uint8_t root, uint8_t scaleType, uint8_t minPitch, uint8_t maxPitch) {
+    uint8_t notes[64];
+    int n = buildScaleNotes(root, scaleType, minPitch, maxPitch, notes, 64);
+    int closest = 0;
+    int bestDist = 128;
+    for (int i = 0; i < n; ++i) {
+        int d = (int) notes[i] - (int) pitch;
+        if (d < 0) d = -d;
+        if (d < bestDist) {
+            bestDist = d;
+            closest = i;
+        }
+    }
+    int idx = closest + deltaDeg;
+    if (idx < 0) idx = 0;
+    if (idx >= n) idx = n - 1;
+    return notes[idx];
+}
+
+// Bresenham / Euclidean pulse distribution over `steps` (1..64)
+static void buildEuclideanMask(uint8_t steps, uint8_t pulses, uint8_t rotation, uint8_t *maskOut) {
+    if (steps < 1u) steps = 1u;
+    if (steps > 64u) steps = 64u;
+    if (pulses > steps) pulses = steps;
+    for (uint8_t i = 0; i < steps; ++i) {
+        maskOut[i] = 0u;
+    }
+    if (pulses == 0u) {
+        return;
+    }
+    uint16_t bucket = 0u;
+    for (uint8_t i = 0; i < steps; ++i) {
+        bucket += pulses;
+        if (bucket >= steps) {
+            bucket -= steps;
+            uint8_t pos = (uint8_t) ((i + rotation) % steps);
+            maskOut[pos] = 1u;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Track Step Inspection & Snapshot Helpers
+// ---------------------------------------------------------------------------
+static bool trackHasNotes(Sequencer *seq, uint8_t track) {
+    if (seq == 0 || track >= NUMBER_OF_TIMBRES) {
+        return false;
+    }
+    StepSeqValue *buf = seq->stepGetSequence(track);
+    uint16_t limit = (uint16_t) seq->getNoteSteps(track) * 4u;
+    if (limit > 256u) limit = 256u;
+    for (uint16_t i = 0; i < limit; ++i) {
+        if (buf[i].values[2] > 0u && buf[i].values[3] > 0u) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void refreshTrackStepActivated(Sequencer *seq, uint8_t track) {
+    if (seq == 0 || track >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    seq->setStepActivated(track, trackHasNotes(seq, track));
+}
+
+static void saveUndoTracks(Sequencer *seq, uint8_t trackMask) {
+    if (seq == 0) return;
+    seqGen.undoTrackMask = trackMask;
+    for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+        if ((trackMask & (1u << t)) != 0u) {
+            memcpy(seqGen.undoSteps[t], seq->stepGetSequence(t), sizeof(StepSeqValue) * 256u);
+            seqGen.undoStepActivated[t] = seq->isStepActivated(t) ? 1u : 0u;
+        }
+    }
+    seqGen.undoValid = 1u;
+}
+
+static void saveUndoScenes() {
+    for (uint8_t sc = 0; sc < SEQ_SCENE_COUNT; ++sc) {
+        seqGen.undoScenes[sc] = seqExtra.scenes[sc];
+    }
+    seqGen.undoValid = (seqGen.undoValid == 1u) ? 3u : 2u;
+}
+
+static void saveAnchorTrack(Sequencer *seq, uint8_t track) {
+    if (seq == 0 || track >= NUMBER_OF_TIMBRES) return;
+    memcpy(seqGen.anchorSteps[track], seq->stepGetSequence(track), sizeof(StepSeqValue) * 256u);
+    seqGen.anchorValidMask |= (uint8_t) (1u << track);
+}
+
+static void clearTrackSteps(Sequencer *seq, uint8_t track) {
+    StepSeqValue *buf = seq->stepGetSequence(track);
+    memset(buf, 0, sizeof(StepSeqValue) * 256u);
+}
+
+static void writeStepEvent(StepSeqValue *buf, uint16_t startSub, uint16_t lenSub, uint16_t limitSub,
+                           uint8_t vel, const uint8_t *notes, uint8_t noteCount) {
+    if (noteCount == 0u || vel == 0u || startSub >= limitSub) {
+        return;
+    }
+    StepSeqValue cell;
+    cell.full = 0u;
+    cell.unique = nextUniqueId();
+    cell.values[2] = vel;
+    for (uint8_t n = 0; n < noteCount && n < 5u; ++n) {
+        cell.values[3u + n] = notes[n];
+    }
+    for (uint16_t k = 0; k < lenSub && (startSub + k) < limitSub; ++k) {
+        buf[startSub + k] = cell;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Core Track Generator
+// ---------------------------------------------------------------------------
+static uint8_t resolveAutoStyle(uint8_t track) {
+    static const uint8_t autoMap[NUMBER_OF_TIMBRES] = {
+        SEQ_GEN_STYLE_BASS,
+        SEQ_GEN_STYLE_CHORD,
+        SEQ_GEN_STYLE_ARP,
+        SEQ_GEN_STYLE_LEAD,
+        SEQ_GEN_STYLE_AIRY,
+        SEQ_GEN_STYLE_PERC
+    };
+    return (track < NUMBER_OF_TIMBRES) ? autoMap[track] : SEQ_GEN_STYLE_LEAD;
+}
+
+static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, uint8_t density, uint8_t spice) {
+    if (seq == 0 || track >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    if (style == SEQ_GEN_STYLE_AUTO) {
+        style = resolveAutoStyle(track);
+    }
+
+    uint8_t steps = seq->getNoteSteps(track);
+    uint16_t limitSub = (uint16_t) steps * 4u;
+    if (limitSub > 256u) limitSub = 256u;
+
+    uint8_t root = seq->getScaleRoot();
+    uint8_t scaleType = seq->getScaleType();
+    // If Chromatic, use Minor or Major Pentatonic as musical default for generation
+    uint8_t genScale = (scaleType == 0u) ? (uint8_t) ((style == SEQ_GEN_STYLE_AIRY) ? SC_PMAJ : SC_DOR) : scaleType;
+
+    StepSeqValue *buf = seq->stepGetSequence(track);
+    clearTrackSteps(seq, track);
+
+    // Special case: CHORD (sustained 3-4 note chords per bar or half-bar for detached Arp / Pad)
+    if (style == SEQ_GEN_STYLE_CHORD) {
+        uint8_t scale[48];
+        int scLen = buildScaleNotes(root, genScale, 48u, 72u, scale, 48);
+        uint8_t chordLenSteps = (density >= 60u && steps >= 8u) ? 8u : ((steps >= 16u) ? 16u : steps);
+        if (chordLenSteps < 2u) chordLenSteps = steps;
+
+        // Diatonic progression degrees (I, IV, V, vi or I, iii, IV, ii)
+        static const uint8_t progDegs[4] = { 0, 3, 4, 5 };
+        uint8_t progOffset = (uint8_t) seqGenRandRange(4u);
+
+        for (uint8_t s = 0; s < steps; s += chordLenSteps) {
+            uint8_t deg = progDegs[(progOffset + (s / chordLenSteps)) & 3u];
+            int baseIdx = (int) deg % scLen;
+            uint8_t notes[4];
+            uint8_t nCount = 0;
+            notes[nCount++] = scale[baseIdx];
+            notes[nCount++] = scale[(baseIdx + 2) % scLen];
+            notes[nCount++] = scale[(baseIdx + 4) % scLen];
+            if (spice >= 40u && scLen >= 6) {
+                notes[nCount++] = scale[(baseIdx + 6) % scLen]; // 7th / 9th color
+            }
+            uint8_t vel = (uint8_t) (72u + seqGenRandRange(24u));
+            uint16_t durSub = (uint16_t) chordLenSteps * 4u;
+            if ((uint16_t) s * 4u + durSub > limitSub) {
+                durSub = limitSub - (uint16_t) s * 4u;
+            }
+            writeStepEvent(buf, (uint16_t) s * 4u, durSub, limitSub, vel, notes, nCount);
+        }
+        refreshTrackStepActivated(seq, track);
+        return;
+    }
+
+    // Choose pitch range & density adjustment per style
+    uint8_t minPitch = 48u, maxPitch = 72u;
+    uint8_t effDens = density;
+    switch (style) {
+        case SEQ_GEN_STYLE_BASS:
+            minPitch = 36u; maxPitch = 52u;
+            effDens = (uint8_t) ((density * 75u) / 100u);
+            break;
+        case SEQ_GEN_STYLE_LEAD:
+            minPitch = 60u; maxPitch = 81u;
+            effDens = (uint8_t) ((density * 65u) / 100u);
+            break;
+        case SEQ_GEN_STYLE_ARP:
+            minPitch = 48u; maxPitch = 76u;
+            effDens = (uint8_t) ((density < 65u) ? 75u : density);
+            break;
+        case SEQ_GEN_STYLE_AIRY:
+            minPitch = 52u; maxPitch = 79u;
+            effDens = (uint8_t) ((density * 45u) / 100u);
+            if (effDens < 15u) effDens = 15u;
+            break;
+        case SEQ_GEN_STYLE_ACID:
+            minPitch = 36u; maxPitch = 60u;
+            effDens = (uint8_t) ((density < 60u) ? 70u : density);
+            break;
+        case SEQ_GEN_STYLE_PERC:
+            minPitch = 48u; maxPitch = 60u;
+            break;
+        default:
+            break;
+    }
+
+    uint8_t pulses = (uint8_t) (((uint16_t) steps * effDens + 50u) / 100u);
+    if (pulses < 1u) pulses = 1u;
+    if (pulses > steps) pulses = steps;
+
+    uint8_t rot = (style == SEQ_GEN_STYLE_BASS || style == SEQ_GEN_STYLE_ARP)
+        ? 0u
+        : (uint8_t) seqGenRandRange((steps > 4u) ? 4u : steps);
+    uint8_t rMask[64];
+    buildEuclideanMask(steps, pulses, rot, rMask);
+
+    // Subtle syncopation swap based on Spice
+    if (spice >= 30u && steps >= 8u) {
+        uint8_t swaps = (uint8_t) (1u + (spice / 40u));
+        for (uint8_t sw = 0; sw < swaps; ++sw) {
+            uint8_t a = (uint8_t) (1u + seqGenRandRange(steps - 1u));
+            uint8_t b = (uint8_t) ((a + 1u) % steps);
+            if (b != 0u) {
+                uint8_t tmp = rMask[a];
+                rMask[a] = rMask[b];
+                rMask[b] = tmp;
+            }
+        }
+    }
+
+    uint8_t scale[48];
+    int scLen = buildScaleNotes(root, genScale, minPitch, maxPitch, scale, 48);
+
+    // Musical walk state
+    int curDeg = (style == SEQ_GEN_STYLE_BASS || style == SEQ_GEN_STYLE_ACID) ? 0 : (int) seqGenRandRange((uint32_t) scLen);
+    int arpStep = 0;
+    static const int8_t arpOffsets[6] = { 0, 2, 4, 7, 4, 2 };
+
+    for (uint8_t s = 0; s < steps; ++s) {
+        if (rMask[s] == 0u) {
+            continue;
+        }
+        uint8_t notes[3];
+        uint8_t nCount = 1u;
+        uint8_t vel = 90u;
+        uint16_t gateSub = 3u; // 75% of a 16th note
+
+        switch (style) {
+            case SEQ_GEN_STYLE_BASS: {
+                if ((s & 3u) == 0u) {
+                    curDeg = (seqGenRandRange(100u) < 70u) ? 0 : (int) ((scLen > 4) ? 4 : 0);
+                    vel = (uint8_t) (102u + seqGenRandRange(20u));
+                } else {
+                    int stepDelta = (int) seqGenRandRange(5u) - 2;
+                    curDeg += stepDelta;
+                    if (curDeg < 0) curDeg = 0;
+                    if (curDeg >= scLen) curDeg = scLen - 1;
+                    vel = (uint8_t) (72u + seqGenRandRange(26u));
+                }
+                notes[0] = scale[curDeg];
+                if (spice >= 50u && seqGenRandRange(100u) < (uint32_t) (spice / 3u) && notes[0] + 12u <= 64u) {
+                    notes[0] = (uint8_t) (notes[0] + 12u); // octave pop
+                }
+                gateSub = (spice >= 40u && (s + 1u < steps) && rMask[s + 1u] == 0u) ? 6u : 3u;
+                break;
+            }
+            case SEQ_GEN_STYLE_ARP: {
+                int base = ((s / 8u) & 1u) ? ((scLen > 3) ? 3 : 0) : 0;
+                int idx = base + arpOffsets[arpStep % 6];
+                arpStep++;
+                while (idx >= scLen) idx -= scLen;
+                if (idx < 0) idx = 0;
+                notes[0] = scale[idx];
+                vel = (uint8_t) (((s & 3u) == 0u ? 105u : 78u) + seqGenRandRange(16u));
+                gateSub = 3u;
+                break;
+            }
+            case SEQ_GEN_STYLE_AIRY: {
+                // Open intervals (5ths / 9ths), gentle velocities, longer gates
+                int delta = (seqGenRandRange(100u) < 60u) ? ((int) seqGenRandRange(3u) - 1) : ((seqGenRandRange(2u) == 0u) ? 4 : -3);
+                curDeg += delta;
+                if (curDeg < 0) curDeg = 0;
+                if (curDeg >= scLen) curDeg = scLen - 1;
+                notes[0] = scale[curDeg];
+                if (spice >= 40u && seqGenRandRange(100u) < 35u && curDeg + 4 < scLen) {
+                    notes[1] = scale[curDeg + 4]; // open 5th dyad
+                    nCount = 2u;
+                }
+                vel = (uint8_t) (58u + seqGenRandRange(34u));
+                gateSub = ((s + 1u < steps) && rMask[s + 1u] == 0u) ? 8u : 4u;
+                break;
+            }
+            case SEQ_GEN_STYLE_ACID: {
+                if ((s & 3u) == 0u && seqGenRandRange(100u) < 55u) {
+                    curDeg = 0;
+                } else {
+                    curDeg += (int) seqGenRandRange(5u) - 2;
+                    if (curDeg < 0) curDeg = 0;
+                    if (curDeg >= scLen) curDeg = scLen - 1;
+                }
+                notes[0] = scale[curDeg];
+                bool accent = (seqGenRandRange(100u) < (uint32_t) (20u + spice / 2u));
+                vel = accent ? (uint8_t) (115u + seqGenRandRange(12u)) : (uint8_t) (65u + seqGenRandRange(20u));
+                bool slide = (seqGenRandRange(100u) < (uint32_t) (15u + spice / 2u));
+                gateSub = slide ? 4u : 2u;
+                break;
+            }
+            case SEQ_GEN_STYLE_PERC: {
+                // Fixed pitch hits + ghost notes
+                notes[0] = (uint8_t) (48u + ((s & 3u) == 0u ? 0u : (seqGenRandRange(3u) * 2u)));
+                vel = ((s & 3u) == 0u) ? (uint8_t) (112u + seqGenRandRange(15u)) : (uint8_t) (45u + seqGenRandRange(55u));
+                gateSub = 2u;
+                break;
+            }
+            case SEQ_GEN_STYLE_LEAD:
+            default: {
+                int delta = (seqGenRandRange(100u) < 75u) ? ((int) seqGenRandRange(5u) - 2) : ((int) seqGenRandRange(9u) - 4);
+                curDeg += delta;
+                if (curDeg < 0) curDeg = 0;
+                if (curDeg >= scLen) curDeg = scLen - 1;
+                notes[0] = scale[curDeg];
+                vel = (uint8_t) (76u + seqGenRandRange(38u));
+                gateSub = ((s + 1u < steps) && rMask[s + 1u] == 0u && seqGenRandRange(100u) < (uint32_t) (30u + spice / 2u)) ? 6u : 3u;
+                break;
+            }
+        }
+
+        writeStepEvent(buf, (uint16_t) s * 4u, gateSub, limitSub, vel, notes, nCount);
+    }
+
+    refreshTrackStepActivated(seq, track);
+}
+
+// ---------------------------------------------------------------------------
+// Diatonic Mutation Engine (Preserves Musical Identity)
+// ---------------------------------------------------------------------------
+static void mutateSingleTrack(Sequencer *seq, uint8_t track, uint8_t mutPct, uint8_t spice, bool notesOnly, bool rhythmOnly) {
+    if (seq == 0 || track >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    uint8_t steps = seq->getNoteSteps(track);
+    uint16_t limitSub = (uint16_t) steps * 4u;
+    if (limitSub > 256u) limitSub = 256u;
+
+    StepSeqValue *buf = seq->stepGetSequence(track);
+    uint8_t root = seq->getScaleRoot();
+    uint8_t scaleType = seq->getScaleType();
+
+    // Collect active 16th-note step starts
+    uint8_t activeSteps[64];
+    uint8_t activeCount = 0;
+    for (uint8_t s = 0; s < steps; ++s) {
+        uint16_t idx = (uint16_t) s * 4u;
+        if (buf[idx].values[2] > 0u && buf[idx].values[3] > 0u && buf[idx].values[3] < SEQ_STEP_SUB_BASE) {
+            if (idx == 0u || buf[idx].unique != buf[idx - 1u].unique) {
+                activeSteps[activeCount++] = s;
+            }
+        }
+    }
+
+    if (activeCount == 0u) {
+        // Nothing to mutate -> generate fresh track
+        generateSingleTrack(seq, track, seqGen.trackStyle, seqGen.density, spice);
+        return;
+    }
+
+    // Rhythm-only mode: rotate pattern in-place (0 extra stack) and swap 1-2 steps
+    if (rhythmOnly) {
+        uint8_t rot = (uint8_t) (1u + seqGenRandRange((steps > 4u) ? 4u : steps));
+        for (uint8_t r = 0; r < rot; ++r) {
+            StepSeqValue lastStep[4];
+            for (uint8_t sub = 0; sub < 4u; ++sub) {
+                lastStep[sub] = buf[(steps - 1u) * 4u + sub];
+            }
+            for (int s = (int) steps - 1; s > 0; --s) {
+                for (uint8_t sub = 0; sub < 4u; ++sub) {
+                    buf[s * 4 + sub] = buf[(s - 1) * 4 + sub];
+                }
+            }
+            for (uint8_t sub = 0; sub < 4u; ++sub) {
+                buf[sub] = lastStep[sub];
+            }
+        }
+        // Optionally flip 1-2 steps based on mutPct
+        uint8_t flips = (uint8_t) (1u + (mutPct / 25u));
+        for (uint8_t f = 0; f < flips; ++f) {
+            uint8_t a = (uint8_t) seqGenRandRange(steps);
+            uint8_t b = (uint8_t) seqGenRandRange(steps);
+            if (a != b) {
+                for (uint8_t sub = 0; sub < 4u; ++sub) {
+                    StepSeqValue sw = buf[a * 4u + sub];
+                    buf[a * 4u + sub] = buf[b * 4u + sub];
+                    buf[b * 4u + sub] = sw;
+                }
+            }
+        }
+        refreshTrackStepActivated(seq, track);
+        return;
+    }
+
+    // Determine how many events to touch (at least 1, capped for musical stability)
+    uint8_t maxEdits = (uint8_t) (((uint16_t) steps * mutPct + 50u) / 100u);
+    if (maxEdits < 1u) maxEdits = 1u;
+    if (maxEdits > 12u) maxEdits = 12u;
+
+    for (uint8_t e = 0; e < maxEdits; ++e) {
+        uint32_t op = notesOnly ? seqGenRandRange(65u) : seqGenRandRange(100u);
+
+        if (op < 45u) {
+            // 1. Diatonic pitch shift (+-1 or +-2 scale degrees, rare octave)
+            uint8_t s = activeSteps[seqGenRandRange(activeCount)];
+            uint16_t idx = (uint16_t) s * 4u;
+            uint16_t uid = buf[idx].unique;
+            int delta = (seqGenRandRange(2u) == 0u) ? 1 : -1;
+            if (seqGenRandRange(100u) < (uint32_t) (25u + spice / 2u)) {
+                delta *= 2;
+            }
+            for (uint16_t k = idx; k < limitSub && buf[k].unique == uid; ++k) {
+                for (uint8_t n = 0; n < 5u; ++n) {
+                    uint8_t p = buf[k].values[3u + n];
+                    if (p > 0u && p < SEQ_STEP_SUB_BASE) {
+                        buf[k].values[3u + n] = shiftNoteInScale(p, delta, root, scaleType, 24u, 96u);
+                    }
+                }
+            }
+        } else if (op < 65u) {
+            // 2. Velocity accent / ghost variation
+            uint8_t s = activeSteps[seqGenRandRange(activeCount)];
+            uint16_t idx = (uint16_t) s * 4u;
+            uint16_t uid = buf[idx].unique;
+            int v = (int) buf[idx].values[2] + (int) seqGenRandRange(41u) - 20;
+            if (v < 35) v = 35;
+            if (v > 127) v = 127;
+            for (uint16_t k = idx; k < limitSub && buf[k].unique == uid; ++k) {
+                buf[k].values[2] = (uint8_t) v;
+            }
+        } else if (op < 80u && activeCount >= 2u) {
+            // 3. Swap two 16th-note step slots (preserves pitch set, refreshes groove)
+            uint8_t a = activeSteps[seqGenRandRange(activeCount)];
+            uint8_t b = (uint8_t) seqGenRandRange(steps);
+            if (a != b) {
+                for (uint8_t sub = 0; sub < 4u; ++sub) {
+                    StepSeqValue sw = buf[a * 4u + sub];
+                    buf[a * 4u + sub] = buf[b * 4u + sub];
+                    buf[b * 4u + sub] = sw;
+                }
+            }
+        } else {
+            // 4. Careful rhythmic flip (add neighbor diatonic note or mute weak step)
+            uint8_t s = (uint8_t) seqGenRandRange(steps);
+            uint16_t idx = (uint16_t) s * 4u;
+            if (buf[idx].values[2] == 0u) {
+                // Borrow pitch from an existing active step and shift +-1 degree
+                uint8_t refStep = activeSteps[seqGenRandRange(activeCount)];
+                uint8_t refPitch = buf[refStep * 4u].values[3];
+                if (refPitch > 0u && refPitch < SEQ_STEP_SUB_BASE) {
+                    int delta = (seqGenRandRange(2u) == 0u) ? 1 : -1;
+                    uint8_t newNote = shiftNoteInScale(refPitch, delta, root, scaleType, 24u, 96u);
+                    uint8_t vel = (uint8_t) (60u + seqGenRandRange(45u));
+                    writeStepEvent(buf, idx, 3u, limitSub, vel, &newNote, 1u);
+                }
+            } else if (activeCount > 2u) {
+                uint16_t uid = buf[idx].unique;
+                for (uint16_t k = idx; k < limitSub && buf[k].unique == uid; ++k) {
+                    buf[k].full = 0u;
+                }
+            }
+        }
+    }
+
+    refreshTrackStepActivated(seq, track);
+}
+
+// ---------------------------------------------------------------------------
+// Scene Arc Generator & Mutator (SEQ_SCENE_RECIPES)
+// ---------------------------------------------------------------------------
+static void applySceneArcRecipe(Sequencer *seq, uint8_t recipeIdx, uint8_t spice) {
+    if (seq == 0) return;
+    uint8_t baseRoot = seq->getScaleRoot();
+    bool arpDetached = seq->isArpDetached();
+
+    if (recipeIdx < SEQ_SCENE_RECIPE_COUNT) {
+        const SceneArcRecipe &rec = sceneArcRecipes[recipeIdx];
+        for (uint8_t sc = 0; sc < SEQ_SCENE_COUNT; ++sc) {
+            const SceneSlotSpec &sp = rec.slots[sc];
+            SeqScene &dst = seqExtra.scenes[sc];
+            uint8_t scRoot = (uint8_t) ((baseRoot + 12u + (sp.rootOffset % 12)) % 12u);
+            dst.scalePacked = (uint8_t) ((scRoot << 4) | (sp.scaleType & 0x0Fu));
+            dst.transpose = sp.trp;
+            // Subtle Spice jitter on velocity/swing (+-8% max)
+            int vel = (int) sp.velPct;
+            if (spice >= 50u) {
+                vel += (int) seqGenRandRange(17u) - 8;
+                if (vel < 40) vel = 40;
+                if (vel > 145) vel = 145;
+            }
+            dst.velPct = (uint8_t) vel;
+            dst.tempoRatio = sp.speedIdx;
+            dst.swing = sp.swing;
+            dst.muteMask = sp.muteMask;
+            for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+                dst.roles[t] = sp.roles[t];
+            }
+            dst.hasArp = (rec.hasArp != 0u && arpDetached) ? 1u : 0u;
+            for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+                for (uint8_t p = 0; p < SEQ_SCENE_ARP_PARAMS; ++p) {
+                    dst.arp[t][p] = (t < 3u && dst.hasArp != 0u) ? sp.arp[t][p] : 0u;
+                }
+            }
+            dst.valid = 1u;
+        }
+    } else {
+        // Procedural "RandArc": coherent 4-scene harmonic & dynamic arc around baseRoot
+        static const uint8_t modalPool[6] = { SC_PMAJ, SC_LYD, SC_DOR, SC_MIX, SC_MIN, SC_PHR };
+        static const int8_t trpArcs[4][4] = {
+            {  0,  4,  8, -3 }, // Mediants
+            {  0,  0,  0,  0 }, // Fixed pedal
+            {  0,  5,  7, -2 }, // 4th / 5th lift
+            { -12, 0,  3, -12 } // Cathedral
+        };
+        uint8_t arcPick = (uint8_t) seqGenRandRange(4u);
+        uint8_t velCurve[4] = { 72u, 92u, 118u, 58u };
+        uint8_t spdCurve[4] = { SPD_X1, SPD_X1, SPD_X1, SPD_D2 };
+
+        for (uint8_t sc = 0; sc < SEQ_SCENE_COUNT; ++sc) {
+            SeqScene &dst = seqExtra.scenes[sc];
+            int8_t trp = trpArcs[arcPick][sc];
+            uint8_t scRoot = (uint8_t) ((baseRoot + 24 + trp) % 12);
+            uint8_t scType = modalPool[seqGenRandRange(6u)];
+            dst.scalePacked = (uint8_t) ((scRoot << 4) | (scType & 0x0Fu));
+            dst.transpose = trp;
+            dst.velPct = (uint8_t) (velCurve[sc] + seqGenRandRange(15u) - 7u);
+            dst.tempoRatio = spdCurve[sc];
+            dst.swing = (spice >= 50u) ? (uint8_t) (50u + seqGenRandRange(8u)) : 50u;
+            dst.muteMask = (sc == 3u && seqGenRandRange(2u) == 0u) ? 0x01u : 0x00u;
+            for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+                dst.roles[t] = (sc == 2u && t == 0u) ? CPT_PART_EVEN
+                             : ((sc == 2u && t == 1u) ? CPT_PART_ODD : CPT_PART_ALL);
+            }
+            dst.hasArp = 0u;
+            memset(dst.arp, 0, sizeof(dst.arp));
+            dst.valid = 1u;
+        }
+    }
+
+    // Enable Bar-quantized scene switching and immediately recall S1
+    seq->setSceneSyncMode(2u);
+    seq->applyGeneratedScene(0u);
+}
+
+static void mutateExistingScenes(Sequencer *seq, uint8_t mutPct) {
+    if (seq == 0) return;
+    bool anyValid = false;
+    for (uint8_t sc = 0; sc < SEQ_SCENE_COUNT; ++sc) {
+        if (seqExtra.scenes[sc].valid != 0u) {
+            anyValid = true;
+            break;
+        }
+    }
+    if (!anyValid) {
+        applySceneArcRecipe(seq, seqGen.sceneStyle, seqGen.spice);
+        return;
+    }
+
+    static const uint8_t modalPool[6] = { SC_PMAJ, SC_LYD, SC_DOR, SC_MIX, SC_MIN, SC_PHR };
+    for (uint8_t sc = 0; sc < SEQ_SCENE_COUNT; ++sc) {
+        SeqScene &s = seqExtra.scenes[sc];
+        if (s.valid == 0u) continue;
+        if (seqGenRandRange(100u) >= (uint32_t) (mutPct + 25u)) continue;
+
+        uint8_t op = (uint8_t) seqGenRandRange(3u);
+        if (op == 0u) {
+            // Shift modal color while keeping root
+            uint8_t r = (s.scalePacked >> 4) & 0x0Fu;
+            uint8_t newSc = modalPool[seqGenRandRange(6u)];
+            s.scalePacked = (uint8_t) ((r << 4) | newSc);
+        } else if (op == 1u) {
+            // Velocity nuance
+            int v = (int) s.velPct + (int) seqGenRandRange(31u) - 15;
+            if (v < 45) v = 45;
+            if (v > 140) v = 140;
+            s.velPct = (uint8_t) v;
+        } else {
+            // Subtle swing tweak
+            int sw = (int) s.swing + (int) seqGenRandRange(7u) - 3;
+            if (sw < 50) sw = 50;
+            if (sw > 64) sw = 64;
+            s.swing = (uint8_t) sw;
+        }
+    }
+
+    uint8_t active = seq->getActiveScene();
+    if (active < SEQ_SCENE_COUNT) {
+        seq->applyGeneratedScene(active);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Public Lifecycle & Parameter Editing
+// ---------------------------------------------------------------------------
+void seqGenOnEnterMenu(Sequencer *seq, uint8_t currentTrack) {
+    ensureInit();
+    if (currentTrack < NUMBER_OF_TIMBRES && seqGen.target < NUMBER_OF_TIMBRES) {
+        seqGen.target = currentTrack;
+    }
+    if (seq != 0) {
+        // Capture initial anchor for tracks that don't have one yet
+        for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+            if ((seqGen.anchorValidMask & (1u << t)) == 0u && trackHasNotes(seq, t)) {
+                saveAnchorTrack(seq, t);
+            }
+        }
+    }
+}
+
+void seqGenResetAll() {
+    ensureInit();
+    for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+        seqGen.evolveMode[t] = SEQ_GEN_EVO_OFF;
+        seqGen.evolveBarCounter[t] = 0u;
+    }
+    seqGen.evolvePendingMask = 0u;
+    seqGen.undoValid = 0u;
+    seqGen.undoTrackMask = 0u;
+    seqGen.anchorValidMask = 0u;
+}
+
+static uint8_t getActiveEvolveForTarget() {
+    if (seqGen.target < NUMBER_OF_TIMBRES) {
+        return seqGen.evolveMode[seqGen.target];
+    }
+    return seqGen.evolveMode[0];
+}
+
+static void setEvolveForTarget(Sequencer *seq, uint8_t mode) {
+    if (mode >= SEQ_GEN_EVO_COUNT) mode = SEQ_GEN_EVO_OFF;
+    uint8_t startT = (seqGen.target < NUMBER_OF_TIMBRES) ? seqGen.target : 0u;
+    uint8_t endT = (seqGen.target < NUMBER_OF_TIMBRES) ? (uint8_t) (seqGen.target + 1u) : NUMBER_OF_TIMBRES;
+    for (uint8_t t = startT; t < endT; ++t) {
+        seqGen.evolveMode[t] = mode;
+        seqGen.evolveMutPct[t] = seqGen.mutPct;
+        seqGen.evolveBarCounter[t] = 0u;
+        if (mode >= SEQ_GEN_EVO_ORBIT_1B && seq != 0) {
+            saveAnchorTrack(seq, t);
+        }
+    }
+}
+
+bool seqGenChangeParam(Sequencer *seq, int encoder, int ticks) {
+    ensureInit();
+    if (ticks == 0) return false;
+    int delta = (ticks > 0) ? 1 : -1;
+
+    switch (encoder) {
+        case 0: { // E1: Target
+            int next = (int) seqGen.target + delta;
+            if (next < 0) next = 0;
+            if (next >= SEQ_GEN_TARGET_COUNT) next = SEQ_GEN_TARGET_COUNT - 1;
+            if (next == (int) seqGen.target) return false;
+            seqGen.target = (uint8_t) next;
+            return true;
+        }
+        case 1: { // E2: Style (Track Style or Scene Arc)
+            if (seqGenIsTargetSceneMode()) {
+                int next = (int) seqGen.sceneStyle + delta;
+                if (next < 0) next = 0;
+                if (next >= SEQ_SCENE_STYLE_COUNT) next = SEQ_SCENE_STYLE_COUNT - 1;
+                if (next == (int) seqGen.sceneStyle) return false;
+                seqGen.sceneStyle = (uint8_t) next;
+                return true;
+            } else {
+                int next = (int) seqGen.trackStyle + delta;
+                if (next < 0) next = 0;
+                if (next >= SEQ_GEN_TRACK_STYLE_COUNT) next = SEQ_GEN_TRACK_STYLE_COUNT - 1;
+                if (next == (int) seqGen.trackStyle) return false;
+                seqGen.trackStyle = (uint8_t) next;
+                return true;
+            }
+        }
+        case 2: { // E3: Density (10..95%, step 5)
+            int next = (int) seqGen.density + delta * 5;
+            if (next < 10) next = 10;
+            if (next > 95) next = 95;
+            if (next == (int) seqGen.density) return false;
+            seqGen.density = (uint8_t) next;
+            return true;
+        }
+        case 3: { // E4: Mut% (5..60%, step 5)
+            int next = (int) seqGen.mutPct + delta * 5;
+            if (next < 5) next = 5;
+            if (next > 60) next = 60;
+            if (next == (int) seqGen.mutPct) return false;
+            seqGen.mutPct = (uint8_t) next;
+            for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+                seqGen.evolveMutPct[t] = seqGen.mutPct;
+            }
+            return true;
+        }
+        case 4: { // E5: Spice (0..100%, step 10)
+            int next = (int) seqGen.spice + delta * 10;
+            if (next < 0) next = 0;
+            if (next > 100) next = 100;
+            if (next == (int) seqGen.spice) return false;
+            seqGen.spice = (uint8_t) next;
+            return true;
+        }
+        case 5: { // E6: Evolve
+            int cur = (int) getActiveEvolveForTarget();
+            int next = cur + delta;
+            if (next < 0) next = 0;
+            if (next >= SEQ_GEN_EVO_COUNT) next = SEQ_GEN_EVO_COUNT - 1;
+            if (next == cur) return false;
+            setEvolveForTarget(seq, (uint8_t) next);
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Button Actions (B1..B5)
+// ---------------------------------------------------------------------------
+void seqGenActionGen(Sequencer *seq) {
+    ensureInit();
+    if (seq == 0) return;
+
+    if (seqGen.target < NUMBER_OF_TIMBRES) {
+        uint8_t t = seqGen.target;
+        saveUndoTracks(seq, (uint8_t) (1u << t));
+        generateSingleTrack(seq, t, seqGen.trackStyle, seqGen.density, seqGen.spice);
+        saveAnchorTrack(seq, t);
+    } else if (seqGen.target == SEQ_GEN_TARGET_ALL6) {
+        saveUndoTracks(seq, 0x3Fu);
+        for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+            uint8_t st = (seqGen.trackStyle == SEQ_GEN_STYLE_AUTO) ? resolveAutoStyle(t) : seqGen.trackStyle;
+            generateSingleTrack(seq, t, st, seqGen.density, seqGen.spice);
+            saveAnchorTrack(seq, t);
+        }
+    } else if (seqGen.target == SEQ_GEN_TARGET_SCENES) {
+        seqGen.undoValid = 0u;
+        saveUndoScenes();
+        applySceneArcRecipe(seq, seqGen.sceneStyle, seqGen.spice);
+    } else { // SEQ_GEN_TARGET_ALL_AND_SCENES
+        saveUndoTracks(seq, 0x3Fu);
+        saveUndoScenes();
+        uint8_t baseStyle = (seqGen.sceneStyle < SEQ_SCENE_RECIPE_COUNT)
+            ? sceneArcRecipes[seqGen.sceneStyle].baseStyle
+            : SEQ_GEN_STYLE_CHORD;
+        // Generate coherent musical base on active tracks (T1..T3 or all)
+        for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+            if (t == 0u || baseStyle == SEQ_GEN_STYLE_AIRY) {
+                uint8_t st = (t == 0u) ? baseStyle : ((t == 1u) ? SEQ_GEN_STYLE_AIRY : SEQ_GEN_STYLE_ARP);
+                if (t < 3u) {
+                    generateSingleTrack(seq, t, st, seqGen.density, seqGen.spice);
+                    saveAnchorTrack(seq, t);
+                }
+            }
+        }
+        applySceneArcRecipe(seq, seqGen.sceneStyle, seqGen.spice);
+    }
+}
+
+void seqGenActionMutate(Sequencer *seq) {
+    ensureInit();
+    if (seq == 0) return;
+
+    if (seqGen.target < NUMBER_OF_TIMBRES) {
+        uint8_t t = seqGen.target;
+        saveUndoTracks(seq, (uint8_t) (1u << t));
+        mutateSingleTrack(seq, t, seqGen.mutPct, seqGen.spice, false, false);
+    } else if (seqGen.target == SEQ_GEN_TARGET_ALL6) {
+        saveUndoTracks(seq, 0x3Fu);
+        for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+            if (trackHasNotes(seq, t)) {
+                mutateSingleTrack(seq, t, seqGen.mutPct, seqGen.spice, false, false);
+            }
+        }
+    } else if (seqGen.target == SEQ_GEN_TARGET_SCENES) {
+        seqGen.undoValid = 0u;
+        saveUndoScenes();
+        mutateExistingScenes(seq, seqGen.mutPct);
+    } else { // All+Scn
+        saveUndoTracks(seq, 0x3Fu);
+        saveUndoScenes();
+        for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+            if (trackHasNotes(seq, t)) {
+                mutateSingleTrack(seq, t, seqGen.mutPct, seqGen.spice, false, false);
+            }
+        }
+        mutateExistingScenes(seq, seqGen.mutPct);
+    }
+}
+
+void seqGenActionNotes(Sequencer *seq) {
+    ensureInit();
+    if (seq == 0) return;
+    if (seqGen.target == SEQ_GEN_TARGET_SCENES) {
+        seqGenActionMutate(seq);
+        return;
+    }
+    uint8_t mask = (seqGen.target < NUMBER_OF_TIMBRES) ? (uint8_t) (1u << seqGen.target) : 0x3Fu;
+    saveUndoTracks(seq, mask);
+    for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+        if ((mask & (1u << t)) != 0u && trackHasNotes(seq, t)) {
+            mutateSingleTrack(seq, t, (uint8_t) (seqGen.mutPct + 15u), seqGen.spice, true, false);
+        }
+    }
+}
+
+void seqGenActionRhythm(Sequencer *seq) {
+    ensureInit();
+    if (seq == 0) return;
+    if (seqGen.target == SEQ_GEN_TARGET_SCENES) {
+        seqGenActionMutate(seq);
+        return;
+    }
+    uint8_t mask = (seqGen.target < NUMBER_OF_TIMBRES) ? (uint8_t) (1u << seqGen.target) : 0x3Fu;
+    saveUndoTracks(seq, mask);
+    for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+        if ((mask & (1u << t)) != 0u && trackHasNotes(seq, t)) {
+            mutateSingleTrack(seq, t, seqGen.mutPct, seqGen.spice, false, true);
+        }
+    }
+}
+
+void seqGenActionUndo(Sequencer *seq) {
+    ensureInit();
+    if (seq == 0 || seqGen.undoValid == 0u) return;
+
+    if ((seqGen.undoValid & 1u) != 0u) {
+        for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+            if ((seqGen.undoTrackMask & (1u << t)) != 0u) {
+                // Swap current <-> undo so pressing Undo twice toggles A/B comparison!
+                StepSeqValue *cur = seq->stepGetSequence(t);
+                for (uint16_t i = 0; i < 256u; ++i) {
+                    StepSeqValue tmp = cur[i];
+                    cur[i] = seqGen.undoSteps[t][i];
+                    seqGen.undoSteps[t][i] = tmp;
+                }
+                refreshTrackStepActivated(seq, t);
+            }
+        }
+    }
+    if ((seqGen.undoValid & 2u) != 0u) {
+        for (uint8_t sc = 0; sc < SEQ_SCENE_COUNT; ++sc) {
+            SeqScene tmp = seqExtra.scenes[sc];
+            seqExtra.scenes[sc] = seqGen.undoScenes[sc];
+            seqGen.undoScenes[sc] = tmp;
+        }
+        uint8_t active = seq->getActiveScene();
+        if (active < SEQ_SCENE_COUNT && seqExtra.scenes[active].valid != 0u) {
+            seq->applyGeneratedScene(active);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Auto-Evolve Hooks (ISR-safe trigger -> Main Loop Execution)
+// ---------------------------------------------------------------------------
+void seqGenNotifyTrackLoopWrap(uint8_t track) {
+    if (!seqGenInitialized || track >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    uint8_t mode = seqGen.evolveMode[track];
+    if (mode == SEQ_GEN_EVO_OFF || mode >= SEQ_GEN_EVO_COUNT) {
+        return;
+    }
+    uint8_t cadence = evolveCadenceBars[mode];
+    if (cadence == 0u) {
+        return;
+    }
+    seqGen.evolveBarCounter[track]++;
+    if (seqGen.evolveBarCounter[track] >= cadence) {
+        seqGen.evolveBarCounter[track] = 0u;
+        seqGen.evolvePendingMask |= (uint8_t) (1u << track);
+    }
+}
+
+bool seqGenProcessPendingEvolutions(Sequencer *seq) {
+    if (!seqGenInitialized || seq == 0) {
+        return false;
+    }
+    uint8_t mask = seqGen.evolvePendingMask;
+    if (mask == 0u) {
+        return false;
+    }
+    seqGen.evolvePendingMask = 0u;
+    bool mutatedAny = false;
+
+    for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+        if ((mask & (1u << t)) == 0u) continue;
+        uint8_t mode = seqGen.evolveMode[t];
+        if (mode == SEQ_GEN_EVO_OFF) continue;
+
+        if (mode >= SEQ_GEN_EVO_ORBIT_1B) {
+            // Orbit mode: restore anchor before applying fresh micro-mutation
+            if ((seqGen.anchorValidMask & (1u << t)) != 0u) {
+                memcpy(seq->stepGetSequence(t), seqGen.anchorSteps[t], sizeof(StepSeqValue) * 256u);
+            } else if (trackHasNotes(seq, t)) {
+                saveAnchorTrack(seq, t);
+            }
+        }
+        if (trackHasNotes(seq, t)) {
+            mutateSingleTrack(seq, t, seqGen.evolveMutPct[t], seqGen.spice, false, false);
+            mutatedAny = true;
+        }
+    }
+    return mutatedAny;
+}
+
+// ---------------------------------------------------------------------------
+// UI Query Helpers
+// ---------------------------------------------------------------------------
+uint8_t seqGenGetTarget() {
+    ensureInit();
+    return seqGen.target;
+}
+
+bool seqGenIsTargetSceneMode() {
+    ensureInit();
+    return (seqGen.target == SEQ_GEN_TARGET_SCENES || seqGen.target == SEQ_GEN_TARGET_ALL_AND_SCENES);
+}
+
+const char* seqGenGetTargetLabel(char *buf) {
+    ensureInit();
+    if (seqGen.target < NUMBER_OF_TIMBRES) {
+        buf[0] = 'T';
+        buf[1] = 'r';
+        buf[2] = 'k';
+        buf[3] = ' ';
+        buf[4] = (char) ('1' + seqGen.target);
+        buf[5] = '\0';
+        return buf;
+    }
+    if (seqGen.target == SEQ_GEN_TARGET_ALL6) return "All 6";
+    if (seqGen.target == SEQ_GEN_TARGET_SCENES) return "Scenes";
+    return "All+Scn";
+}
+
+const char* seqGenGetStyleLabel() {
+    ensureInit();
+    if (seqGenIsTargetSceneMode()) {
+        if (seqGen.sceneStyle < SEQ_SCENE_RECIPE_COUNT) {
+            return sceneArcRecipes[seqGen.sceneStyle].name;
+        }
+        return "RandArc";
+    }
+    uint8_t st = seqGen.trackStyle;
+    if (st >= SEQ_GEN_TRACK_STYLE_COUNT) {
+        st = SEQ_GEN_STYLE_AUTO;
+        seqGen.trackStyle = st;
+    }
+    return trackStyleLabels[st];
+}
+
+uint8_t seqGenGetDensity() {
+    ensureInit();
+    return seqGen.density;
+}
+
+uint8_t seqGenGetMutPct() {
+    ensureInit();
+    return seqGen.mutPct;
+}
+
+uint8_t seqGenGetSpice() {
+    ensureInit();
+    return seqGen.spice;
+}
+
+const char* seqGenGetEvolveLabel() {
+    ensureInit();
+    uint8_t mode = getActiveEvolveForTarget();
+    return (mode < SEQ_GEN_EVO_COUNT) ? evolveLabels[mode] : "Off";
+}
+
+bool seqGenTargetHasData(Sequencer *seq) {
+    ensureInit();
+    if (seq == 0) return false;
+    if (seqGen.target < NUMBER_OF_TIMBRES) {
+        return trackHasNotes(seq, seqGen.target);
+    }
+    if (seqGen.target == SEQ_GEN_TARGET_SCENES) {
+        for (uint8_t sc = 0; sc < SEQ_SCENE_COUNT; ++sc) {
+            if (seq->isSceneValid(sc)) return true;
+        }
+        return false;
+    }
+    for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+        if (trackHasNotes(seq, t)) return true;
+    }
+    return false;
+}
+
+bool seqGenCanUndo() {
+    ensureInit();
+    return (seqGen.undoValid != 0u);
+}
+
+bool seqGenIsAnyEvolveActive() {
+    if (!seqGenInitialized) return false;
+    for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+        if (seqGen.evolveMode[t] != SEQ_GEN_EVO_OFF) return true;
+    }
+    return false;
+}
+
+const char* seqGenGetStatusBadge(Sequencer *seq) {
+    ensureInit();
+    if (getActiveEvolveForTarget() != SEQ_GEN_EVO_OFF) {
+        return "EVO!";
+    }
+    if (seqGen.target == SEQ_GEN_TARGET_SCENES) {
+        return seqGenTargetHasData(seq) ? "SCNS" : "EMPTY";
+    }
+    return seqGenTargetHasData(seq) ? "DATA" : "EMPTY";
+}

@@ -3,6 +3,7 @@
  */
 
 #include "SequencerInternal.h"
+#include "SequencerGenerator.h"
 
 static void writeSceneToBuffer(const SeqScene &s, uint8_t *buffer, int &index) {
     buffer[index++] = s.scalePacked;
@@ -198,6 +199,7 @@ void Sequencer::setFullState(uint8_t* buffer) {
         setSubClockDiv(s, 1);
     }
     seqResetGlobalAndScenes();
+    seqGenResetAll();
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         setTrackHarmFollow((uint8_t) t, true);
         setTrackSceneFollow((uint8_t) t, true);

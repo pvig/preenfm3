@@ -23,6 +23,7 @@
  */
 
 #include "SequencerInternal.h"
+#include "SequencerGenerator.h"
 #include <RingBuffer.h>
 #include "Synth.h"
 #include "FMDisplaySequencer.h"
@@ -168,8 +169,19 @@ void Sequencer::reset(bool synthNoteOff) {
     lastFreeAction_ = NUMBER_OF_TIMBRES * 2;
     resetActionPool();
     setLiveStepRecording(0, false);
+    seqGenResetAll();
     midiTickCounterLastSent_ = 0;
     resetMotionState();
+}
+
+void Sequencer::setStepActivated(uint8_t instrument, bool active) {
+    if (instrument < NUMBER_OF_TIMBRES) {
+        stepActivated_[instrumentStepSeq_[instrument]] = active;
+    }
+}
+
+bool Sequencer::processPendingEvolutions() {
+    return seqGenProcessPendingEvolutions(this);
 }
 
 // ---------------------------------------------------------------------------

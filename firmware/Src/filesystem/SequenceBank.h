@@ -35,6 +35,7 @@ class SequenceBank : public PreenFMFileType {
 public:
     SequenceBank();
     void setSequencer(Sequencer* sequencer);
+    Sequencer* getSequencer() { return sequencer; }
     void loadSequence(const struct PFM3File* sequenceFile, int sequenceNumber);
     const char* loadSequenceName(const struct PFM3File* sequenceFile, int sequenceNumber);
     void createSequenceFile(const char* name);

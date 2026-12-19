@@ -170,6 +170,10 @@ public:
     	int seqNumber = instrumentStepSeq_[instrument];
         return stepActivated_[seqNumber];
     }
+    void setStepActivated(uint8_t instrument, bool active);
+    bool isArpDetached() const;
+    void applyGeneratedScene(uint8_t idx);
+    bool processPendingEvolutions();
     bool isTrackSounding(uint8_t instrument) const;
     uint8_t getTrackPhaseWidth(uint8_t instrument, uint8_t maxWidth) const;
 
