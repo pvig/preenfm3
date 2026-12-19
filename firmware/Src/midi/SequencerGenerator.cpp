@@ -231,6 +231,20 @@ static const uint8_t SEQ_SCENE_RECIPE_COUNT = (uint8_t) (sizeof(sceneArcRecipes)
 static const uint8_t SEQ_SCENE_STYLE_COUNT = SEQ_SCENE_RECIPE_COUNT + 1u;
 
 // ---------------------------------------------------------------------------
+// Shared Musical Chord Progressions (scale degrees 0..6, 0 bytes RAM)
+// ---------------------------------------------------------------------------
+static const uint8_t chordProgressions[8][4] = {
+    { 0, 5, 3, 4 }, // I - vi - IV - V  (classic electronic/pop)
+    { 0, 4, 5, 3 }, // I - V - vi - IV  (anthem / uplifting)
+    { 0, 3, 4, 0 }, // I - IV - V - I   (cadential)
+    { 0, 5, 2, 6 }, // i - VI - III - VII (cinematic minor)
+    { 0, 1, 3, 0 }, // I - II - IV - I  (Lydian / Debussy float)
+    { 0, 3, 0, 4 }, // i - iv - i - v   (hypnotic / modal)
+    { 0, 2, 5, 3 }, // I - iii - vi - IV (ambient / melancholic)
+    { 0, 6, 5, 4 }  // i - VII - VI - V (Andalusian / Phrygian)
+};
+
+// ---------------------------------------------------------------------------
 // Labels in Flash
 // ---------------------------------------------------------------------------
 static const char* const trackStyleLabels[SEQ_GEN_TRACK_STYLE_COUNT] = {
@@ -255,6 +269,7 @@ struct SeqGenRamState {
     uint8_t      density;                            // 10..95 (%)
     uint8_t      mutPct;                             // 5..60 (%)
     uint8_t      spice;                              // 0..100 (%)
+    uint8_t      activeProgIdx;                      // 0..7 shared chord progression index
     uint8_t      evolveMode[NUMBER_OF_TIMBRES];      // 0..8 per track
     uint8_t      evolveMutPct[NUMBER_OF_TIMBRES];    // 5..60 per track
     uint8_t      evolveBarCounter[NUMBER_OF_TIMBRES];
@@ -457,8 +472,68 @@ static void writeStepEvent(StepSeqValue *buf, uint16_t startSub, uint16_t lenSub
     }
 }
 
+// 32nd-note ratchet (2 crisp hits inside one 16th-note step: sub 0..1 + sub 2..3)
+static void writeRatchetEvent(StepSeqValue *buf, uint16_t startSub, uint16_t limitSub,
+                              uint8_t vel, uint8_t note) {
+    uint8_t v1 = (vel > 24u) ? (uint8_t) (vel - 18u) : vel;
+    writeStepEvent(buf, startSub, 2u, limitSub, v1, &note, 1u);
+    if (startSub + 2u < limitSub) {
+        writeStepEvent(buf, (uint16_t) (startSub + 2u), 2u, limitSub, vel, &note, 1u);
+    }
+}
+
+// Returns active chord root scale-degree (0..6) for step `s` out of `steps`
+static uint8_t getChordRootDegForStep(uint8_t s, uint8_t steps, uint8_t progIdx) {
+    if (progIdx >= 8u) progIdx = 0u;
+    uint8_t slot;
+    if (steps >= 16u) {
+        uint8_t barLen = (uint8_t) (steps / 4u);
+        slot = (uint8_t) ((s / barLen) & 3u);
+    } else if (steps >= 4u) {
+        uint8_t halfLen = (uint8_t) (steps / 2u);
+        slot = (uint8_t) ((s / halfLen) & 1u);
+    } else {
+        slot = 0u;
+    }
+    return chordProgressions[progIdx][slot];
+}
+
+// Builds a voice-led 3-4 note chord close to `targetCenter` (smooth inversions)
+static uint8_t buildVoiceLedChord(const uint8_t *scale, int scLen, uint8_t rootDeg,
+                                  uint8_t spice, int &targetCenter, uint8_t *outNotes) {
+    if (scLen <= 0) return 0u;
+    int baseIdx = (int) rootDeg % scLen;
+    uint8_t nCount = 0u;
+    int raw[4];
+    raw[nCount++] = scale[baseIdx];
+    raw[nCount++] = scale[(baseIdx + 2) % scLen];
+    raw[nCount++] = scale[(baseIdx + 4) % scLen];
+    if (spice >= 40u && scLen >= 6) {
+        // 7th or 9th/sus2 color
+        int extOff = (spice >= 70u && scLen >= 8) ? 8 : 6;
+        raw[nCount++] = scale[(baseIdx + extOff) % scLen];
+    }
+
+    int sum = 0;
+    for (uint8_t i = 0; i < nCount; ++i) {
+        int p = raw[i];
+        // Pull note by +-12 semitones toward targetCenter for smooth voice-leading
+        while (p - targetCenter > 7 && p - 12 >= 42) {
+            p -= 12;
+        }
+        while (targetCenter - p > 7 && p + 12 <= 78) {
+            p += 12;
+        }
+        outNotes[i] = (uint8_t) p;
+        sum += p;
+    }
+    // Gently update centroid so the progression breathes without drifting out of range
+    targetCenter = (targetCenter * 2 + (sum / (int) nCount)) / 3;
+    return nCount;
+}
+
 // ---------------------------------------------------------------------------
-// Core Track Generator
+// Core Track Generator (Shared Harmony + A-A'-B Phrasing + Expressive Spice)
 // ---------------------------------------------------------------------------
 static uint8_t resolveAutoStyle(uint8_t track) {
     static const uint8_t autoMap[NUMBER_OF_TIMBRES] = {
@@ -486,35 +561,26 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
 
     uint8_t root = seq->getScaleRoot();
     uint8_t scaleType = seq->getScaleType();
-    // If Chromatic, use Minor or Major Pentatonic as musical default for generation
     uint8_t genScale = (scaleType == 0u) ? (uint8_t) ((style == SEQ_GEN_STYLE_AIRY) ? SC_PMAJ : SC_DOR) : scaleType;
+    uint8_t progIdx = seqGen.activeProgIdx & 7u;
 
     StepSeqValue *buf = seq->stepGetSequence(track);
     clearTrackSteps(seq, track);
 
-    // Special case: CHORD (sustained 3-4 note chords per bar or half-bar for detached Arp / Pad)
+    // Special case: CHORD (voice-led sustained 3-4 note chords aligned to shared progression)
     if (style == SEQ_GEN_STYLE_CHORD) {
         uint8_t scale[48];
-        int scLen = buildScaleNotes(root, genScale, 48u, 72u, scale, 48);
-        uint8_t chordLenSteps = (density >= 60u && steps >= 8u) ? 8u : ((steps >= 16u) ? 16u : steps);
+        int scLen = buildScaleNotes(root, genScale, 45u, 76u, scale, 48);
+        uint8_t chordLenSteps = (steps >= 16u) ? (uint8_t) (steps / 4u)
+                              : ((steps >= 8u && density >= 55u) ? (uint8_t) (steps / 2u) : steps);
         if (chordLenSteps < 2u) chordLenSteps = steps;
 
-        // Diatonic progression degrees (I, IV, V, vi or I, iii, IV, ii)
-        static const uint8_t progDegs[4] = { 0, 3, 4, 5 };
-        uint8_t progOffset = (uint8_t) seqGenRandRange(4u);
-
+        int center = 60; // C4 voice-leading anchor
         for (uint8_t s = 0; s < steps; s += chordLenSteps) {
-            uint8_t deg = progDegs[(progOffset + (s / chordLenSteps)) & 3u];
-            int baseIdx = (int) deg % scLen;
+            uint8_t deg = getChordRootDegForStep(s, steps, progIdx);
             uint8_t notes[4];
-            uint8_t nCount = 0;
-            notes[nCount++] = scale[baseIdx];
-            notes[nCount++] = scale[(baseIdx + 2) % scLen];
-            notes[nCount++] = scale[(baseIdx + 4) % scLen];
-            if (spice >= 40u && scLen >= 6) {
-                notes[nCount++] = scale[(baseIdx + 6) % scLen]; // 7th / 9th color
-            }
-            uint8_t vel = (uint8_t) (72u + seqGenRandRange(24u));
+            uint8_t nCount = buildVoiceLedChord(scale, scLen, deg, spice, center, notes);
+            uint8_t vel = (uint8_t) (70u + seqGenRandRange(24u));
             uint16_t durSub = (uint16_t) chordLenSteps * 4u;
             if ((uint16_t) s * 4u + durSub > limitSub) {
                 durSub = limitSub - (uint16_t) s * 4u;
@@ -535,7 +601,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
             break;
         case SEQ_GEN_STYLE_LEAD:
             minPitch = 60u; maxPitch = 81u;
-            effDens = (uint8_t) ((density * 65u) / 100u);
+            effDens = (uint8_t) ((density * 62u) / 100u);
             break;
         case SEQ_GEN_STYLE_ARP:
             minPitch = 48u; maxPitch = 76u;
@@ -543,7 +609,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
             break;
         case SEQ_GEN_STYLE_AIRY:
             minPitch = 52u; maxPitch = 79u;
-            effDens = (uint8_t) ((density * 45u) / 100u);
+            effDens = (uint8_t) ((density * 42u) / 100u);
             if (effDens < 15u) effDens = 15u;
             break;
         case SEQ_GEN_STYLE_ACID:
@@ -557,35 +623,76 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
             break;
     }
 
-    uint8_t pulses = (uint8_t) (((uint16_t) steps * effDens + 50u) / 100u);
-    if (pulses < 1u) pulses = 1u;
-    if (pulses > steps) pulses = steps;
+    // Build A-A'-B rhythmic hook: generate 1-phrase Euclidean motif, repeat across loop, vary turnaround
+    uint8_t phraseLen = (steps >= 32u) ? 16u : ((steps >= 16u) ? 8u : steps);
+    uint8_t phrasePulses = (uint8_t) (((uint16_t) phraseLen * effDens + 50u) / 100u);
+    if (phrasePulses < 1u) phrasePulses = 1u;
+    if (phrasePulses > phraseLen) phrasePulses = phraseLen;
 
     uint8_t rot = (style == SEQ_GEN_STYLE_BASS || style == SEQ_GEN_STYLE_ARP)
         ? 0u
-        : (uint8_t) seqGenRandRange((steps > 4u) ? 4u : steps);
-    uint8_t rMask[64];
-    buildEuclideanMask(steps, pulses, rot, rMask);
+        : (uint8_t) seqGenRandRange((phraseLen > 4u) ? 4u : phraseLen);
 
-    // Subtle syncopation swap based on Spice
-    if (spice >= 30u && steps >= 8u) {
-        uint8_t swaps = (uint8_t) (1u + (spice / 40u));
-        for (uint8_t sw = 0; sw < swaps; ++sw) {
-            uint8_t a = (uint8_t) (1u + seqGenRandRange(steps - 1u));
-            uint8_t b = (uint8_t) ((a + 1u) % steps);
-            if (b != 0u) {
-                uint8_t tmp = rMask[a];
-                rMask[a] = rMask[b];
-                rMask[b] = tmp;
-            }
-        }
+    uint8_t phraseMask[64];
+    buildEuclideanMask(phraseLen, phrasePulses, rot, phraseMask);
+
+    // Subtle syncopation inside motif A
+    if (spice >= 30u && phraseLen >= 8u) {
+        uint8_t a = (uint8_t) (1u + seqGenRandRange(phraseLen - 2u));
+        uint8_t tmp = phraseMask[a];
+        phraseMask[a] = phraseMask[a + 1u];
+        phraseMask[a + 1u] = tmp;
+    }
+
+    // Tile motif A across the full loop and apply a turnaround (B) on the last 4 steps
+    uint8_t rMask[64];
+    for (uint8_t s = 0; s < steps; ++s) {
+        rMask[s] = phraseMask[s % phraseLen];
+    }
+    if (steps >= 16u) {
+        // Turnaround B: add a pickup or vary last 2 steps
+        uint8_t tailStart = (uint8_t) (steps - 4u);
+        uint8_t tIdx = (uint8_t) (tailStart + seqGenRandRange(4u));
+        rMask[tIdx] = (rMask[tIdx] == 0u) ? 1u : (uint8_t) (seqGenRandRange(2u));
     }
 
     uint8_t scale[48];
     int scLen = buildScaleNotes(root, genScale, minPitch, maxPitch, scale, 48);
 
-    // Musical walk state
-    int curDeg = (style == SEQ_GEN_STYLE_BASS || style == SEQ_GEN_STYLE_ACID) ? 0 : (int) seqGenRandRange((uint32_t) scLen);
+    // Build melodic contour relative to chord root for motif A (phraseLen steps)
+    int8_t motifDegOffset[64];
+    int curOff = 0;
+    for (uint8_t p = 0; p < phraseLen; ++p) {
+        if (phraseMask[p] == 0u) {
+            motifDegOffset[p] = 0;
+            continue;
+        }
+        if (p == 0u) {
+            curOff = (style == SEQ_GEN_STYLE_BASS || style == SEQ_GEN_STYLE_ACID) ? 0
+                   : (int) ((seqGenRandRange(3u)) * 2u); // root, 3rd or 5th
+        } else if (style == SEQ_GEN_STYLE_BASS) {
+            static const int8_t bassChoices[5] = { 0, 0, 4, 2, -1 };
+            curOff = bassChoices[seqGenRandRange(5u)];
+        } else if (style == SEQ_GEN_STYLE_AIRY) {
+            static const int8_t airyChoices[5] = { 0, 4, 2, 7, 1 };
+            curOff = airyChoices[seqGenRandRange(5u)];
+        } else if (style == SEQ_GEN_STYLE_ACID) {
+            curOff += (int) seqGenRandRange(5u) - 2;
+            if (curOff < -2) curOff = 0;
+            if (curOff > 7) curOff = 4;
+        } else {
+            // Lead: chord tone on strong beats, conjunct passing tones on weak beats
+            if ((p & 3u) == 0u) {
+                curOff = (int) (seqGenRandRange(3u) * 2u); // 0, 2, or 4 (triad)
+            } else {
+                curOff += (int) seqGenRandRange(5u) - 2;
+                if (curOff < -3) curOff = -2;
+                if (curOff > 9) curOff = 7;
+            }
+        }
+        motifDegOffset[p] = (int8_t) curOff;
+    }
+
     int arpStep = 0;
     static const int8_t arpOffsets[6] = { 0, 2, 4, 7, 4, 2 };
 
@@ -593,92 +700,104 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
         if (rMask[s] == 0u) {
             continue;
         }
+        uint8_t chordDeg = getChordRootDegForStep(s, steps, progIdx);
+        bool inTurnaround = (steps >= 16u && s >= (uint8_t) (steps - 4u));
         uint8_t notes[3];
         uint8_t nCount = 1u;
         uint8_t vel = 90u;
-        uint16_t gateSub = 3u; // 75% of a 16th note
+        uint16_t gateSub = 3u;
+        bool doRatchet = false;
 
         switch (style) {
             case SEQ_GEN_STYLE_BASS: {
-                if ((s & 3u) == 0u) {
-                    curDeg = (seqGenRandRange(100u) < 70u) ? 0 : (int) ((scLen > 4) ? 4 : 0);
-                    vel = (uint8_t) (102u + seqGenRandRange(20u));
-                } else {
-                    int stepDelta = (int) seqGenRandRange(5u) - 2;
-                    curDeg += stepDelta;
-                    if (curDeg < 0) curDeg = 0;
-                    if (curDeg >= scLen) curDeg = scLen - 1;
-                    vel = (uint8_t) (72u + seqGenRandRange(26u));
+                int deg = (int) chordDeg + (((s & 3u) == 0u) ? 0 : (int) motifDegOffset[s % phraseLen]);
+                if (inTurnaround && s == steps - 1u) {
+                    deg = (int) chordDeg + 4; // dominant pickup back to beat 1
                 }
-                notes[0] = scale[curDeg];
-                if (spice >= 50u && seqGenRandRange(100u) < (uint32_t) (spice / 3u) && notes[0] + 12u <= 64u) {
-                    notes[0] = (uint8_t) (notes[0] + 12u); // octave pop
+                while (deg < 0) deg += scLen;
+                deg %= scLen;
+                notes[0] = scale[deg];
+                if (spice >= 50u && (s & 3u) != 0u && seqGenRandRange(100u) < (uint32_t) (spice / 3u) && notes[0] + 12u <= 64u) {
+                    notes[0] = (uint8_t) (notes[0] + 12u);
                 }
+                vel = ((s & 3u) == 0u) ? (uint8_t) (104u + seqGenRandRange(18u)) : (uint8_t) (74u + seqGenRandRange(24u));
                 gateSub = (spice >= 40u && (s + 1u < steps) && rMask[s + 1u] == 0u) ? 6u : 3u;
                 break;
             }
             case SEQ_GEN_STYLE_ARP: {
-                int base = ((s / 8u) & 1u) ? ((scLen > 3) ? 3 : 0) : 0;
-                int idx = base + arpOffsets[arpStep % 6];
+                int idx = (int) chordDeg + arpOffsets[arpStep % 6];
                 arpStep++;
-                while (idx >= scLen) idx -= scLen;
-                if (idx < 0) idx = 0;
+                while (idx < 0) idx += scLen;
+                idx %= scLen;
                 notes[0] = scale[idx];
                 vel = (uint8_t) (((s & 3u) == 0u ? 105u : 78u) + seqGenRandRange(16u));
                 gateSub = 3u;
+                if (spice >= 60u && inTurnaround && seqGenRandRange(100u) < (uint32_t) (spice / 2u)) {
+                    doRatchet = true;
+                }
                 break;
             }
             case SEQ_GEN_STYLE_AIRY: {
-                // Open intervals (5ths / 9ths), gentle velocities, longer gates
-                int delta = (seqGenRandRange(100u) < 60u) ? ((int) seqGenRandRange(3u) - 1) : ((seqGenRandRange(2u) == 0u) ? 4 : -3);
-                curDeg += delta;
-                if (curDeg < 0) curDeg = 0;
-                if (curDeg >= scLen) curDeg = scLen - 1;
-                notes[0] = scale[curDeg];
-                if (spice >= 40u && seqGenRandRange(100u) < 35u && curDeg + 4 < scLen) {
-                    notes[1] = scale[curDeg + 4]; // open 5th dyad
+                int deg = (int) chordDeg + (int) motifDegOffset[s % phraseLen];
+                if (inTurnaround) deg += 1;
+                while (deg < 0) deg += scLen;
+                deg %= scLen;
+                notes[0] = scale[deg];
+                if (spice >= 40u && seqGenRandRange(100u) < 40u && deg + 4 < scLen) {
+                    notes[1] = scale[deg + 4]; // open 5th dyad
                     nCount = 2u;
                 }
-                vel = (uint8_t) (58u + seqGenRandRange(34u));
+                vel = (uint8_t) (56u + seqGenRandRange(34u));
                 gateSub = ((s + 1u < steps) && rMask[s + 1u] == 0u) ? 8u : 4u;
                 break;
             }
             case SEQ_GEN_STYLE_ACID: {
-                if ((s & 3u) == 0u && seqGenRandRange(100u) < 55u) {
-                    curDeg = 0;
-                } else {
-                    curDeg += (int) seqGenRandRange(5u) - 2;
-                    if (curDeg < 0) curDeg = 0;
-                    if (curDeg >= scLen) curDeg = scLen - 1;
-                }
-                notes[0] = scale[curDeg];
+                int deg = (int) chordDeg + (((s & 3u) == 0u && seqGenRandRange(100u) < 60u) ? 0 : (int) motifDegOffset[s % phraseLen]);
+                if (inTurnaround) deg += (int) seqGenRandRange(3u) - 1;
+                while (deg < 0) deg += scLen;
+                deg %= scLen;
+                notes[0] = scale[deg];
                 bool accent = (seqGenRandRange(100u) < (uint32_t) (20u + spice / 2u));
-                vel = accent ? (uint8_t) (115u + seqGenRandRange(12u)) : (uint8_t) (65u + seqGenRandRange(20u));
-                bool slide = (seqGenRandRange(100u) < (uint32_t) (15u + spice / 2u));
-                gateSub = slide ? 4u : 2u;
+                vel = accent ? (uint8_t) (116u + seqGenRandRange(11u)) : (uint8_t) (64u + seqGenRandRange(20u));
+                bool slide = (seqGenRandRange(100u) < (uint32_t) (20u + spice / 2u));
+                gateSub = slide ? 4u : 2u; // 100% legato into next note for glide, or punchy 50%
+                if (spice >= 50u && inTurnaround && accent && seqGenRandRange(100u) < 45u) {
+                    doRatchet = true;
+                }
                 break;
             }
             case SEQ_GEN_STYLE_PERC: {
-                // Fixed pitch hits + ghost notes
                 notes[0] = (uint8_t) (48u + ((s & 3u) == 0u ? 0u : (seqGenRandRange(3u) * 2u)));
-                vel = ((s & 3u) == 0u) ? (uint8_t) (112u + seqGenRandRange(15u)) : (uint8_t) (45u + seqGenRandRange(55u));
+                vel = ((s & 3u) == 0u) ? (uint8_t) (112u + seqGenRandRange(15u)) : (uint8_t) (42u + seqGenRandRange(58u));
                 gateSub = 2u;
+                if (spice >= 40u && (inTurnaround || (s & 7u) == 7u) && seqGenRandRange(100u) < (uint32_t) (spice / 2u)) {
+                    doRatchet = true;
+                }
                 break;
             }
             case SEQ_GEN_STYLE_LEAD:
             default: {
-                int delta = (seqGenRandRange(100u) < 75u) ? ((int) seqGenRandRange(5u) - 2) : ((int) seqGenRandRange(9u) - 4);
-                curDeg += delta;
-                if (curDeg < 0) curDeg = 0;
-                if (curDeg >= scLen) curDeg = scLen - 1;
-                notes[0] = scale[curDeg];
+                int deg = (int) chordDeg + (int) motifDegOffset[s % phraseLen];
+                if (inTurnaround) {
+                    deg += (seqGenRandRange(2u) == 0u) ? 2 : -1; // cadential turnaround
+                }
+                while (deg < 0) deg += scLen;
+                deg %= scLen;
+                notes[0] = scale[deg];
                 vel = (uint8_t) (76u + seqGenRandRange(38u));
                 gateSub = ((s + 1u < steps) && rMask[s + 1u] == 0u && seqGenRandRange(100u) < (uint32_t) (30u + spice / 2u)) ? 6u : 3u;
+                if (spice >= 60u && inTurnaround && seqGenRandRange(100u) < 35u) {
+                    doRatchet = true;
+                }
                 break;
             }
         }
 
-        writeStepEvent(buf, (uint16_t) s * 4u, gateSub, limitSub, vel, notes, nCount);
+        if (doRatchet && nCount == 1u) {
+            writeRatchetEvent(buf, (uint16_t) s * 4u, limitSub, vel, notes[0]);
+        } else {
+            writeStepEvent(buf, (uint16_t) s * 4u, gateSub, limitSub, vel, notes, nCount);
+        }
     }
 
     refreshTrackStepActivated(seq, track);
@@ -1071,12 +1190,168 @@ bool seqGenChangeParam(Sequencer *seq, int encoder, int ticks) {
     }
 }
 
+// Generates a sparse, register-separated support layer on a secondary track sharing a MIDI channel
+// highLayer = true  -> C5..C6 (72..84) singing ornament picked up by UPPER / SOPRANO roles
+// highLayer = false -> C2..B2 (36..47) low bass articulation picked up by BASS / LOWER roles
+static void generateRoleSupportTrack(Sequencer *seq, uint8_t track, bool highLayer, uint8_t spice) {
+    if (seq == 0 || track >= NUMBER_OF_TIMBRES) return;
+    uint8_t steps = seq->getNoteSteps(track);
+    uint16_t limitSub = (uint16_t) steps * 4u;
+    if (limitSub > 256u) limitSub = 256u;
+
+    uint8_t root = seq->getScaleRoot();
+    uint8_t scaleType = seq->getScaleType();
+    uint8_t genScale = (scaleType == 0u) ? (uint8_t) SC_PMAJ : scaleType;
+    uint8_t progIdx = seqGen.activeProgIdx & 7u;
+
+    StepSeqValue *buf = seq->stepGetSequence(track);
+    clearTrackSteps(seq, track);
+
+    uint8_t minPitch = highLayer ? 72u : 36u;
+    uint8_t maxPitch = highLayer ? 86u : 47u;
+    uint8_t scale[32];
+    int scLen = buildScaleNotes(root, genScale, minPitch, maxPitch, scale, 32);
+
+    // Sparse Euclidean rhythm (~22..35% density) so it complements rather than crowds the chord master
+    uint8_t dens = highLayer ? (uint8_t) (20u + (spice / 6u)) : (uint8_t) (22u + (spice / 8u));
+    uint8_t pulses = (uint8_t) (((uint16_t) steps * dens + 50u) / 100u);
+    if (pulses < 2u && steps >= 4u) pulses = 2u;
+    if (pulses > steps) pulses = steps;
+    uint8_t rot = highLayer ? (uint8_t) (1u + seqGenRandRange(3u)) : 0u;
+    uint8_t rMask[64];
+    buildEuclideanMask(steps, pulses, rot, rMask);
+
+    for (uint8_t s = 0; s < steps; ++s) {
+        if (rMask[s] == 0u) continue;
+        uint8_t chordDeg = getChordRootDegForStep(s, steps, progIdx);
+        int deg = (int) chordDeg;
+        if (highLayer) {
+            // Chord 3rd, 5th, or 9th color in high register
+            static const int8_t hiOff[4] = { 0, 2, 4, 1 };
+            deg += hiOff[seqGenRandRange(4u)];
+        } else if ((s & 3u) != 0u) {
+            // Bass root or 5th pickup
+            deg += (seqGenRandRange(3u) == 0u) ? 4 : 0;
+        }
+        while (deg < 0) deg += scLen;
+        deg %= scLen;
+        uint8_t note = scale[deg];
+        uint8_t vel = highLayer ? (uint8_t) (62u + seqGenRandRange(28u)) : (uint8_t) (92u + seqGenRandRange(24u));
+        uint16_t gateSub = highLayer ? 4u : 3u;
+        writeStepEvent(buf, (uint16_t) s * 4u, gateSub, limitSub, vel, &note, 1u);
+    }
+    refreshTrackStepActivated(seq, track);
+}
+
+// Orchestrates all active timbres grouped by MIDI channel (shared-channel Voice Roles + solo tracks)
+static void orchestrateActiveTracks(Sequencer *seq, bool sceneMode, uint8_t sceneBaseStyle) {
+    bool anyActive = false;
+    for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+        if (seq->isTimbreActive(t)) {
+            anyActive = true;
+            break;
+        }
+    }
+
+    uint8_t visitedMask = 0u;
+    uint8_t soloRoleSlot = 0u;
+
+    for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+        if ((visitedMask & (1u << t)) != 0u) continue;
+        if (anyActive && !seq->isTimbreActive(t)) continue;
+
+        uint8_t ch = seq->getTimbreMidiChannel(t);
+        uint8_t members[NUMBER_OF_TIMBRES];
+        uint8_t groupSize = 0u;
+        members[groupSize++] = t;
+        visitedMask |= (uint8_t) (1u << t);
+
+        // Group all active timbres sharing the same non-Omni MIDI channel (ch > 0)
+        if (ch > 0u) {
+            for (uint8_t other = (uint8_t) (t + 1u); other < NUMBER_OF_TIMBRES; ++other) {
+                if ((visitedMask & (1u << other)) != 0u) continue;
+                if (anyActive && !seq->isTimbreActive(other)) continue;
+                if (seq->getTimbreMidiChannel(other) == ch) {
+                    members[groupSize++] = other;
+                    visitedMask |= (uint8_t) (1u << other);
+                }
+            }
+        }
+
+        if (groupSize >= 2u) {
+            // Shared MIDI channel group: assign complementary Voice Roles & smart layer distribution
+            bool useEvenOdd = (!sceneMode && groupSize == 2u && seqGen.spice >= 50u
+                               && (seqGen.trackStyle == SEQ_GEN_STYLE_ARP || seqGen.trackStyle == SEQ_GEN_STYLE_AIRY));
+            if (groupSize == 2u) {
+                seq->setTimbreVoiceRole(members[0], useEvenOdd ? CPT_PART_EVEN : CPT_PART_LOWER);
+                seq->setTimbreVoiceRole(members[1], useEvenOdd ? CPT_PART_ODD : CPT_PART_UPPER);
+            } else if (groupSize == 3u) {
+                seq->setTimbreVoiceRole(members[0], CPT_PART_BASS);
+                seq->setTimbreVoiceRole(members[1], CPT_PART_INNER);
+                seq->setTimbreVoiceRole(members[2], CPT_PART_SOPRANO);
+            } else {
+                for (uint8_t m = 0; m < groupSize; ++m) {
+                    seq->setTimbreVoiceRole(members[m], CPT_PART_DIVISI);
+                }
+            }
+
+            // Master track drives the polyphonic harmony (Chord or Airy)
+            uint8_t masterStyle = sceneMode
+                ? sceneBaseStyle
+                : ((seqGen.trackStyle == SEQ_GEN_STYLE_AUTO || seqGen.trackStyle == SEQ_GEN_STYLE_BASS)
+                    ? (uint8_t) SEQ_GEN_STYLE_CHORD : seqGen.trackStyle);
+            generateSingleTrack(seq, members[0], masterStyle, seqGen.density, seqGen.spice);
+            saveAnchorTrack(seq, members[0]);
+
+            // Clear secondary tracks of the group first to avoid accidental collisions
+            for (uint8_t m = 1u; m < groupSize; ++m) {
+                clearTrackSteps(seq, members[m]);
+                refreshTrackStepActivated(seq, members[m]);
+            }
+
+            // Discernment: add register-separated support layers only when useful to UPPER/SOPRANO or BASS roles
+            if (!useEvenOdd && groupSize <= 3u && seqGen.spice >= 30u) {
+                // High C5..C6 ornament layer on members[1] -> picked up cleanly by UPPER / SOPRANO
+                generateRoleSupportTrack(seq, members[1], true, seqGen.spice);
+                saveAnchorTrack(seq, members[1]);
+                if (groupSize == 3u && seqGen.spice >= 60u) {
+                    // Low C2..B2 bass articulation on members[2] -> picked up cleanly by BASS
+                    generateRoleSupportTrack(seq, members[2], false, seqGen.spice);
+                    saveAnchorTrack(seq, members[2]);
+                }
+            }
+        } else {
+            // Dedicated MIDI channel (or Omni): solo track with its own role on the shared chord progression
+            uint8_t st;
+            if (sceneMode) {
+                if (sceneBaseStyle == SEQ_GEN_STYLE_CHORD) {
+                    st = (soloRoleSlot == 0u) ? SEQ_GEN_STYLE_CHORD
+                       : ((soloRoleSlot == 1u) ? SEQ_GEN_STYLE_BASS : SEQ_GEN_STYLE_ARP);
+                } else {
+                    st = (soloRoleSlot == 0u) ? SEQ_GEN_STYLE_AIRY
+                       : ((soloRoleSlot == 1u) ? SEQ_GEN_STYLE_CHORD : SEQ_GEN_STYLE_ARP);
+                }
+            } else {
+                st = (seqGen.trackStyle == SEQ_GEN_STYLE_AUTO) ? resolveAutoStyle(soloRoleSlot) : seqGen.trackStyle;
+            }
+            if (!sceneMode || soloRoleSlot < 3u) {
+                generateSingleTrack(seq, t, st, seqGen.density, seqGen.spice);
+                saveAnchorTrack(seq, t);
+            }
+            soloRoleSlot++;
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Button Actions (B1..B5)
 // ---------------------------------------------------------------------------
 void seqGenActionGen(Sequencer *seq) {
     ensureInit();
     if (seq == 0) return;
+
+    // Pick a fresh shared harmonic progression for this generation pass
+    seqGen.activeProgIdx = (uint8_t) seqGenRandRange(8u);
 
     if (seqGen.target < NUMBER_OF_TIMBRES) {
         uint8_t t = seqGen.target;
@@ -1085,11 +1360,7 @@ void seqGenActionGen(Sequencer *seq) {
         saveAnchorTrack(seq, t);
     } else if (seqGen.target == SEQ_GEN_TARGET_ALL6) {
         saveUndoTracks(seq, 0x3Fu);
-        for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
-            uint8_t st = (seqGen.trackStyle == SEQ_GEN_STYLE_AUTO) ? resolveAutoStyle(t) : seqGen.trackStyle;
-            generateSingleTrack(seq, t, st, seqGen.density, seqGen.spice);
-            saveAnchorTrack(seq, t);
-        }
+        orchestrateActiveTracks(seq, false, SEQ_GEN_STYLE_CHORD);
     } else if (seqGen.target == SEQ_GEN_TARGET_SCENES) {
         seqGen.undoValid = 0u;
         saveUndoScenes();
@@ -1100,16 +1371,7 @@ void seqGenActionGen(Sequencer *seq) {
         uint8_t baseStyle = (seqGen.sceneStyle < SEQ_SCENE_RECIPE_COUNT)
             ? sceneArcRecipes[seqGen.sceneStyle].baseStyle
             : SEQ_GEN_STYLE_CHORD;
-        // Generate coherent musical base on active tracks (T1..T3 or all)
-        for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
-            if (t == 0u || baseStyle == SEQ_GEN_STYLE_AIRY) {
-                uint8_t st = (t == 0u) ? baseStyle : ((t == 1u) ? SEQ_GEN_STYLE_AIRY : SEQ_GEN_STYLE_ARP);
-                if (t < 3u) {
-                    generateSingleTrack(seq, t, st, seqGen.density, seqGen.spice);
-                    saveAnchorTrack(seq, t);
-                }
-            }
-        }
+        orchestrateActiveTracks(seq, true, baseStyle);
         applySceneArcRecipe(seq, seqGen.sceneStyle, seqGen.spice);
     }
 }

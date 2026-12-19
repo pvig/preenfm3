@@ -172,6 +172,9 @@ public:
     }
     void setStepActivated(uint8_t instrument, bool active);
     bool isArpDetached() const;
+    bool isTimbreActive(uint8_t timbre) const;
+    uint8_t getTimbreMidiChannel(uint8_t timbre) const;
+    void setTimbreVoiceRole(uint8_t timbre, uint8_t role);
     void applyGeneratedScene(uint8_t idx);
     bool processPendingEvolutions();
     bool isTrackSounding(uint8_t instrument) const;

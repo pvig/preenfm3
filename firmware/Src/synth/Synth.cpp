@@ -217,6 +217,13 @@ bool Synth::isTimbreActive(uint8_t timbre) const {
             && synthState_->mixerState.instrumentState_[timbre].numberOfVoices > 0);
 }
 
+uint8_t Synth::getTimbreMidiChannel(uint8_t timbre) const {
+    if (timbre >= NUMBER_OF_TIMBRES || synthState_ == 0) {
+        return 0u;
+    }
+    return synthState_->mixerState.instrumentState_[timbre].midiChannel;
+}
+
 void Synth::getTimbreArpState(uint8_t timbre, uint8_t out[7]) {
     if (timbre >= NUMBER_OF_TIMBRES) {
         return;
