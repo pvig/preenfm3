@@ -18,12 +18,11 @@
 #define Y_HEIGHT      28
 #define X_PERF_NUM    6
 #define X_PERF_CH     19
-#define X_PERF_NAME   44
-#define X_PERF_REC    140
-#define X_PERF_MUTE   156
-#define X_PERF_KTRP   176
-#define X_PERF_NOTE   213
-#define X_PERF_CC     222
+#define X_PERF_NAME   50
+#define X_PERF_STATE  141
+#define X_PERF_KTRP   172
+#define X_PERF_NOTE   210
+#define X_PERF_CC     221
 
 struct SeqUiState {
     uint8_t motionStatusCache[NUMBER_OF_TIMBRES];
@@ -39,6 +38,8 @@ struct SeqUiState {
     uint8_t lastSelectedInstrument;
     uint8_t activeSceneCache;
     uint8_t pendingSceneCache;
+    uint8_t sceneFlashIdx;        // Scene button index flashing yellow after Save (0..3 or 0xFF)
+    uint8_t sceneFlashTicks;      // Remaining tempoClick ticks for the Save flash
     uint8_t barResyncCache;       // Cached Sequencer::isBarResyncPending() for B5 highlight
     uint8_t stepPlayheadCache;    // Last drawn playhead sub-step index (0..255, 0xFF = none)
     uint8_t bannerBgCache;        // Cached TFT_COLOR for top 240x21 banner
@@ -112,6 +113,28 @@ static inline void seqDrawMotionBadge(TftDisplay *tft, uint8_t inst, uint8_t sta
     tft->printSmallChar('C');
 }
 
+static inline void seqDrawPerfStateDisc(TftDisplay *tft, int yRow, TFT_COLOR discCol, TFT_COLOR iconCol) {
+    int cx = X_PERF_STATE + 5;
+    int cy = yRow + 8;
+    // Filled circle (radius 9, 11 horizontal DMA2D spans)
+    tft->fillArea(cx - 3, cy - 9, 7, 1, discCol);
+    tft->fillArea(cx - 5, cy - 8, 11, 1, discCol);
+    tft->fillArea(cx - 6, cy - 7, 13, 1, discCol);
+    tft->fillArea(cx - 7, cy - 6, 15, 1, discCol);
+    tft->fillArea(cx - 8, cy - 5, 17, 3, discCol);
+    tft->fillArea(cx - 9, cy - 2, 19, 5, discCol);
+    tft->fillArea(cx - 8, cy + 3, 17, 3, discCol);
+    tft->fillArea(cx - 7, cy + 6, 15, 1, discCol);
+    tft->fillArea(cx - 6, cy + 7, 13, 1, discCol);
+    tft->fillArea(cx - 5, cy + 8, 11, 1, discCol);
+    tft->fillArea(cx - 3, cy + 9, 7, 1, discCol);
+    tft->setCharBackgroundColor(discCol);
+    tft->setCharColor(iconCol);
+    tft->setCursorInPixel(X_PERF_STATE, yRow);
+    tft->print((char) 144);
+    tft->setCharBackgroundColor(COLOR_BLACK);
+}
+
 static inline void seqFormatCCNumber(char *buf, uint8_t cc) {
     buf[0] = 'C';
     buf[1] = 'C';
@@ -125,6 +148,12 @@ static inline void seqFormatCCNumber(char *buf, uint8_t cc) {
 static inline void seqPrintSmallStr(TftDisplay *tft, const char *s) {
     while (*s) {
         tft->printSmallChar(*s++);
+    }
+}
+
+static inline void seqPrintPerfName(TftDisplay *tft, const char *name) {
+    for (int c = 0; c < 10 && name[c] != '\0'; ++c) {
+        tft->printSmallChar(name[c]);
     }
 }
 

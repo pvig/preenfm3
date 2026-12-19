@@ -110,6 +110,7 @@ TftDisplay::TftDisplay() {
     tftPalette[COLOR_BLUE] = reducedColor(0x6060ff);
     tftPalette[COLOR_DARK_BLUE] = reducedColor(0x202060);
     tftPalette[COLOR_YELLOW] = reducedColor(0xffff00);
+    tftPalette[COLOR_GOLD] = reducedColor(0xb09020);
     tftPalette[COLOR_DARK_YELLOW] = reducedColor(0x504010);
     tftPalette[COLOR_RED] = reducedColor(0xff4010);
     tftPalette[COLOR_DARK_RED] = reducedColor(0x401000);

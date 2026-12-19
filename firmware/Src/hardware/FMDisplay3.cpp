@@ -294,8 +294,9 @@ void FMDisplay3::noteOn(int timbre, bool show) {
     }
     tft_->setCharColor(COLOR_WHITE);
 
+    bool wasOff = (noteOnCounter_[timbre] == 0);
     if (show) {
-        if (noteOnCounter_[timbre] == 0) {
+        if (wasOff) {
             tft_->printSmallChar((char) ('0' + timbre + 1));
         }
         noteOnCounter_[timbre] = 2;
@@ -304,12 +305,7 @@ void FMDisplay3::noteOn(int timbre, bool show) {
     }
     if (likely(this->synthState_->fullState.synthMode == SYNTH_MODE_SEQUENCER)) {
         // special case for SEQUENCER
-        if (show) {
-            if (noteOnCounter_[timbre] == 0) {
-                displaySequencer_->noteOn(timbre, show);
-            }
-            noteOnCounter_[timbre] = 2;
-        } else {
+        if (!show || wasOff) {
             displaySequencer_->noteOn(timbre, show);
         }
     }

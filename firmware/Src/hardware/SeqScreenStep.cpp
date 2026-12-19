@@ -47,7 +47,7 @@ static void drawStepSizeLabel(TftDisplay *tft, int stepSize) {
 
 static void drawStepHeaderTitle(TftDisplay *tft, SynthState *synthState, int instrument, bool subMode, bool showTargets) {
     if (subMode) {
-        tft->setCharColor(COLOR_ORANGE);
+        tft->setCharColor(COLOR_GOLD);
         tft->setCursorInPixel(6, Y_START_SEQ + 4);
         seqPrintSmallStr(tft, "SUB ");
         seqPrintSmallInt(tft, (int) seqUi.editingSub + 1);
@@ -85,7 +85,7 @@ static void drawStepHeaderTitle(TftDisplay *tft, SynthState *synthState, int ins
 }
 
 static void drawStepGridBars(TftDisplay *tft, int totalSubSteps, bool subMode) {
-    uint8_t activeColor = subMode ? COLOR_ORANGE : COLOR_WHITE;
+    uint8_t activeColor = subMode ? COLOR_GOLD : COLOR_WHITE;
     for (int m = 0; m < 4; m++) {
         uint8_t x = X_START_STEP;
         uint16_t y = Y_START_STEP + m * Y_HEIGHT;
@@ -120,7 +120,7 @@ static void drawStepDetailNoteCell(TftDisplay *tft, int x, int y, const char *la
         tft->print(seqNoteNames[noteIndex]);
         tft->print(octave);
     } else if (seqIsHyperstep(noteVal)) {
-        tft->setCharColor(COLOR_ORANGE);
+        tft->setCharColor(COLOR_GOLD);
         tft->print("Sub");
         tft->print((int) (noteVal - SEQ_STEP_SUB_BASE) + 1);
     } else {
@@ -193,7 +193,7 @@ void FMDisplaySequencer::refreshStepDetailByStep(int instrument, int &refreshSta
             tft_->setCharBackgroundColor(COLOR_BLACK);
             tft_->setCursorInPixel(6, Y_START_SEQ + 150);
             if (seqIsHyperstep(v[3])) {
-                tft_->setCharColor(COLOR_ORANGE);
+                tft_->setCharColor(COLOR_GOLD);
                 seqPrintSmallStr(tft_, "Hyperstep");
             } else if (count > 0) {
                 tft_->setCharColor(COLOR_CYAN);
@@ -251,7 +251,7 @@ void FMDisplaySequencer::refreshStepSequencerByStep(int instrument, int &refresh
                                  : (int) sequencer_->getNoteClockDiv(instrument);
             seqPrintSmallInt(tft_, curDiv);
 
-            tft_->fillArea(6, Y_START_SEQ + 42, 228, 1, subMode ? COLOR_ORANGE : COLOR_DARK_YELLOW);
+            tft_->fillArea(6, Y_START_SEQ + 42, 228, 1, subMode ? COLOR_GOLD : COLOR_DARK_YELLOW);
             stepRedrawSequenceIndex_ = 0;
             break;
         }
@@ -297,7 +297,7 @@ void FMDisplaySequencer::refreshStepSequencerByStep(int instrument, int &refresh
             const uint8_t *v = (const uint8_t *) &stepCurrentData_;
             bool onSub = (!subMode && seqIsHyperstep(v[3]));
             if (onSub) {
-                tft_->setCharColor(COLOR_ORANGE);
+                tft_->setCharColor(COLOR_GOLD);
                 seqPrintSmallStr(tft_, "Sub");
                 seqPrintSmallInt(tft_, (int) (v[3] - SEQ_STEP_SUB_BASE) + 1);
             } else {
@@ -313,9 +313,9 @@ void FMDisplaySequencer::refreshStepSequencerByStep(int instrument, int &refresh
             if (!subMode && (onSub ? 1 : 0) != seqUi.cursorOnSubCache) {
                 seqUi.cursorOnSubCache = onSub ? 1 : 0;
                 if (onSub) {
-                    tft_->drawSimpleButton("Sub>", 270, 29, 0, COLOR_ORANGE, COLOR_DARK_YELLOW);
+                    tft_->drawSimpleButton("Sub>", 270, 29, 0, COLOR_WHITE, COLOR_DARK_YELLOW);
                 } else {
-                    tft_->drawSimpleButton("Edit", 270, 29, 0, COLOR_YELLOW, COLOR_DARK_YELLOW);
+                    tft_->drawSimpleButton("Edit", 270, 29, 0, COLOR_WHITE, COLOR_DARK_YELLOW);
                 }
             }
             break;
@@ -330,7 +330,7 @@ void FMDisplaySequencer::refreshStepSequencerByStep(int instrument, int &refresh
                 tft_->setCharColor(COLOR_LIGHT_GRAY);
                 tft_->setCursorInPixel(86, Y_START_SEQ + 30);
                 seqPrintSmallStr(tft_, "Trp:");
-                tft_->setCharColor(COLOR_ORANGE);
+                tft_->setCharColor(COLOR_GOLD);
                 if (trp > 0) tft_->printSmallChar('+');
                 seqPrintSmallInt(tft_, trp);
             } else {
@@ -394,7 +394,7 @@ bool FMDisplaySequencer::refreshSequence(int instrument) {
 
             uint8_t col = COLOR_GRAY;
             if (startBlock < activeSubSteps) {
-                col = isHyperstep ? COLOR_ORANGE : (moreThanOneNote ? COLOR_CYAN : COLOR_BLUE);
+                col = isHyperstep ? COLOR_GOLD : (moreThanOneNote ? COLOR_CYAN : COLOR_BLUE);
             }
             tft_->fillArea(x, y - 10, size, 10, col);
             numberOfBlocks++;

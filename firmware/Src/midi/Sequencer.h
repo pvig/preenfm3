@@ -170,6 +170,7 @@ public:
     	int seqNumber = instrumentStepSeq_[instrument];
         return stepActivated_[seqNumber];
     }
+    bool isTrackSounding(uint8_t instrument) const;
 
     float getPrecount() {
         return precount_;

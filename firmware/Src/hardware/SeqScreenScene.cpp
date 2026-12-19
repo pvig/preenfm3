@@ -24,15 +24,14 @@ static void drawSceneValRootScale(TftDisplay *tft, Sequencer *seq) {
     tft->fillArea(6, Y_START_SEQ + 68, 148, 20, COLOR_BLACK);
     tft->setCharBackgroundColor(COLOR_BLACK);
     tft->setCursorInPixel(6, Y_START_SEQ + 68);
-    tft->setCharColor(st == 0 ? COLOR_GRAY : COLOR_YELLOW);
+    tft->setCharColor(COLOR_YELLOW);
     tft->print(seqNoteNames[rt]);
 
     tft->setCursorInPixel(86, Y_START_SEQ + 68);
+    tft->setCharColor(COLOR_YELLOW);
     if (st == 0 || st >= SEQ_SCALE_COUNT) {
-        tft->setCharColor(COLOR_GRAY);
         tft->print("Off");
     } else {
-        tft->setCharColor(COLOR_CYAN);
         tft->print(seqScaleNames[st]);
     }
 }
@@ -42,7 +41,7 @@ static void drawSceneValTrp(TftDisplay *tft, Sequencer *seq) {
     tft->fillArea(166, Y_START_SEQ + 32, 66, 20, COLOR_BLACK);
     tft->setCharBackgroundColor(COLOR_BLACK);
     tft->setCursorInPixel(166, Y_START_SEQ + 32);
-    tft->setCharColor(trp == 0 ? COLOR_GRAY : COLOR_YELLOW);
+    tft->setCharColor(COLOR_YELLOW);
     if (trp > 0) tft->print('+');
     tft->print((int) trp);
 }
@@ -52,7 +51,7 @@ static void drawSceneValSwing(TftDisplay *tft, Sequencer *seq) {
     tft->fillArea(166, Y_START_SEQ + 68, 66, 20, COLOR_BLACK);
     tft->setCharBackgroundColor(COLOR_BLACK);
     tft->setCursorInPixel(166, Y_START_SEQ + 68);
-    tft->setCharColor(swg == 50 ? COLOR_WHITE : COLOR_GREEN);
+    tft->setCharColor(COLOR_YELLOW);
     tft->print((int) swg);
     tft->print('%');
 }
@@ -62,7 +61,7 @@ static void drawSceneValVel(TftDisplay *tft, Sequencer *seq) {
     tft->fillArea(6, Y_START_SEQ + 32, 66, 20, COLOR_BLACK);
     tft->setCharBackgroundColor(COLOR_BLACK);
     tft->setCursorInPixel(6, Y_START_SEQ + 32);
-    tft->setCharColor(vel == 100 ? COLOR_WHITE : (vel < 100 ? COLOR_CYAN : COLOR_YELLOW));
+    tft->setCharColor(COLOR_YELLOW);
     tft->print((int) vel);
     tft->print('%');
 }
@@ -72,7 +71,7 @@ static void drawSceneValSpeed(TftDisplay *tft, Sequencer *seq) {
     tft->fillArea(86, Y_START_SEQ + 32, 66, 20, COLOR_BLACK);
     tft->setCharBackgroundColor(COLOR_BLACK);
     tft->setCursorInPixel(86, Y_START_SEQ + 32);
-    tft->setCharColor(rat == SEQ_SPEED_NORMAL ? COLOR_WHITE : COLOR_ORANGE);
+    tft->setCharColor(COLOR_YELLOW);
     tft->print(seqSpeedNames[rat < SEQ_SPEED_COUNT ? rat : SEQ_SPEED_NORMAL]);
 }
 
@@ -115,7 +114,7 @@ static void drawSceneCard(TftDisplay *tft, Sequencer *seq, SynthState *synthStat
     } else {
         tft->setCharColor(COLOR_YELLOW);
         seqPrintSmallStr(tft, seqNoteNames[rt]);
-        tft->setCharColor(COLOR_CYAN);
+        tft->setCharColor(COLOR_GOLD);
         seqPrintSmallStr(tft, seqScaleNames[st]);
     }
 
@@ -133,7 +132,7 @@ static void drawSceneCard(TftDisplay *tft, Sequencer *seq, SynthState *synthStat
     // Line 3: Swing or Vel%
     tft->setCursorInPixel(x + 3, y + 43);
     if (vel != 100u) {
-        tft->setCharColor(vel < 100u ? COLOR_CYAN : COLOR_YELLOW);
+        tft->setCharColor(vel < 100u ? COLOR_GOLD : COLOR_YELLOW);
         tft->printSmallChar('V');
         seqPrintSmallInt(tft, (int) vel);
     } else {
@@ -156,8 +155,14 @@ void FMDisplaySequencer::refreshSceneScreenByStep(int &refreshStatus, int &endRe
     switch (refreshStatus) {
         case 16:
             tft_->fillArea(2, Y_START_SEQ + 2, 236, 166, COLOR_BLACK);
-            tft_->fillArea(6, Y_START_SEQ + 16, 228, 1, COLOR_YELLOW);
+            tft_->fillArea(6, Y_START_SEQ + 16, 228, 1, COLOR_GRAY);
             tft_->fillArea(6, Y_START_SEQ + 93, 228, 1, COLOR_DARK_YELLOW);
+            for (int i = 1; i < SEQ_SCENE_COUNT; ++i) {
+                int dx = 4 + i * 58;
+                for (int dy = 0; dy < 64; dy += 6) {
+                    tft_->fillArea(dx, Y_START_SEQ + 98 + dy, 1, 3, COLOR_GRAY);
+                }
+            }
             drawSceneBoxLabels(tft_);
             break;
         case 15: {
@@ -297,6 +302,14 @@ void FMDisplaySequencer::buttonPressedScene(int button) {
 }
 
 void FMDisplaySequencer::tempoClickScene() {
+    if (seqUi.sceneFlashTicks > 0u) {
+        seqUi.sceneFlashTicks--;
+        if (seqUi.sceneFlashTicks == 0u && seqUi.sceneFlashIdx < SEQ_SCENE_COUNT) {
+            uint8_t oldIdx = seqUi.sceneFlashIdx;
+            seqUi.sceneFlashIdx = 0xFFu;
+            refresh(5 - oldIdx, 5 - oldIdx);
+        }
+    }
     uint8_t act = sequencer_->getActiveScene();
     uint8_t pend = sequencer_->getPendingScene();
     if (act != seqUi.activeSceneCache || pend != seqUi.pendingSceneCache) {

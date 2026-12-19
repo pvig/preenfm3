@@ -321,6 +321,15 @@ uint16_t Sequencer::getMotionTimerNow(uint8_t instrument) const {
     return (mLen > 0) ? (uint16_t) (divTick % (uint32_t) mLen) : 0;
 }
 
+bool Sequencer::isTrackSounding(uint8_t instrument) const {
+    if (instrument >= NUMBER_OF_TIMBRES) {
+        return false;
+    }
+    const SeqTrackExtra &tr = seqExtra.tracks[instrument];
+    return (tr.soundingNotes[0] | tr.soundingNotes[1] | tr.soundingNotes[2]
+          | tr.soundingNotes[3] | tr.soundingNotes[4]) != 0u;
+}
+
 bool Sequencer::setSeqActivated(uint8_t instrument) {
     bool newActivated = (actions[instrument * 2].nextIndex != instrument * 2 + 1);
     if (unlikely(newActivated != seqActivated_[instrument])) {
