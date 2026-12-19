@@ -24,25 +24,36 @@
 
 class LfoStepSeq: public Lfo {
 public:
-	void init(struct StepSequencerParams* stepSeqParam, struct StepSequencerSteps* stepSeqSteps, Matrix* matrix, SourceEnum source, DestinationEnum dest);
+	using Lfo::init;
+
+	void init(struct StepSequencerParams* stepSeqParam, struct StepSequencerSteps* stepSeqSteps, Matrix* matrix, SourceEnum source, DestinationEnum dest, DestinationEnum lenDest);
 	void valueChanged(int encoder);
 	void nextValueInMatrix();
 	void noteOn();
 	void noteOff();
 	void midiClock(int songPosition, bool computeStep);
+	void arpStart();
+	void syncFrom(const LfoStepSeq &other);
+	bool isStepOnNote() const {
+		return (int) seqParams->bpm == LFO_SEQ_STEP_ON_NOTE;
+	}
 
 
 private:
+	int getActiveSteps(uint8_t activeSteps[16]) const;
 	StepSequencerParams* seqParams;
 	StepSequencerSteps* seqSteps;
 
     float phase;
     float phaseStep;
     int gateValue;
-    int target;
-    int currentValue;
+    int loopCount;
+    float targetOutput;
+    float currentOutput;
     bool gated;
+    bool stepOnNoteStarted;
     DestinationEnum matrixGateDestination;
+    DestinationEnum matrixLengthDestination;
 };
 
 #endif /* LFOENV_H_ */

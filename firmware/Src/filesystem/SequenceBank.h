@@ -42,6 +42,7 @@ public:
     bool saveDefaultSequence();
     bool loadDefaultSequence();
     void removeDefaultSequence();
+    void initSequence();
 
 
 protected:

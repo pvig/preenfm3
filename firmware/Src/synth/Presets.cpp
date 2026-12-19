@@ -97,6 +97,19 @@ const struct OneSynthParams defaultPreset  = {
         { 1, 0, 1, 0} ,
         // Effect 2
         { 0, 0.5, 0.5, 1.0} ,
+        // Operator phase defaults (degrees), one row per operator.
+        { 0, 0, 0, 0 },
+        { 0, 0, 0, 0 },
+        { 0, 0, 0, 0 },
+        { 0, 0, 0, 0 },
+        { 0, 0, 0, 0 },
+        { 0, 0, 0, 0 },
+        // FM decimation mode
+        { FM_DECIMATION_CURRENT, 0, 0, 0 },
+        // Voice priority mode
+        { VOICE_PRIORITY_LAST_KEY, 0, 0, 0 },
+        // Free envelope curves (Atk / Rel for Env1 and Env2)
+        { CURVE_TYPE_LIN, CURVE_TYPE_LIN, CURVE_TYPE_LIN, CURVE_TYPE_LIN },
         // Name
         "Default"
 };
@@ -187,6 +200,19 @@ const struct OneSynthParams preenMainPreset  = {
         { 1, 0, 1, 0} ,
         // Effect 2
         { 0, 0.5, 0.5, 1.0} ,
+        // Operator phase defaults (degrees), one row per operator.
+        { 0, 0, 0, 0 },
+        { 0, 0, 0, 0 },
+        { 0, 0, 0, 0 },
+        { 0, 0, 0, 0 },
+        { 0, 0, 0, 0 },
+        { 0, 0, 0, 0 },
+        // FM decimation mode
+        { FM_DECIMATION_CURRENT, 0, 0, 0 },
+        // Voice priority mode
+        { VOICE_PRIORITY_LAST_KEY, 0, 0, 0 },
+        // Free envelope curves (Atk / Rel for Env1 and Env2)
+        { CURVE_TYPE_LIN, CURVE_TYPE_LIN, CURVE_TYPE_LIN, CURVE_TYPE_LIN },
         "Sound"
 };
 
@@ -263,7 +289,7 @@ const struct OneSynthParams newPresetParams  = {
         { { 0, 7, 15, 15, 15, 0, 15, 15, 0, 15, 15, 15, 0, 15, 15, 15 } },
         { { 15, 4, 2, 0, 15, 2, 0, 8, 15, 0, 12, 0, 8, 0, 15, 0 } },
         // Engine 2
-        { 0, 0.5, 0.2, 0.0} ,
+        { 0, 0.5, 0.2, PFM3_PATCH_VERSION} ,
         // Env curve
         { 1, 0, 1, 0} ,
         { 1, 0, 1, 0} ,
@@ -273,6 +299,19 @@ const struct OneSynthParams newPresetParams  = {
         { 1, 0, 1, 0} ,
         // Effect 2
         { 0, 0.5, 0.5, 1.0} ,
+        // Operator phase defaults (degrees), one row per operator.
+        { 0, 0, 0, 0 },
+        { 0, 0, 0, 0 },
+        { 0, 0, 0, 0 },
+        { 0, 0, 0, 0 },
+        { 0, 0, 0, 0 },
+        { 0, 0, 0, 0 },
+        // FM decimation mode
+        { FM_DECIMATION_CURRENT, 0, 0, 0 },
+        // Voice priority mode
+        { VOICE_PRIORITY_LAST_KEY, 0, 0, 0 },
+        // Free envelope curves (Atk / Rel for Env1 and Env2)
+        { CURVE_TYPE_LIN, CURVE_TYPE_LIN, CURVE_TYPE_LIN, CURVE_TYPE_LIN },
         "Default"
 };
 

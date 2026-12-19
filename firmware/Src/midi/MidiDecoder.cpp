@@ -21,6 +21,7 @@ extern "C" {
 
 #include "MidiDecoder.h"
 #include "RingBuffer.h"
+#include "Sequencer.h"
 
 extern USBD_HandleTypeDef hUsbDeviceFS;
 
@@ -32,6 +33,19 @@ extern UART_HandleTypeDef huart1;
 
 #define INV127 .00787401574803149606f
 #define INV64  .015625f
+
+static inline float ccToPercentFloat(unsigned char ccValue) {
+    int percent = ((int) ccValue * 100 + 63) / 127;
+    return (float) percent * 0.01f;
+}
+
+static inline int percentFloatToInt(float value) {
+    return (value >= 0.0f) ? (int) (value * 100.0f + 0.5f) : (int) (value * 100.0f - 0.5f);
+}
+
+static inline float ccToDynamicsIndex(unsigned char ccValue) {
+    return (ccValue < 7) ? (float) ccValue : (float) (((int) ccValue * 7) / 128);
+}
 
 RingBuffer<uint8_t, 64> usartBufferIn;
 RingBuffer<uint8_t, 64> usartBufferOut;
@@ -151,6 +165,8 @@ void MidiDecoder::newByte(unsigned char byte) {
                 currentEventState.index = 0;
             }
             break;
+        default:
+            break;
         }
     }
 }
@@ -199,6 +215,8 @@ void MidiDecoder::newMessageType(unsigned char byte) {
             }
             currentEventState.numberOfBytes = 2;
             currentEventState.eventState = MIDI_EVENT_IN_PROGRESS;
+            break;
+        default:
             break;
         }
         break;
@@ -270,6 +288,12 @@ void MidiDecoder::midiEventReceived(MidiEvent& midiEvent) {
 
     switch (midiEvent.eventType) {
     case MIDI_NOTE_OFF:
+        if (this->synthState_->fullState.synthMode == SYNTH_MODE_SEQUENCER && this->synth != 0) {
+            Sequencer *seq = this->synth->getSequencer();
+            if (seq != 0) {
+                seq->insertNote((uint8_t) currentTimbre, (uint8_t) midiEvent.value[0], 0);
+            }
+        }
         for (int tk = 0; tk < timbreIndex; tk++) {
             int timbre = timbres[tk];
             char note = midiEvent.value[0] + this->synthState_->mixerState.instrumentState_[timbre].shiftNote;
@@ -282,6 +306,12 @@ void MidiDecoder::midiEventReceived(MidiEvent& midiEvent) {
         }
         break;
     case MIDI_NOTE_ON:
+        if (this->synthState_->fullState.synthMode == SYNTH_MODE_SEQUENCER && this->synth != 0) {
+            Sequencer *seq = this->synth->getSequencer();
+            if (seq != 0) {
+                seq->insertNote((uint8_t) currentTimbre, (uint8_t) midiEvent.value[0], (uint8_t) midiEvent.value[1]);
+            }
+        }
         // Some keyboards send note-off this way
         for (int tk = 0; tk < timbreIndex; tk++) {
             int timbre = timbres[tk];
@@ -299,11 +329,21 @@ void MidiDecoder::midiEventReceived(MidiEvent& midiEvent) {
             }
         }
         break;
-    case MIDI_CONTROL_CHANGE:
+    case MIDI_CONTROL_CHANGE: {
+        // When multiple timbres share a MIDI channel (layers / All / Global),
+        // only dump one timbre per request (prefer currentTimbre if targeted).
+        int dumpTimbre = timbres[0];
         for (int tk = 0; tk < timbreIndex; tk++) {
-            controlChange(timbres[tk], midiEvent);
+            if (timbres[tk] == currentTimbre) {
+                dumpTimbre = currentTimbre;
+                break;
+            }
+        }
+        for (int tk = 0; tk < timbreIndex; tk++) {
+            controlChange(timbres[tk], midiEvent, timbres[tk] == dumpTimbre);
         }
         break;
+    }
     case MIDI_POLY_AFTER_TOUCH:
         for (int tk = 0; tk < timbreIndex; tk++) {
             int timbre = timbres[tk];
@@ -343,6 +383,8 @@ void MidiDecoder::midiEventReceived(MidiEvent& midiEvent) {
         this->songPosition = ((int) midiEvent.value[1] << 7) + midiEvent.value[0];
         this->synth->midiClockSetSongPosition(this->songPosition, true);
         break;
+    default:
+        break;
     }
 }
 
@@ -369,6 +411,8 @@ void MidiDecoder::midiEventForInstrument1MPE(MidiEvent& midiEvent) {
 	        this->synth->getTimbre(0)->setMatrixSource(MATRIX_SOURCE_AFTERTOUCH, INV127 * midiEvent.value[0]);
 	        break;
 	    }
+        default:
+            break;
 		}
 		return;
 	}
@@ -410,16 +454,166 @@ void MidiDecoder::midiEventForInstrument1MPE(MidiEvent& midiEvent) {
 			this->synth->getTimbre(0)->setMatrixSourceMPE(midiEvent.channel, MATRIX_SOURCE_MPESLIDE, INV127 * midiEvent.value[1]);
 		}
         break;
-    case MIDI_PITCH_BEND:
-		int pb = ((int) midiEvent.value[1] << 7) + (int) midiEvent.value[0] - 8192;
-		this->synth->getTimbre(0)->setMatrixSourceMPE(midiEvent.channel, MATRIX_SOURCE_PITCHBEND_MPE, (float) pb * .00012207031250000000f);
+    case MIDI_PITCH_BEND: {
+        int pb = ((int) midiEvent.value[1] << 7) + (int) midiEvent.value[0] - 8192;
+        this->synth->getTimbre(0)->setMatrixSourceMPE(midiEvent.channel, MATRIX_SOURCE_PITCHBEND_MPE, (float) pb * .00012207031250000000f);
+        break;
+    }
+    default:
         break;
 	}
 }
 
 
 
-void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent) {
+static uint8_t mapModWheelToDiscrete(uint8_t ccVal, uint8_t currentIdx, uint8_t count) {
+    if (count <= 1) {
+        return 0;
+    }
+    uint8_t rawIdx = (uint8_t) (((int) ccVal * (int) count) / 128);
+    if (rawIdx >= count) {
+        rawIdx = (uint8_t) (count - 1);
+    }
+    if (rawIdx == currentIdx) {
+        return currentIdx;
+    }
+    // ±2 MIDI-unit hysteresis around bucket boundaries to prevent wheel jitter
+    if (rawIdx == (uint8_t) (currentIdx + 1)) {
+        int boundary = (((int) currentIdx + 1) * 128) / (int) count;
+        if ((int) ccVal < boundary + 2) {
+            return currentIdx;
+        }
+    } else if (currentIdx > 0 && rawIdx == (uint8_t) (currentIdx - 1)) {
+        int boundary = ((int) currentIdx * 128) / (int) count;
+        if ((int) ccVal > boundary - 2) {
+            return currentIdx;
+        }
+    }
+    return rawIdx;
+}
+
+void MidiDecoder::applyCCFromSequencer(uint8_t timbre, uint8_t cc, uint8_t value, uint8_t voiceDebounceBlocks) {
+    if (timbre >= NUMBER_OF_TIMBRES || this->synth == 0) {
+        return;
+    }
+    if (cc == SEQ_CC_VOICE_ROLE) {
+        uint8_t next = (value < CPT_PART_COUNT) ? value : (uint8_t) (CPT_PART_COUNT - 1);
+        uint8_t oldVal = this->synthState_->mixerState.instrumentState_[timbre].cptPart;
+        if (oldVal != next) {
+            this->synthState_->mixerState.instrumentState_[timbre].cptPart = next;
+            this->synth->getTimbre(timbre)->updateCounterpointMode(voiceDebounceBlocks);
+            this->synthState_->propagateNewMixerValueFromExternal(timbre, MIXER_VALUE_CPT_PART, (float) oldVal, (float) next);
+        }
+        return;
+    }
+    if (cc == SEQ_CC_VOICE_RULE) {
+        uint8_t next = (value < CPT_RULE_COUNT) ? value : (uint8_t) (CPT_RULE_COUNT - 1);
+        uint8_t oldVal = this->synthState_->mixerState.instrumentState_[timbre].cptRule;
+        if (oldVal != next) {
+            this->synthState_->mixerState.instrumentState_[timbre].cptRule = next;
+            this->synth->getTimbre(timbre)->updateCounterpointMode(voiceDebounceBlocks);
+            this->synthState_->propagateNewMixerValueFromExternal(timbre, MIXER_VALUE_CPT_RULE, (float) oldVal, (float) next);
+        }
+        return;
+    }
+    MidiEvent ev;
+    ev.eventType = MIDI_CONTROL_CHANGE;
+    int ch = this->synthState_->mixerState.instrumentState_[timbre].midiChannel - 1;
+    ev.channel = (ch >= 0) ? (unsigned char) ch : 0;
+    ev.value[0] = cc;
+    ev.value[1] = value;
+    controlChange((int) timbre, ev, false, true);
+}
+
+bool MidiDecoder::applyMatrixCCFloatFromSequencer(uint8_t timbre, uint8_t cc, float normValue) {
+    if (timbre >= NUMBER_OF_TIMBRES || this->synth == 0) {
+        return false;
+    }
+    if (normValue < 0.0f) normValue = 0.0f;
+    else if (normValue > 1.0f) normValue = 1.0f;
+
+    if (unlikely(this->synthState_->mixerState.userCC_[0] == cc)) {
+        this->synth->getTimbre(timbre)->setMatrixSource(MATRIX_SOURCE_USER_CC1, normValue);
+        return true;
+    }
+    if (unlikely(this->synthState_->mixerState.userCC_[1] == cc)) {
+        this->synth->getTimbre(timbre)->setMatrixSource(MATRIX_SOURCE_USER_CC2, normValue);
+        return true;
+    }
+    if (unlikely(this->synthState_->mixerState.userCC_[2] == cc)) {
+        this->synth->getTimbre(timbre)->setMatrixSource(MATRIX_SOURCE_USER_CC3, normValue);
+        return true;
+    }
+    if (unlikely(this->synthState_->mixerState.userCC_[3] == cc)) {
+        this->synth->getTimbre(timbre)->setMatrixSource(MATRIX_SOURCE_USER_CC4, normValue);
+        return true;
+    }
+    if (cc == CC_MODWHEEL) {
+        this->synth->getTimbre(timbre)->setMatrixSource(MATRIX_SOURCE_MODWHEEL, normValue);
+        return true;
+    }
+    if (cc == CC_BREATH) {
+        this->synth->getTimbre(timbre)->setMatrixSource(MATRIX_SOURCE_BREATH, normValue);
+        return true;
+    }
+    return false;
+}
+
+void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent, bool allowNrpnDump) {
+    controlChange(timbre, midiEvent, allowNrpnDump, false);
+}
+
+void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent, bool allowNrpnDump, bool fromSequencer) {
+    if (!fromSequencer && this->synth != 0) {
+        Sequencer *seq = this->synth->getSequencer();
+        // On Sequencer CC screen, ModWheel (CC1) can drive & record the selected CC/Arp layer
+        if (seq != 0 && midiEvent.value[0] == CC_MODWHEEL
+                && this->synthState_->fullState.synthMode == SYNTH_MODE_SEQUENCER
+                && timbre == currentTimbre) {
+            uint8_t mappedCC = seq->getModWheelTargetCC();
+            if (mappedCC == SEQ_CC_VOICE_ROLE) {
+                uint8_t curIdx = this->synthState_->mixerState.instrumentState_[timbre].cptPart;
+                uint8_t idx = mapModWheelToDiscrete(midiEvent.value[1], curIdx, CPT_PART_COUNT);
+                if (idx != curIdx) {
+                    if (seq->isMotionRecording((uint8_t) timbre)) {
+                        seq->insertCC((uint8_t) timbre, mappedCC, idx);
+                    }
+                    // ~50 ms audio debounce (75 blocks @ 48kHz/32) avoids rapid retrigs during wheel sweep
+                    applyCCFromSequencer((uint8_t) timbre, mappedCC, idx, 75);
+                }
+                return;
+            }
+            if (mappedCC == SEQ_CC_VOICE_RULE) {
+                uint8_t curIdx = this->synthState_->mixerState.instrumentState_[timbre].cptRule;
+                uint8_t idx = mapModWheelToDiscrete(midiEvent.value[1], curIdx, CPT_RULE_COUNT);
+                if (idx != curIdx) {
+                    if (seq->isMotionRecording((uint8_t) timbre)) {
+                        seq->insertCC((uint8_t) timbre, mappedCC, idx);
+                    }
+                    applyCCFromSequencer((uint8_t) timbre, mappedCC, idx, 75);
+                }
+                return;
+            }
+            if (mappedCC != CC_MODWHEEL) {
+                if (seq->isMotionRecording((uint8_t) timbre)) {
+                    seq->insertCC((uint8_t) timbre, mappedCC, midiEvent.value[1]);
+                }
+                applyCCFromSequencer((uint8_t) timbre, mappedCC, midiEvent.value[1]);
+                return;
+            }
+        }
+        if (seq != 0 && seq->isMotionRecording((uint8_t) timbre)) {
+            uint8_t ccNum = midiEvent.value[0];
+            bool isMotionSource = (ccNum == CC_MODWHEEL
+                || ccNum == this->synthState_->mixerState.userCC_[0]
+                || ccNum == this->synthState_->mixerState.userCC_[1]
+                || ccNum == this->synthState_->mixerState.userCC_[2]
+                || ccNum == this->synthState_->mixerState.userCC_[3]);
+            if (isMotionSource) {
+                seq->insertCC((uint8_t) timbre, ccNum, midiEvent.value[1]);
+            }
+        }
+    }
     int receives = this->synthState_->fullState.midiConfigValue[MIDICONFIG_RECEIVES];
 
     // User CC are higher priority even if they hide some important preenfm3 CC
@@ -444,31 +638,22 @@ void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent) {
         // treat global channel CC
         switch (midiEvent.value[0])
         {
+        case CC_TIMBRE_DRYWET:
+            this->synth->setNewMixerValueFromMidi(timbre, MIXER_VALUE_SEND, ccToPercentFloat(midiEvent.value[1]));
+            return;
+        case CC_TIMBRE_DYNAMICS:
+            this->synth->setNewMixerValueFromMidi(timbre, MIXER_VALUE_COMPRESSOR, ccToDynamicsIndex(midiEvent.value[1]));
+            return;
+        case CC_MFX_RETURN:
+            if (timbre == 0) {
+                this->synth->setNewMixerValueFromMidi(1, MIXER_VALUE_GLOBAL_SETTINGS_3, ccToPercentFloat(midiEvent.value[1]));
+            }
+            return;
         case CC_MFX_PRESET:
-            this->synthState_->mixerState.reverbPreset_ = midiEvent.value[1];
-            this->synthState_->mixerState.fxBus_.nextPresetNum = midiEvent.value[1];
-            this->synthState_->mixerState.fxBus_.slowParamChange();
-            break;
-        case CC_MFX_PREDELAYTIME:
-            this->synthState_->mixerState.fxBus_.masterfxConfig[GLOBALFX_PREDELAYTIME] = INV127 * midiEvent.value[1];
-            this->synthState_->mixerState.fxBus_.slowParamChange();
-            break;
-        case CC_MFX_PREDELAYMIX:
-            this->synthState_->mixerState.fxBus_.masterfxConfig[GLOBALFX_PREDELAYMIX] = INV127 * midiEvent.value[1];
-            this->synthState_->mixerState.fxBus_.slowParamChange();
-            break;
-        case CC_MFX_INPUTTILT:
-            this->synthState_->mixerState.fxBus_.masterfxConfig[GLOBALFX_INPUTBASE] = INV127 * midiEvent.value[1];
-            this->synthState_->mixerState.fxBus_.slowParamChange();
-            break;
-        case CC_MFX_MOD_SPEED:
-            this->synthState_->mixerState.fxBus_.masterfxConfig[GLOBALFX_LFOSPEED] = INV127 * midiEvent.value[1];
-            this->synthState_->mixerState.fxBus_.slowParamChange();
-            break;
-        case CC_MFX_MOD_DEPTH:
-            this->synthState_->mixerState.fxBus_.masterfxConfig[GLOBALFX_LFODEPTH] = INV127 * midiEvent.value[1];
-            this->synthState_->mixerState.fxBus_.slowParamChange();
-            break;
+            if (timbre == 0) {
+                this->synth->setNewMixerValueFromMidi(0, MIXER_VALUE_GLOBAL_SETTINGS_3, (float) midiEvent.value[1]);
+            }
+            return;
         }
     }
     
@@ -529,6 +714,23 @@ void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent) {
         case CC_ALGO:
             this->synth->setNewValueFromMidi(timbre, ROW_ENGINE, ENCODER_ENGINE_ALGO, (float) midiEvent.value[1]);
             break;
+        case CC_GLIDE:
+            this->synth->setNewValueFromMidi(timbre, ROW_ENGINE, ENCODER_ENGINE_GLIDE_SPEED,
+                    (float) midiEvent.value[1] * (12.0f * INV127));
+            break;
+        case CC_PLAY_MODE: {
+            float mode = (midiEvent.value[1] < 3) ? (float) midiEvent.value[1] : (float) ((midiEvent.value[1] * 3) / 128);
+            this->synth->setNewValueFromMidi(timbre, ROW_ENGINE, ENCODER_ENGINE_PLAY_MODE, mode);
+            break;
+        }
+        case CC_ENGINE_DECIMATION: {
+            int decim = midiEvent.value[1];
+            if (decim > 20) {
+                decim = 20;
+            }
+            this->synth->setNewValueFromMidi(timbre, ROW_ENGINE_DECIMATION, ENCODER_ENGINE_DECIMATION, (float) decim);
+            break;
+        }
         case CC_IM1:
         case CC_IM2:
             this->synth->setNewValueFromMidi(timbre, ROW_MODULATION1, ENCODER_ENGINE_IM1 + (midiEvent.value[0] - CC_IM1) * 2,
@@ -567,6 +769,22 @@ void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent) {
             this->synth->setNewValueFromMidi(timbre, ROW_OSC_MIX2, ENCODER_ENGINE_PAN3 + (midiEvent.value[0] - CC_PAN3),
                     (float) midiEvent.value[1] * .00787401574803149606f * 2.0f - 1.0f);
             break;
+        case CC_MIX5:
+            this->synth->setNewValueFromMidi(timbre, ROW_OSC_MIX3, ENCODER_ENGINE_MIX5,
+                    (float) midiEvent.value[1] * .00787401574803149606f);
+            break;
+        case CC_PAN5:
+            this->synth->setNewValueFromMidi(timbre, ROW_OSC_MIX3, ENCODER_ENGINE_PAN5,
+                    (float) midiEvent.value[1] * .00787401574803149606f * 2.0f - 1.0f);
+            break;
+        case CC_MIX6:
+            this->synth->setNewValueFromMidi(timbre, ROW_OSC_MIX3, ENCODER_ENGINE_MIX6,
+                    (float) midiEvent.value[1] * .00787401574803149606f);
+            break;
+        case CC_PAN6:
+            this->synth->setNewValueFromMidi(timbre, ROW_OSC_MIX3, ENCODER_ENGINE_PAN6,
+                    (float) midiEvent.value[1] * .00787401574803149606f * 2.0f - 1.0f);
+            break;
         case CC_OSC1_FREQ:
         case CC_OSC2_FREQ:
         case CC_OSC3_FREQ:
@@ -575,6 +793,18 @@ void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent) {
         case CC_OSC6_FREQ:
             this->synth->setNewValueFromMidi(timbre, ROW_OSC1 + midiEvent.value[0] - CC_OSC1_FREQ, ENCODER_OSC_FREQ,
                     (float) midiEvent.value[1] * .0833333333333333f);
+            break;
+        case CC_OSC1_WARP:
+        case CC_OSC2_WARP:
+        case CC_OSC3_WARP:
+            this->synth->setNewValueFromMidi(timbre, ROW_OP_PHASE1 + midiEvent.value[0] - CC_OSC1_WARP, ENCODER_OSC_WARP,
+                (float)midiEvent.value[1] * (8.0f * INV127) - 4.0f);
+            break;
+        case CC_OSC4_WARP:
+        case CC_OSC5_WARP:
+        case CC_OSC6_WARP:
+            this->synth->setNewValueFromMidi(timbre, ROW_OP_PHASE4 + midiEvent.value[0] - CC_OSC4_WARP, ENCODER_OSC_WARP,
+                (float)midiEvent.value[1] * (8.0f * INV127) - 4.0f);
             break;
         case CC_MATRIXROW1_MUL:
         case CC_MATRIXROW2_MUL:
@@ -594,12 +824,6 @@ void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent) {
         case CC_LFO_ENV2_SILENCE:
             this->synth->setNewValueFromMidi(timbre, ROW_LFOENV2, ENCODER_LFO_ENV2_SILENCE, (float) midiEvent.value[1] * .125f);
             break;
-        case CC_STEPSEQ5_GATE:
-        case CC_STEPSEQ6_GATE:
-            // cc.value[1] = newValue * 100.0f + .1f;
-            this->synth->setNewValueFromMidi(timbre, ROW_LFOSEQ1 + midiEvent.value[0] - CC_STEPSEQ5_GATE, ENCODER_STEPSEQ_GATE,
-                    (float) midiEvent.value[1] * .01f);
-            break;
         case CC_MATRIX_SOURCE_CC1:
         case CC_MATRIX_SOURCE_CC2:
         case CC_MATRIX_SOURCE_CC3:
@@ -607,8 +831,6 @@ void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent) {
             // cc.value[1] = newValue * 5.0f + 50.1f;
             this->synth->setNewValueFromMidi(timbre, ROW_PERFORMANCE1, midiEvent.value[0] - CC_MATRIX_SOURCE_CC1,
                     (float) (midiEvent.value[1] - 64) * INV127 * 2.0);
-            break;
-
             break;
         case CC_FILTER_TYPE:
             this->synth->setNewValueFromMidi(timbre, ROW_EFFECT1, ENCODER_EFFECT_TYPE, (float) midiEvent.value[1]);
@@ -685,7 +907,7 @@ void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent) {
         case CC_LFO2_PHASE:
         case CC_LFO3_PHASE:
             this->synth->setNewValueFromMidi(timbre, ROW_LFOPHASES, ENCODER_LFO_PHASE1 + midiEvent.value[0] - CC_LFO1_PHASE,
-                    (float) midiEvent.value[1] * .01f);
+                -4.0f + (float) midiEvent.value[1] * (5.0f / 127.0f));
             break;
         case CC_LFO1_BIAS:
         case CC_LFO2_BIAS:
@@ -723,8 +945,18 @@ void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent) {
         case CC_MIXER_PAN:
             this->synth->setNewMixerValueFromMidi(timbre, MIXER_VALUE_PAN, (float) midiEvent.value[1] - 63);
             break;
+        case CC_TIMBRE_DRYWET:
         case CC_MIXER_SEND:
-            this->synth->setNewMixerValueFromMidi(timbre, MIXER_VALUE_SEND, (float) midiEvent.value[1] * INV127);
+            this->synth->setNewMixerValueFromMidi(timbre, MIXER_VALUE_SEND, ccToPercentFloat(midiEvent.value[1]));
+            break;
+        case CC_TIMBRE_DYNAMICS:
+            this->synth->setNewMixerValueFromMidi(timbre, MIXER_VALUE_COMPRESSOR, ccToDynamicsIndex(midiEvent.value[1]));
+            break;
+        case CC_MFX_RETURN:
+            this->synth->setNewMixerValueFromMidi(1, MIXER_VALUE_GLOBAL_SETTINGS_3, ccToPercentFloat(midiEvent.value[1]));
+            break;
+        case CC_MFX_PRESET:
+            this->synth->setNewMixerValueFromMidi(0, MIXER_VALUE_GLOBAL_SETTINGS_3, (float) midiEvent.value[1]);
             break;
         case CC_MPE_SLIDE_CC74:
         	// No CC74 on global midi channel
@@ -739,6 +971,7 @@ void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent) {
         case CC_UNISON_SPREAD:
             this->synth->setNewValueFromMidi(timbre, ROW_ENGINE2, ENCODER_ENGINE2_UNISON_SPREAD,
                     (float)midiEvent.value[1] * INV127);
+            break;
         case CC_SEQ_START_ALL:
             this->synth->setNewSeqValueFromMidi(timbre, SEQ_VALUE_PLAY_ALL, midiEvent.value[1]);
             break;
@@ -753,6 +986,9 @@ void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent) {
             break;
         case CC_SEQ_SET_SEQUENCE:
             this->synth->setNewSeqValueFromMidi(timbre, SEQ_VALUE_SEQUENCE_NUMBER, midiEvent.value[1]);
+            break;
+        case CC_SEQ_SCENE:
+            this->synth->setNewSeqValueFromMidi(timbre, SEQ_VALUE_SCENE, midiEvent.value[1]);
             break;
 
         }
@@ -799,22 +1035,25 @@ void MidiDecoder::controlChange(int timbre, MidiEvent& midiEvent) {
         }
 
         if (this->currentNrpn[timbre].readyToSend) {
-            decodeNrpn(timbre);
+            decodeNrpn(timbre, midiEvent.channel, allowNrpnDump);
             this->currentNrpn[timbre].readyToSend = false;
         }
     }
 }
 
-void MidiDecoder::sendCurrentPatchAsNrpns(int timbre) {
+void MidiDecoder::sendCurrentPatchAsNrpns(int timbre, int midiChannel) {
     struct MidiEvent cc;
 
     OneSynthParams * paramsToSend = this->synth->getTimbre(timbre)->getParamRaw();
 
     cc.eventType = MIDI_CONTROL_CHANGE;
-    // Si channel = ALL envoie sur 1
-    int channel = this->synthState_->mixerState.instrumentState_[timbre].midiChannel - 1;
-    if (channel == -1) {
-        channel = 0;
+    int channel = midiChannel;
+    if (channel < 0 || channel > 15) {
+        // Si channel = ALL envoie sur 1
+        channel = this->synthState_->mixerState.instrumentState_[timbre].midiChannel - 1;
+        if (channel == -1) {
+            channel = 0;
+        }
     }
     cc.channel = channel;
 
@@ -884,7 +1123,9 @@ void MidiDecoder::sendCurrentPatchAsNrpns(int timbre) {
 
     // Step Seq
     for (int whichStepSeq = 0; whichStepSeq < 2; whichStepSeq++) {
+        StepSequencerSteps * seqSteps = &((StepSequencerSteps *) (&paramsToSend->lfoSteps1))[whichStepSeq];
         for (int step = 0; step < 16; step++) {
+            // Step value (MSB = 2 / 3, LSB = 0..15)
             cc.value[0] = 99;
             cc.value[1] = whichStepSeq + 2;
             writeMidiCCOut(&cc);
@@ -895,13 +1136,146 @@ void MidiDecoder::sendCurrentPatchAsNrpns(int timbre) {
             cc.value[1] = 0;
             writeMidiCCOut(&cc);
             cc.value[0] = 38;
-            StepSequencerSteps * seqSteps = &((StepSequencerSteps *) (&paramsToSend->lfoSteps1))[whichStepSeq];
-            cc.value[1] = seqSteps->steps[step];
+            cc.value[1] = seqSteps->steps[step] & 0x0F;
+            writeMidiCCOut(&cc);
+
+            sendMidiDin5Out();
+            sendMidiUsbOutIfBufferFull();
+            while (usartBufferOut.getCount() > 0) {
+            }
+
+            // Step mode (MSB = 5 / 6, LSB = 0..15)
+            uint8_t mode = (((uint8_t) seqSteps->steps[step]) >> 4) & 0x0F;
+            if (mode >= STEPSEQ_MODE_COUNT) {
+                mode = STEPSEQ_MODE_NORM;
+            }
+            cc.value[0] = 99;
+            cc.value[1] = whichStepSeq + 5;
+            writeMidiCCOut(&cc);
+            cc.value[0] = 98;
+            cc.value[1] = step;
+            writeMidiCCOut(&cc);
+            cc.value[0] = 6;
+            cc.value[1] = 0;
+            writeMidiCCOut(&cc);
+            cc.value[0] = 38;
+            cc.value[1] = mode;
             writeMidiCCOut(&cc);
 
             sendMidiDin5Out();
             sendMidiUsbOutIfBufferFull();
             // Wait for midi (USART) to be all sent
+            while (usartBufferOut.getCount() > 0) {
+            }
+        }
+
+        // Loop length (MSB = 5 / 6, LSB = 16)
+        const StepSequencerParams *seqParams = &((StepSequencerParams *) (&paramsToSend->lfoSeq1))[whichStepSeq];
+        int loopLen = (int) seqParams->loopLength;
+        if (loopLen < 1 || loopLen > 16) {
+            loopLen = 16;
+        }
+        cc.value[0] = 99;
+        cc.value[1] = whichStepSeq + 5;
+        writeMidiCCOut(&cc);
+        cc.value[0] = 98;
+        cc.value[1] = 16;
+        writeMidiCCOut(&cc);
+        cc.value[0] = 6;
+        cc.value[1] = 0;
+        writeMidiCCOut(&cc);
+        cc.value[0] = 38;
+        cc.value[1] = (unsigned char) loopLen;
+        writeMidiCCOut(&cc);
+        sendMidiDin5Out();
+        sendMidiUsbOutIfBufferFull();
+        while (usartBufferOut.getCount() > 0) {
+        }
+    }
+
+    // Timbre, Master FX & Arp NRPNs: MSB = 4, LSB = 0..8 (index 512..520)
+    // 512: TIMBRE_DRYWET (0..100), 513: TIMBRE_DYNAMICS (0..6),
+    // 514: MFX_RETURN (0..100), 515: MFX_PRESET (0..18),
+    // 516: ARP_EUCLIDEAN_SEED (0..15), 517..520: ARP_USER_PATTERN1..4_LEN (1..16)
+    const int mixerNrpnVals[9] = {
+        percentFloatToInt(this->synthState_->mixerState.instrumentState_[timbre].send),
+        (int) this->synthState_->mixerState.instrumentState_[timbre].compressorType,
+        percentFloatToInt(this->synthState_->mixerState.reverbLevel_),
+        (int) this->synthState_->mixerState.reverbPreset_,
+        getArpEuclideanSeed(paramsToSend),
+        getArpUserPatternLength(paramsToSend, 0),
+        getArpUserPatternLength(paramsToSend, 1),
+        getArpUserPatternLength(paramsToSend, 2),
+        getArpUserPatternLength(paramsToSend, 3)
+    };
+    for (int i = 0; i < 9; i++) {
+        int val = mixerNrpnVals[i];
+        if (val < 0) {
+            val = 0;
+        } else if (val > 16383) {
+            val = 16383;
+        }
+        cc.value[0] = 99;
+        cc.value[1] = 4;
+        writeMidiCCOut(&cc);
+        cc.value[0] = 98;
+        cc.value[1] = (unsigned char) i;
+        writeMidiCCOut(&cc);
+        cc.value[0] = 6;
+        cc.value[1] = (unsigned char) (val >> 7);
+        writeMidiCCOut(&cc);
+        cc.value[0] = 38;
+        cc.value[1] = (unsigned char) (val & 0x7F);
+        writeMidiCCOut(&cc);
+
+        sendMidiDin5Out();
+        sendMidiUsbOutIfBufferFull();
+        while (usartBufferOut.getCount() > 0) {
+        }
+    }
+
+    // Arp User Patterns (Usr1..Usr4): MSB = 7..10
+    // LSB = 0..15: step state (0=Off, 1=On, 2=Accent)
+    // LSB = 16..31: step mode (0=Norm, 1=Tie, 2=Oct+, 3=Rt*2, 4=Chrd, 5=Slap, 6=Dyad, 7=Oct-)
+    for (int userIdx = 0; userIdx < ARPEGGIATOR_USER_PATTERN_COUNT; userIdx++) {
+        arp_pattern_t pattern = paramsToSend->engineArpUserPatterns.patterns[userIdx];
+        uint16_t mask = ARP_PATTERN_GETMASK(pattern);
+        uint16_t accent = ARP_PATTERN_GETACCENT(pattern);
+        for (int step = 0; step < 16; step++) {
+            uint16_t bit = (uint16_t) (0x1u << step);
+            unsigned char stepState = ((mask & bit) == 0) ? 0 : (((accent & bit) != 0) ? 2 : 1);
+            cc.value[0] = 99;
+            cc.value[1] = (unsigned char) (7 + userIdx);
+            writeMidiCCOut(&cc);
+            cc.value[0] = 98;
+            cc.value[1] = (unsigned char) step;
+            writeMidiCCOut(&cc);
+            cc.value[0] = 6;
+            cc.value[1] = 0;
+            writeMidiCCOut(&cc);
+            cc.value[0] = 38;
+            cc.value[1] = stepState;
+            writeMidiCCOut(&cc);
+            sendMidiDin5Out();
+            sendMidiUsbOutIfBufferFull();
+            while (usartBufferOut.getCount() > 0) {
+            }
+
+            unsigned char stepMode = (unsigned char) getArpUserStepMode(paramsToSend, userIdx, step);
+            cc.value[0] = 99;
+            cc.value[1] = (unsigned char) (7 + userIdx);
+            writeMidiCCOut(&cc);
+            cc.value[0] = 98;
+            cc.value[1] = (unsigned char) (16 + step);
+            writeMidiCCOut(&cc);
+            cc.value[0] = 6;
+            cc.value[1] = 0;
+            writeMidiCCOut(&cc);
+            cc.value[0] = 38;
+            cc.value[1] = stepMode;
+            writeMidiCCOut(&cc);
+            sendMidiDin5Out();
+            sendMidiUsbOutIfBufferFull();
             while (usartBufferOut.getCount() > 0) {
             }
         }
@@ -911,41 +1285,123 @@ void MidiDecoder::sendCurrentPatchAsNrpns(int timbre) {
     sendMidiUsbOut();
 }
 
-void MidiDecoder::decodeNrpn(int timbre) {
-    if (this->currentNrpn[timbre].paramMSB < 2) {
-        float value = (this->currentNrpn[timbre].valueMSB << 7) + this->currentNrpn[timbre].valueLSB;
-        int index = (this->currentNrpn[timbre].paramMSB << 7) + this->currentNrpn[timbre].paramLSB;
-        int memoryIndex = getMemoryIndexFromMidi(index);
-        int row = memoryIndex >> 2;
-        int encoder = memoryIndex % 4;
+void MidiDecoder::decodeNrpn(int timbre, int midiChannel, bool allowDump) {
+    float value = (this->currentNrpn[timbre].valueMSB << 7) + this->currentNrpn[timbre].valueLSB;
+    int index = (this->currentNrpn[timbre].paramMSB << 7) + this->currentNrpn[timbre].paramLSB;
 
-        struct ParameterDisplay* param = &(allParameterRows.row[row]->params[encoder]);
-
-        if (row < NUMBER_OF_ROWS_FOR_EDITOR) {
-            if (param->displayType == DISPLAY_TYPE_FLOAT || param->displayType == DISPLAY_TYPE_FLOAT_OSC_FREQUENCY
-                    || param->displayType == DISPLAY_TYPE_FLOAT_LFO_FREQUENCY || param->displayType == DISPLAY_TYPE_LFO_KSYN) {
-                value = value * .01f + param->minValue;
-            }
-
-            this->synth->setNewValueFromMidi(timbre, row, encoder, value);
-        } else if (index >= 228 && index < 240) {
-            this->synth->setNewSymbolInPresetName(timbre, index - 228, (char)value);
-            if (index == 239) {
-                this->synthState_->propagateNewPresetName(timbre);
-            }
+    // Commande spéciale : dump patch
+    if (this->currentNrpn[timbre].paramMSB == 127 && this->currentNrpn[timbre].paramLSB == 127) {
+        if (allowDump) {
+            AsyncAction asyncAction;
+            asyncAction.fullBytes = 0l;
+            asyncAction.action.actionType = SEND_PATCH_AS_NRPN;
+            asyncAction.action.timbre = timbre;
+            // Store requester MIDI channel + 1 so 0 keeps fallback to timbre channel
+            asyncAction.action.param1 = (midiChannel >= 0 && midiChannel < 16) ? (uint8_t) (midiChannel + 1) : 0;
+            asyncActions.insert(asyncAction);
         }
-    } else if (this->currentNrpn[timbre].paramMSB < 4) {
+        return;
+    }
+
+    // Nom de patch : 228-239
+    if (index >= 228 && index < 240) {
+        this->synth->setNewSymbolInPresetName(timbre, index - 228, (char)value);
+        if (index == 239) {
+            this->synthState_->propagateNewPresetName(timbre);
+        }
+        return;
+    }
+
+    // Courbes d'enveloppe : 300-323 (6 enveloppes × 4 segments)
+    if (index >= 300 && index < 324) {
+        int envIndex = index - 300;
+        int envNum = envIndex / 4; // 0: env1, 1: env2, ...
+        int pointNum = envIndex % 4; // 0:attack, 1:decay, 2:sustain, 3:release
+        this->synth->setEnvelopeCurvePointFromMidi(timbre, envNum, pointNum, value);
+        return;
+    }
+
+    // Timbre, Master FX & Arp : MSB = 4, LSB = 0..8 (index 512..520)
+    if (this->currentNrpn[timbre].paramMSB == 4) {
+        switch (this->currentNrpn[timbre].paramLSB) {
+        case 0:
+            this->synth->setNewMixerValueFromMidi(timbre, MIXER_VALUE_SEND, value * 0.01f);
+            break;
+        case 1:
+            this->synth->setNewMixerValueFromMidi(timbre, MIXER_VALUE_COMPRESSOR, value);
+            break;
+        case 2:
+            this->synth->setNewMixerValueFromMidi(1, MIXER_VALUE_GLOBAL_SETTINGS_3, value * 0.01f);
+            break;
+        case 3:
+            this->synth->setNewMixerValueFromMidi(0, MIXER_VALUE_GLOBAL_SETTINGS_3, value);
+            break;
+        case 4:
+            this->synth->setNewArpEuclideanSeedFromMidi(timbre, value);
+            break;
+        case 5:
+        case 6:
+        case 7:
+        case 8:
+            this->synth->setNewArpUserPatternLengthFromMidi(timbre, this->currentNrpn[timbre].paramLSB - 5, value);
+            break;
+        default:
+            break;
+        }
+        return;
+    }
+
+    // Step sequencer : MSB = 2 ou 3, et LSB = 0 à 15 (valeurs des pas 0-15)
+    if ((this->currentNrpn[timbre].paramMSB == 2 || this->currentNrpn[timbre].paramMSB == 3)
+            && this->currentNrpn[timbre].paramLSB < 16) {
         unsigned int whichStepSeq = this->currentNrpn[timbre].paramMSB - 2;
         unsigned int step = this->currentNrpn[timbre].paramLSB;
-        unsigned int value = this->currentNrpn[timbre].valueLSB;
+        unsigned int v = this->currentNrpn[timbre].valueLSB;
+        this->synth->setNewStepValueFromMidi(timbre, whichStepSeq, step, v);
+        return;
+    }
 
-        this->synth->setNewStepValueFromMidi(timbre, whichStepSeq, step, value);
-    } else if (this->currentNrpn[timbre].paramMSB == 127 && this->currentNrpn[timbre].paramLSB == 127) {
-        AsyncAction asyncAction;
-        asyncAction.fullBytes = 0l;
-        asyncAction.action.actionType = SEND_PATCH_AS_NRPN;
-        asyncAction.action.timbre = timbre;
-        asyncActions.insert(asyncAction);
+    // Step sequencer modes & loop length : MSB = 5 ou 6
+    // LSB = 0..15 : mode du pas (0=Norm, 1..3=Gld1..3, 4=Mute, 5=Pass, 6..8=Lfo1..3, 9..11=1/32..1/64, 12=Alt2, 13=Alt3)
+    // LSB = 16    : longueur de boucle (1..16, ou 0 -> 16)
+    if (this->currentNrpn[timbre].paramMSB == 5 || this->currentNrpn[timbre].paramMSB == 6) {
+        unsigned int whichStepSeq = this->currentNrpn[timbre].paramMSB - 5;
+        unsigned int lsb = this->currentNrpn[timbre].paramLSB;
+        unsigned int v = this->currentNrpn[timbre].valueLSB;
+        if (lsb < 16) {
+            this->synth->setNewStepModeFromMidi(timbre, whichStepSeq, lsb, v);
+        } else if (lsb == 16) {
+            this->synth->setNewStepSeqLoopLengthFromMidi(timbre, whichStepSeq, v);
+        }
+        return;
+    }
+
+    // Arp User Patterns (Usr1..Usr4): MSB = 7..10
+    // LSB = 0..15: step state (0=Off, 1=On, 2=Accent)
+    // LSB = 16..31: step mode (0=Norm, 1=Tie, 2=Oct+, 3=Rt*2, 4=Chrd, 5=Slap, 6=Dyad, 7=Oct-)
+    if (this->currentNrpn[timbre].paramMSB >= 7 && this->currentNrpn[timbre].paramMSB <= 10) {
+        int userIdx = this->currentNrpn[timbre].paramMSB - 7;
+        unsigned int lsb = this->currentNrpn[timbre].paramLSB;
+        int v = this->currentNrpn[timbre].valueLSB;
+        if (lsb < 16) {
+            this->synth->setNewArpUserStepStateFromMidi(timbre, userIdx, (int) lsb, v);
+        } else if (lsb < 32) {
+            this->synth->setNewArpUserStepModeFromMidi(timbre, userIdx, (int) (lsb - 16), v);
+        }
+        return;
+    }
+
+    // Tous les paramètres de synthèse (y compris paramMSB >= 2 pour les nouvelles rows)
+    int memoryIndex = getMemoryIndexFromMidi(index);
+    int row = memoryIndex >> 2;
+    int encoder = memoryIndex % 4;
+    if (row < NUMBER_OF_ROWS_FOR_EDITOR) {
+        struct ParameterDisplay* param = &(allParameterRows.row[row]->params[encoder]);
+        if (param->displayType == DISPLAY_TYPE_FLOAT || param->displayType == DISPLAY_TYPE_FLOAT_OSC_FREQUENCY
+                || param->displayType == DISPLAY_TYPE_FLOAT_LFO_FREQUENCY || param->displayType == DISPLAY_TYPE_LFO_KSYN) {
+            value = value * .01f + param->minValue;
+        }
+        this->synth->setNewValueFromMidi(timbre, row, encoder, value);
     }
 }
 
@@ -954,8 +1410,146 @@ void MidiDecoder::newParamValueFromExternal(int timbre, int currentrow, int enco
     // Nothing to do
 }
 
+void MidiDecoder::sendGlobalMidiCCOut(uint8_t ccNum, uint8_t value) {
+    if (this->synthState_->fullState.midiConfigValue[MIDICONFIG_SENDS] == 0) {
+        return;
+    }
+    int channel = this->synthState_->mixerState.globalChannel_ - 1;
+    if (channel < 0) {
+        channel = this->synthState_->mixerState.instrumentState_[this->synthState_->getCurrentTimbre()].midiChannel - 1;
+    }
+    if (channel < 0) {
+        channel = 0;
+    }
+    struct MidiEvent cc;
+    cc.eventType = MIDI_CONTROL_CHANGE;
+    cc.channel = (unsigned char) channel;
+    cc.value[0] = ccNum;
+    cc.value[1] = value;
+    writeMidiCCOut(&cc);
+    sendMidiDin5Out();
+    sendMidiUsbOut();
+}
+
 void MidiDecoder::newMixerValueFromExternal(int timbre, int mixerValueType, float oldValue, float newValue) {
     // Nothing to do
+}
+
+void MidiDecoder::newMixerValue(uint8_t valueType, uint8_t timbre, float oldValue, float newValue) {
+    int sendCCOrNRPN = this->synthState_->fullState.midiConfigValue[MIDICONFIG_SENDS];
+    if (sendCCOrNRPN == 0) {
+        return;
+    }
+
+    int channel;
+    if (valueType == MIXER_VALUE_GLOBAL_SETTINGS_3) {
+        channel = this->synthState_->mixerState.globalChannel_ - 1;
+        if (channel < 0) {
+            channel = this->synthState_->mixerState.instrumentState_[this->synthState_->getCurrentTimbre()].midiChannel - 1;
+        }
+    } else {
+        channel = this->synthState_->mixerState.instrumentState_[timbre].midiChannel - 1;
+    }
+    if (channel < 0) {
+        channel = 0;
+    }
+
+    struct MidiEvent cc;
+    cc.eventType = MIDI_CONTROL_CHANGE;
+    cc.channel = channel;
+    cc.value[0] = 0;
+    int ccVal = 0;
+
+    // Emit NRPN 512..515 (MSB=4, LSB=0..3) when MIDI Sends = NRPN (2) for Timbre & Master FX
+    if (sendCCOrNRPN == 2) {
+        int nrpnLsb = -1;
+        int nrpnVal = 0;
+        switch (valueType) {
+        case MIXER_VALUE_SEND:
+            nrpnLsb = 0;
+            nrpnVal = percentFloatToInt(newValue);
+            break;
+        case MIXER_VALUE_COMPRESSOR:
+            nrpnLsb = 1;
+            nrpnVal = (int) (newValue + 0.1f);
+            break;
+        case MIXER_VALUE_GLOBAL_SETTINGS_3:
+            if (timbre == 0) {
+                nrpnLsb = 3;
+                nrpnVal = (int) (newValue + 0.1f);
+            } else if (timbre == 1) {
+                nrpnLsb = 2;
+                nrpnVal = percentFloatToInt(newValue);
+            }
+            break;
+        default:
+            break;
+        }
+        if (nrpnLsb >= 0) {
+            if (nrpnVal < 0) nrpnVal = 0;
+            else if (nrpnVal > 16383) nrpnVal = 16383;
+            cc.value[0] = 99;
+            cc.value[1] = 4;
+            writeMidiCCOut(&cc);
+            cc.value[0] = 98;
+            cc.value[1] = (unsigned char) nrpnLsb;
+            writeMidiCCOut(&cc);
+            cc.value[0] = 6;
+            cc.value[1] = (unsigned char) (nrpnVal >> 7);
+            writeMidiCCOut(&cc);
+            cc.value[0] = 38;
+            cc.value[1] = (unsigned char) (nrpnVal & 0x7F);
+            writeMidiCCOut(&cc);
+            sendMidiDin5Out();
+            sendMidiUsbOut();
+            return;
+        }
+    }
+
+    switch (valueType) {
+    case MIXER_VALUE_VOLUME:
+        cc.value[0] = CC_MIXER_VOLUME;
+        ccVal = (int) (newValue * 127.0f + 0.1f);
+        break;
+    case MIXER_VALUE_PAN:
+        cc.value[0] = CC_MIXER_PAN;
+        ccVal = (int) (newValue + 63.5f);
+        break;
+    case MIXER_VALUE_SEND:
+        cc.value[0] = CC_TIMBRE_DRYWET;
+        ccVal = (int) (newValue * 127.0f + 0.1f);
+        break;
+    case MIXER_VALUE_COMPRESSOR:
+        cc.value[0] = CC_TIMBRE_DYNAMICS;
+        ccVal = (int) (newValue * (127.0f / 6.0f) + 0.1f);
+        break;
+    case MIXER_VALUE_GLOBAL_SETTINGS_3:
+        // timbre encodes the global FX encoder index here (0: MFX preset, 1: MFX return)
+        if (timbre == 0) {
+            cc.value[0] = CC_MFX_PRESET;
+            ccVal = (int) (newValue + 0.1f);
+        } else if (timbre == 1) {
+            cc.value[0] = CC_MFX_RETURN;
+            ccVal = (int) (newValue * 127.0f + 0.1f);
+        } else {
+            return;
+        }
+        break;
+    default:
+        return;
+    }
+
+    if (cc.value[0] != 0) {
+        if (ccVal < 0) {
+            ccVal = 0;
+        } else if (ccVal > 127) {
+            ccVal = 127;
+        }
+        cc.value[1] = (unsigned char) ccVal;
+        writeMidiCCOut(&cc);
+        sendMidiDin5Out();
+        sendMidiUsbOut();
+    }
 }
 
 void MidiDecoder::newParamValue(int timbre, int currentrow, int encoder, ParameterDisplay* param, float oldValue, float newValue) {
@@ -977,15 +1571,59 @@ void MidiDecoder::newParamValue(int timbre, int currentrow, int encoder, Paramet
             if (encoder == 2) {
                 return;
             }
-            if (encoder == 3) {
-                // We modify a step value, we want to send that
+            if (encoder == 3 || encoder == ENCODER_STEPSEQ_MODE || encoder == ENCODER_STEPSEQ_LEN) {
+                // Step value (MSB=2/3, LSB=step), mode (MSB=5/6, LSB=step), or loop length (MSB=5/6, LSB=16)
                 int currentStepSeq = currentrow - ROW_LFOSEQ1;
                 // NRPN is 4 control change
                 cc.value[0] = 99;
-                cc.value[1] = currentStepSeq + 2;
+                cc.value[1] = currentStepSeq + ((encoder == ENCODER_STEPSEQ_MODE || encoder == ENCODER_STEPSEQ_LEN) ? 5 : 2);
                 writeMidiCCOut(&cc);
                 cc.value[0] = 98;
-                cc.value[1] = this->synthState_->stepSelect[currentStepSeq];
+                cc.value[1] = (encoder == ENCODER_STEPSEQ_LEN) ? 16 : this->synthState_->stepSelect[currentStepSeq];
+                writeMidiCCOut(&cc);
+                cc.value[0] = 6;
+                cc.value[1] = 0;
+                writeMidiCCOut(&cc);
+                cc.value[0] = 38;
+                cc.value[1] = (unsigned char) newValue;
+                writeMidiCCOut(&cc);
+
+                sendMidiDin5Out();
+                sendMidiUsbOut();
+            }
+        } else if (currentrow == ROW_ARPEGGIATOR3) {
+            int pattern = (int) this->synthState_->params->engineArp2.pattern;
+            unsigned char msb = 0;
+            unsigned char lsb = 0;
+            bool valid = false;
+            if (encoder == 3) {
+                if (pattern < ARPEGGIATOR_PRESET_PATTERN_COUNT) {
+                    msb = 4;
+                    lsb = 4;
+                    valid = true;
+                } else {
+                    int userIdx = pattern - ARPEGGIATOR_PRESET_PATTERN_COUNT;
+                    if (userIdx >= 0 && userIdx < ARPEGGIATOR_USER_PATTERN_COUNT) {
+                        msb = 4;
+                        lsb = (unsigned char) (5 + userIdx);
+                        valid = true;
+                    }
+                }
+            } else if (encoder == 1 || encoder == 2) {
+                int userIdx = pattern - ARPEGGIATOR_PRESET_PATTERN_COUNT;
+                if (userIdx >= 0 && userIdx < ARPEGGIATOR_USER_PATTERN_COUNT) {
+                    msb = (unsigned char) (7 + userIdx);
+                    lsb = (unsigned char) ((encoder == 1) ? this->synthState_->patternSelect
+                                                          : (16 + this->synthState_->patternSelect));
+                    valid = true;
+                }
+            }
+            if (valid) {
+                cc.value[0] = 99;
+                cc.value[1] = msb;
+                writeMidiCCOut(&cc);
+                cc.value[0] = 98;
+                cc.value[1] = lsb;
                 writeMidiCCOut(&cc);
                 cc.value[0] = 6;
                 cc.value[1] = 0;
@@ -1001,7 +1639,8 @@ void MidiDecoder::newParamValue(int timbre, int currentrow, int encoder, Paramet
             int valueToSend;
 
             if (param->displayType == DISPLAY_TYPE_FLOAT || param->displayType == DISPLAY_TYPE_FLOAT_OSC_FREQUENCY
-                    || param->displayType == DISPLAY_TYPE_FLOAT_LFO_FREQUENCY || param->displayType == DISPLAY_TYPE_LFO_KSYN) {
+                    || param->displayType == DISPLAY_TYPE_FLOAT_LFO_FREQUENCY || param->displayType == DISPLAY_TYPE_LFO_KSYN
+                    || param->displayType == DISPLAY_TYPE_LFO_DELAY) {
                 valueToSend = (newValue - param->minValue) * 100.0f + .1f;
             } else {
                 valueToSend = newValue + .1f;
@@ -1037,6 +1676,18 @@ void MidiDecoder::newParamValue(int timbre, int currentrow, int encoder, Paramet
             if (encoder == ENCODER_ENGINE_ALGO) {
                 cc.value[1] = newValue;
                 cc.value[0] = CC_ALGO;
+            } else if (encoder == ENCODER_ENGINE_PLAY_MODE) {
+                cc.value[0] = CC_PLAY_MODE;
+                cc.value[1] = newValue * (127.0f / 2.0f) + .1f;
+            } else if (encoder == ENCODER_ENGINE_GLIDE_SPEED) {
+                cc.value[0] = CC_GLIDE;
+                cc.value[1] = newValue * (127.0f / 12.0f) + .1f;
+            }
+            break;
+        case ROW_ENGINE_DECIMATION:
+            if (encoder == ENCODER_ENGINE_DECIMATION) {
+                cc.value[0] = CC_ENGINE_DECIMATION;
+                cc.value[1] = newValue;
             }
             break;
         case ROW_MODULATION1:
@@ -1048,13 +1699,18 @@ void MidiDecoder::newParamValue(int timbre, int currentrow, int encoder, Paramet
         case ROW_MODULATION2:
             if ((encoder & 0x1) == 0) {
                 cc.value[1] = newValue * 10 + .001f;
-                cc.value[0] = CC_IM3 + encoder;
+                cc.value[0] = CC_IM3 + (encoder >> 1);
             }
             break;
         case ROW_MODULATION3:
             if ((encoder & 0x1) == 0) {
-                cc.value[1] = newValue * 10 + .001f;
-                cc.value[0] = CC_IM5 + encoder;
+                if (encoder == 0) {
+                    cc.value[1] = newValue * 10 + .001f;
+                    cc.value[0] = CC_IM5;
+                } else {
+                    cc.value[1] = newValue * 127.0f + .1f;
+                    cc.value[0] = CC_IM_FEEDBACK;
+                }
             }
             break;
         case ROW_OSC_MIX1:
@@ -1075,10 +1731,46 @@ void MidiDecoder::newParamValue(int timbre, int currentrow, int encoder, Paramet
                 cc.value[1] = (newValue + 1.0f) * 50.0f + .1f;
             }
             break;
+        case ROW_OSC_MIX3:
+            switch (encoder) {
+            case ENCODER_ENGINE_MIX5:
+                cc.value[0] = CC_MIX5;
+                cc.value[1] = newValue * 100.0f + .1f;
+                break;
+            case ENCODER_ENGINE_PAN5:
+                cc.value[0] = CC_PAN5;
+                cc.value[1] = (newValue + 1.0f) * 50.0f + .1f;
+                break;
+            case ENCODER_ENGINE_MIX6:
+                cc.value[0] = CC_MIX6;
+                cc.value[1] = newValue * 100.0f + .1f;
+                break;
+            case ENCODER_ENGINE_PAN6:
+                cc.value[0] = CC_PAN6;
+                cc.value[1] = (newValue + 1.0f) * 50.0f + .1f;
+                break;
+            }
+            break;
         case ROW_OSC_FIRST ... ROW_OSC_LAST:
             if (encoder == ENCODER_OSC_FREQ) {
                 cc.value[0] = CC_OSC1_FREQ + (currentrow - ROW_OSC_FIRST);
                 cc.value[1] = newValue * 12.0f + .1f;
+            }
+            break;
+        case ROW_OP_PHASE1:
+        case ROW_OP_PHASE2:
+        case ROW_OP_PHASE3:
+        case ROW_OP_PHASE4:
+        case ROW_OP_PHASE5:
+        case ROW_OP_PHASE6:
+            if (encoder == ENCODER_OSC_WARP) {
+                int op = currentrow - ROW_OP_PHASE1;
+                if (op < 3) {
+                    cc.value[0] = CC_OSC1_WARP + op;
+                } else {
+                    cc.value[0] = CC_OSC4_WARP + (op - 3);
+                }
+                cc.value[1] = (newValue + 4.0f) * (127.0f / 8.0f) + .1f;
             }
             break;
         case ROW_MATRIX_FIRST ... ROW_MATRIX4:
@@ -1107,12 +1799,6 @@ void MidiDecoder::newParamValue(int timbre, int currentrow, int encoder, Paramet
             if (encoder == ENCODER_LFO_ENV2_SILENCE) {
                 cc.value[0] = CC_LFO_ENV2_SILENCE;
                 cc.value[1] = newValue * 8.0f + .1f;
-            }
-            break;
-        case ROW_LFOSEQ1 ... ROW_LFOSEQ2:
-            if (encoder == ENCODER_STEPSEQ_GATE) {
-                cc.value[0] = CC_STEPSEQ5_GATE + (currentrow - ROW_LFOSEQ1);
-                cc.value[1] = newValue * 100.0f + .1f;
             }
             break;
         case ROW_EFFECT1:
@@ -1166,7 +1852,12 @@ void MidiDecoder::newParamValue(int timbre, int currentrow, int encoder, Paramet
             break;
         case ROW_LFOPHASES:
             cc.value[0] = CC_LFO1_PHASE + encoder;
-            cc.value[1] = newValue * 100.0f + .1f;
+            cc.value[1] = (newValue + 4.0f) * (127.0f / 5.0f) + .1f;
+            if (cc.value[1] < 0) {
+                cc.value[1] = 0;
+            } else if (cc.value[1] > 127) {
+                cc.value[1] = 127;
+            }
             break;
         case ROW_ARPEGGIATOR1:
             switch (encoder) {
@@ -1222,6 +1913,12 @@ void MidiDecoder::writeMidiCCOut(struct MidiEvent *toSend) {
 
     // We don't send midi to both USB and USART at the same time...
     if (this->synthState_->fullState.midiConfigValue[MIDICONFIG_USB] == USBMIDI_IN_AND_OUT) {
+        if ((usbMidiOutBuffWrt - usbMidiOutBuff) > 60) {
+            sendMidiUsbOut();
+        }
+        if ((usbMidiOutBuffWrt - usbMidiOutBuff) > 60) {
+            usbMidiOutBuffWrt = usbMidiOutBuff;
+        }
         // usbBuf[0] = [number of cable on 4 bits] [event type on 4 bites]
         *usbMidiOutBuffWrt++ = 0x00 | (toSend->eventType >> 4);
         *usbMidiOutBuffWrt++ = toSend->eventType + toSend->channel;
@@ -1230,9 +1927,14 @@ void MidiDecoder::writeMidiCCOut(struct MidiEvent *toSend) {
 
     }
 
+    // usartBufferOut is also written by the USB ISR (midiThru path).
+    // Disable the USB IRQ for the duration of these three inserts to prevent
+    // a concurrent write from corrupting the ring buffer's tail pointer.
+    HAL_NVIC_DisableIRQ(OTG_FS_IRQn);
     usartBufferOut.insert(toSend->eventType + toSend->channel);
     usartBufferOut.insert(toSend->value[0]);
     usartBufferOut.insert(toSend->value[1]);
+    HAL_NVIC_EnableIRQ(OTG_FS_IRQn);
 }
 
 void MidiDecoder::sendMidiDin5Out() {
@@ -1242,7 +1944,7 @@ void MidiDecoder::sendMidiDin5Out() {
 
 
 void MidiDecoder::sendMidiUsbOutIfBufferFull() {
-	if ((usbMidiOutBuffWrt - usbMidiOutBuff) == 64) {
+	if ((usbMidiOutBuffWrt - usbMidiOutBuff) >= 64) {
 		sendMidiUsbOut();
 	}
 }
@@ -1372,9 +2074,11 @@ void MidiDecoder::processAsyncActions() {
                     }
                 }
                 break;
-            case SEND_PATCH_AS_NRPN:
-                sendCurrentPatchAsNrpns(asyncAction.action.timbre);
+            case SEND_PATCH_AS_NRPN: {
+                int replyChannel = asyncAction.action.param1 > 0 ? (int) asyncAction.action.param1 - 1 : -1;
+                sendCurrentPatchAsNrpns(asyncAction.action.timbre, replyChannel);
                 break;
+            }
         }
     }
 }

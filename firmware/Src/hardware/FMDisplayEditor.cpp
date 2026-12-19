@@ -156,11 +156,201 @@ struct ParameterRowDisplay engine2ParameterRow = {
             nullNamesOrder,
             nullNamesOrder } } };
 
+const char *decimationNames[] = {
+    "1bit ",
+    "2bit ",
+    "3bit ",
+    "4bit ",
+    "5bit ",
+    "6bit ",
+    "7bit ",
+    "8bit ",
+    "9bit ",
+    "10bit",
+    "11bit",
+    "12bit",
+    "13bit",
+    "14bit",
+    "15bit",
+    "16bit",
+    "17bit",
+    "18bit",
+    "19bit",
+    "Full ",
+    "Full ",
+    "HQ x2"
+};
+
+const unsigned char decimationNamesOrder[] = {
+    FM_DECIMATION_HQ2X,
+    FM_DECIMATION_FULL,
+    FM_DECIMATION_19BIT,
+    FM_DECIMATION_18BIT,
+    FM_DECIMATION_17BIT,
+    FM_DECIMATION_16BIT,
+    FM_DECIMATION_15BIT,
+    FM_DECIMATION_14BIT,
+    FM_DECIMATION_13BIT,
+    FM_DECIMATION_12BIT,
+    FM_DECIMATION_11BIT,
+    FM_DECIMATION_10BIT,
+    FM_DECIMATION_9BIT,
+    FM_DECIMATION_8BIT,
+    FM_DECIMATION_7BIT,
+    FM_DECIMATION_6BIT,
+    FM_DECIMATION_5BIT,
+    FM_DECIMATION_4BIT,
+    FM_DECIMATION_3BIT,
+    FM_DECIMATION_2BIT,
+    FM_DECIMATION_1BIT
+};
+
+const unsigned char decimationNamesOrderReversed[] = {
+    20, // 1 bit
+    19, // 2 bit
+    18, // 3 bit
+    17, // 4 bit
+    16, // 5 bit
+    15, // 6 bit
+    14, // 7 bit
+    13, // 8 bit
+    12, // 9 bit
+    11, // 10 bit
+    10, // 11 bit
+    9,  // 12 bit
+    8,  // 13 bit
+    7,  // 14 bit
+    6,  // 15 bit
+    5,  // 16 bit
+    4,  // 17 bit
+    3,  // 18 bit
+    2,  // 19 bit
+    1,  // Full
+    1,  // Legacy HQ -> Full
+    0   // HQ x2
+};
+
+struct ParameterRowDisplay engineDecimationParameterRow = {
+    "Engine",
+    {
+        "Decim",
+        "",
+        "",
+        "" },
+    {
+        {
+            0,
+            20,
+            21,
+            DISPLAY_TYPE_STRINGS,
+            decimationNames,
+            decimationNamesOrder,
+            decimationNamesOrderReversed },
+        {
+            0,
+            0,
+            0,
+            DISPLAY_TYPE_NONE,
+            nullNames,
+            nullNamesOrder,
+            nullNamesOrder },
+        {
+            0,
+            0,
+            0,
+            DISPLAY_TYPE_NONE,
+            nullNames,
+            nullNamesOrder,
+            nullNamesOrder },
+        {
+            0,
+            0,
+            0,
+            DISPLAY_TYPE_NONE,
+            nullNames,
+            nullNamesOrder,
+            nullNamesOrder } } };
+
+const char *voicePriorityNames[] = {
+    "Last ",
+    "High ",
+    "Low  ",
+    "BassP",
+    "Cycl "
+};
+
+struct ParameterRowDisplay enginePriorityParameterRow = {
+    "Engine",
+    {
+        "Prio",
+        "",
+        "",
+        "" },
+    {
+        {
+            VOICE_PRIORITY_LAST_KEY,
+            VOICE_PRIORITY_COUNT - 1,
+            VOICE_PRIORITY_COUNT,
+            DISPLAY_TYPE_STRINGS,
+            voicePriorityNames,
+            nullNamesOrder,
+            nullNamesOrder },
+        {
+            0,
+            0,
+            0,
+            DISPLAY_TYPE_NONE,
+            nullNames,
+            nullNamesOrder,
+            nullNamesOrder },
+        {
+            0,
+            0,
+            0,
+            DISPLAY_TYPE_NONE,
+            nullNames,
+            nullNamesOrder,
+            nullNamesOrder },
+        {
+            0,
+            0,
+            0,
+            DISPLAY_TYPE_NONE,
+            nullNames,
+            nullNamesOrder,
+            nullNamesOrder } } };
+
 
 const char *syncNames[] = {
-    "Int",
-    "Ext"
+    "Int ",
+    "Ext ",
+    "1Si ",
+    "2Si ",
+    "3Si ",
+    "4Si ",
+    "5Si ",
+    "6Si ",
+    "7Si ",
+    "8Si ",
+    "1Se ",
+    "2Se ",
+    "3Se ",
+    "4Se ",
+    "5Se ",
+    "6Se ",
+    "7Se ",
+    "8Se "
 };
+
+static int clampLfoSyncMode(float syncMode) {
+    int mode = (int)(syncMode + 0.5f);
+    if (mode < LFO_SYNC_INTERNAL) {
+        mode = LFO_SYNC_INTERNAL;
+    } else if (mode > LFO_SYNC_ONESHOT_EXTERNAL_8) {
+        mode = LFO_SYNC_ONESHOT_EXTERNAL_8;
+    }
+    return mode;
+}
 
 
 struct ParameterRowDisplay lfoSyncParameterRow = {
@@ -173,8 +363,8 @@ struct ParameterRowDisplay lfoSyncParameterRow = {
     {
         {
             0,
-            1,
-            2,
+            17,
+            18,
             DISPLAY_TYPE_STRINGS,
             syncNames,
             nullNamesOrder,
@@ -224,7 +414,17 @@ const char *dirName[] = {
     "RtUD",
     "ShUp",
     "ShDn",
-    "ShUD" };
+    "ShUD",
+    "D&U ",
+    "U&Di",
+    "Conv",
+    "Div ",
+    "Thmb",
+    "Pnky",
+    "Walk",
+    "Strd",
+    "Leap",
+    "OctN" };
 
 struct ParameterRowDisplay engineArp1ParameterRow = {
     "Arpeggiator",
@@ -252,8 +452,8 @@ struct ParameterRowDisplay engineArp1ParameterRow = {
             nullNamesOrder },
         {
             0,
-            11,
-            12,
+            21,
+            22,
             DISPLAY_TYPE_STRINGS,
             dirName,
             nullNamesOrder,
@@ -365,8 +565,8 @@ struct ParameterRowDisplay engineArpPatternRow = {
     {
         "    ",
         "    ",
-        "    ",
-        "    " },
+        "Mode",
+        "Len " },
     {
         {
             0,
@@ -1077,6 +1277,7 @@ const char *fx2Name[] = {
     "Diff", /* 10 */
     "Gra1", /* 11 */
     "Gra2", /* 12 */
+    "StBp" /* 13 */
 };
 
 
@@ -1175,6 +1376,10 @@ struct FilterRowDisplay fx2RowDisplay[FILTER2_LAST] = {
     {
         "Tune",
         "Sprd",
+        "Mix " },
+    {
+        "Freq",
+        "Reso",
         "Mix " }
 };
 
@@ -1185,7 +1390,7 @@ const char *oscShapeNames[] = {
     "sin ",
     "saw ",
     "squa",
-    "s^2 ",
+    "s_q4",
     "szer",
     "spos",
     "rand",
@@ -1278,6 +1483,48 @@ struct ParameterRowDisplay oscParameterRow = {
             9,
             1801,
             DISPLAY_TYPE_FLOAT_OSC_FREQUENCY,
+            nullNames,
+            nullNamesOrder,
+            nullNamesOrder } } };
+
+struct ParameterRowDisplay oscPhaseParameterRow = {
+    // Dedicated operator phase/warp row.
+    "OpPh",
+    {
+        "Phs",
+        "Warp",
+        "",
+        "" },
+    {
+        {
+            0,
+            360,
+            361,
+            DISPLAY_TYPE_INT,
+            nullNames,
+            nullNamesOrder,
+            nullNamesOrder },
+        {
+            -4,
+            4,
+            801,
+            DISPLAY_TYPE_FLOAT,
+            nullNames,
+            nullNamesOrder,
+            nullNamesOrder  },
+        {
+            0,
+            0,
+            0,
+            DISPLAY_TYPE_NONE,
+            nullNames,
+            nullNamesOrder,
+            nullNamesOrder  },
+        {
+            0,
+            0,
+            0,
+            DISPLAY_TYPE_NONE,
             nullNames,
             nullNamesOrder,
             nullNamesOrder } } };
@@ -1450,6 +1697,47 @@ struct ParameterRowDisplay lfoEnv2ParameterRow = {
             nullNamesOrder,
             nullNamesOrder } } };
 
+struct ParameterRowDisplay lfoEnvCurvesParameterRow = {
+    "Free Env",
+    {
+        "AtkCrv",
+        "RelCrv",
+        "AtkCrv",
+        "RelCrv" },
+    {
+        {
+            CURVE_TYPE_EXP,
+            CURVE_TYPE_MAX - 1,
+            CURVE_TYPE_MAX,
+            DISPLAY_TYPE_STRINGS,
+            envCurveNames,
+            nullNamesOrder,
+            nullNamesOrder },
+        {
+            CURVE_TYPE_EXP,
+            CURVE_TYPE_MAX - 1,
+            CURVE_TYPE_MAX,
+            DISPLAY_TYPE_STRINGS,
+            envCurveNames,
+            nullNamesOrder,
+            nullNamesOrder },
+        {
+            CURVE_TYPE_EXP,
+            CURVE_TYPE_MAX - 1,
+            CURVE_TYPE_MAX,
+            DISPLAY_TYPE_STRINGS,
+            envCurveNames,
+            nullNamesOrder,
+            nullNamesOrder },
+        {
+            CURVE_TYPE_EXP,
+            CURVE_TYPE_MAX - 1,
+            CURVE_TYPE_MAX,
+            DISPLAY_TYPE_STRINGS,
+            envCurveNames,
+            nullNamesOrder,
+            nullNamesOrder } } };
+
 
 
 const char *matrixSourceNames[MATRIX_SOURCE_MAX] = { /* 0 */ "none  ", "Lfo 1 ", "Lfo 2 ", "Lfo 3 ", "Env 1 ", "Env 2 ", "Seq 1 ", "Seq 2 ",
@@ -1476,9 +1764,24 @@ const char *matrixDestNames[DESTINATION_MAX] = { "None ", "Gate ", "IM 1 ", "IM 
     /*filter2 param 1*/  "Fx2 1",
     /*filter2 param 1*/  "Fx2 2",
     /*filter2 amp*/  "Fx2Am",
+    /*osc phase*/  "o1 Ph", "o2 Ph", "o3 Ph", "o4 Ph", "o5 Ph", "o6 Ph",
+    /*osc warp*/   "o1 Wr", "o2 Wr", "o3 Wr", "o4 Wr", "o5 Wr", "o6 Wr",
+    /*note add*/   "Note+",
+    /*stepseq len*/ "stp1L", "stp2L",
+    /*arp*/        "Arp+ ", "ArpVl", "ArpGt", "ArpDv", "ArpRt"
     };
-const unsigned char matrixTargetOrder[DESTINATION_MAX] = { 0, 1, 2, 3, 4, 5, 48, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 43, 24, 25, 26, 27, 28, 29,
-    30, 45, 44, 46, 31, 47, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 49, 50, 51, 52, 53 };
+const unsigned char matrixTargetOrder[DESTINATION_MAX] = {
+    0, 1, 2, 3, 4, 5, 48, 6,
+    7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+    17, 18, 19, 20, 21, 22, 23, 43, 66,
+    54, 55, 56, 57, 58, 59,
+    60, 61, 62, 63, 64, 65,
+    24, 25, 26, 27, 28, 29,
+    30, 45, 44, 46, 31, 47,
+    32, 33, 34, 35,
+    36, 37, 38, 39, 40, 41, 67, 68, 69, 70, 71, 72, 73,
+    42, 49, 50, 51, 52, 53
+};
 
 unsigned char matrixTargetPosition[DESTINATION_MAX];
 
@@ -1541,7 +1844,26 @@ const char *lfoShapeNames[] = {
     "Rand",
     "Brwn",
     "Wndr",
-    "Flow"
+    "Flow",
+    "SawD",
+    "DExp",
+    "DLog",
+    "RExp",
+    "RLog",
+    "AD  ",
+    "AHD ",
+    "SDec",
+    "Plng",
+    "Plg2",
+    "SnSq",
+    "Sn0 ",
+    "Sn+ ",
+    "Usr1",
+    "Usr2",
+    "Usr3",
+    "Usr4",
+    "Usr5",
+    "Usr6"
      };
 
 struct ParameterRowDisplay lfoParameterRow = {
@@ -1590,7 +1912,8 @@ const char *lfoSeqMidiClock[] = {
     "Ck/2",
     "Ck  ",
     "Ck*2",
-    "Ck*4" };
+    "Ck*4",
+    "Note" };
 
 struct ParameterRowDisplay lfoStepParameterRow = {
     "Step Seq",
@@ -1602,8 +1925,8 @@ struct ParameterRowDisplay lfoStepParameterRow = {
     {
         {
             10,
-            245,
-            236,
+            246,
+            237,
             DISPLAY_TYPE_STEP_SEQ_BPM,
             nullNames,
             nullNamesOrder,
@@ -1683,26 +2006,26 @@ struct ParameterRowDisplay lfoPhaseParameterRow = {
         "    " },
     {
         {
-            0,
+            -4,
             1,
-            101,
-            DISPLAY_TYPE_FLOAT,
+            501,
+            DISPLAY_TYPE_LFO_DELAY,
             nullNames,
             nullNamesOrder,
             nullNamesOrder },
         {
-            0,
+            -4,
             1,
-            101,
-            DISPLAY_TYPE_FLOAT,
+            501,
+            DISPLAY_TYPE_LFO_DELAY,
             nullNames,
             nullNamesOrder,
             nullNamesOrder },
         {
-            0,
+            -4,
             1,
-            101,
-            DISPLAY_TYPE_FLOAT,
+            501,
+            DISPLAY_TYPE_LFO_DELAY,
             nullNames,
             nullNamesOrder,
             nullNamesOrder },
@@ -1731,7 +2054,7 @@ struct ParameterRowDisplay midiNote1ParameterRow = {
         "Befo",
         "Brk ",
         "Afte",
-        "    " },
+        "Swng" },
     {
         {
             MIDI_NOTE_CURVE_FLAT,
@@ -1759,9 +2082,9 @@ struct ParameterRowDisplay midiNote1ParameterRow = {
             nullNamesOrder },
         {
             0,
-            0,
-            0,
-            DISPLAY_TYPE_NONE,
+            50,
+            51,
+            DISPLAY_TYPE_INT,
             nullNames,
             nullNamesOrder,
             nullNamesOrder } } };
@@ -1912,7 +2235,16 @@ struct AllParameterRowsDisplay allParameterRows = {
         &engineCurveParameterRow,
         &engineCurveParameterRow,
         &engineCurveParameterRow,
-        &fx2ParameterRow
+        &fx2ParameterRow,
+        &oscPhaseParameterRow,
+        &oscPhaseParameterRow,
+        &oscPhaseParameterRow,
+        &oscPhaseParameterRow,
+        &oscPhaseParameterRow,
+        &oscPhaseParameterRow,
+        &engineDecimationParameterRow,
+        &enginePriorityParameterRow,
+        &lfoEnvCurvesParameterRow
 
 } };
 
@@ -1927,8 +2259,8 @@ const struct Pfm3OneButtonState pfm3ButtonEngineState = {
             ROW_ENGINE,
             ENCODER_ENGINE_ALGO },
         {
-            ROW_NONE,
-            ENCODER_NONE },
+            ROW_ENGINE_DECIMATION,
+            ENCODER_ENGINE_DECIMATION },
         {
             ROW_NONE,
             ENCODER_NONE },
@@ -1939,8 +2271,8 @@ const struct Pfm3OneButtonState pfm3ButtonEngineState = {
             ROW_ENGINE,
             ENCODER_ENGINE_PLAY_MODE },
         {
-            ROW_NONE,
-            ENCODER_NONE },
+            ROW_ENGINE_PRIORITY,
+            ENCODER_ENGINE_VOICE_PRIORITY },
 } };
 
 const struct Pfm3OneButtonState pfm3ButtonMonoState = {
@@ -2111,8 +2443,8 @@ const struct Pfm3OneButtonState pfm3ButtonArpeggiator2State = {
             ROW_ARPEGGIATOR2,
             ENCODER_ARPEGGIATOR_LATCH },
         {
-            ROW_NONE,
-            ENCODER_NONE },
+            ROW_ARPEGGIATOR3,
+            3 },
         {
             ROW_ARPEGGIATOR3,
             0 },
@@ -2123,13 +2455,36 @@ const struct Pfm3OneButtonState pfm3ButtonArpeggiator2State = {
             ROW_ARPEGGIATOR3,
             2 } } };
 
+const struct Pfm3OneButtonState pfm3ButtonArpeggiator3State = {
+    "Arpeggiator",
+    {
+        {
+            ROW_MIDINOTE1CURVE,
+            3 },
+        {
+            ROW_NONE,
+            ENCODER_ARP_SWING_HUMN },
+        {
+            ROW_NONE,
+            ENCODER_ARP_SWING_GROOVE },
+        {
+            ROW_NONE,
+            ENCODER_NONE },
+        {
+            ROW_NONE,
+            ENCODER_NONE },
+        {
+            ROW_NONE,
+            ENCODER_NONE } } };
+
 const struct Pfm3OneButton pfm3ButtonArpeggiator = {
     "Arp",
     BUTTONID_EDIT_ARPEGIATOR,
-    2,
+    3,
     {
         &pfm3ButtonArpeggiator1State,
-        &pfm3ButtonArpeggiator2State } };
+        &pfm3ButtonArpeggiator2State,
+        &pfm3ButtonArpeggiator3State } };
 
 const struct Pfm3OneButtonState pfm3ButtonFx1State = {
     "Voice FX",
@@ -2294,15 +2649,17 @@ const struct Pfm3OneButtonState pfm3ButtonOPShapeState = {
             ROW_OSC1,
             ENCODER_OSC_FTUNE },
         {
-            ROW_NONE,
-            ENCODER_NONE },
+            // Show phase directly on the first Osc page as encoder 5.
+            ROW_OP_PHASE1,
+            ENCODER_OSC_PHASE },
         {
-            ROW_NONE,
-            ENCODER_NONE } } };
+            ROW_OP_PHASE1,
+            ENCODER_OSC_WARP } } };
 
 const struct Pfm3OneButton pfm3ButtonOPShape = {
     "Osc",
-    BUTTONID_ONLY_ONE_STATE,
+    // Keep a dedicated button id for operator osc page state storage.
+    BUTTONID_OP_OSC,
     1,
     {
         &pfm3ButtonOPShapeState } };
@@ -2756,11 +3113,11 @@ const struct Pfm3OneButtonState pfm3ButtonEnvState1 = {
             ROW_LFOENV1,
             3 },
         {
-            ROW_NONE,
-            ENCODER_NONE },
+            ROW_LFO_ENV_CURVES,
+            0 },
         {
-            ROW_NONE,
-            ENCODER_NONE } } };
+            ROW_LFO_ENV_CURVES,
+            1 } } };
 
 const struct Pfm3OneButtonState pfm3ButtonEnvState2 = {
     "Free Env 2",
@@ -2778,11 +3135,11 @@ const struct Pfm3OneButtonState pfm3ButtonEnvState2 = {
             ROW_LFOENV2,
             3 },
         {
-            ROW_NONE,
-            ENCODER_NONE },
+            ROW_LFO_ENV_CURVES,
+            2 },
         {
-            ROW_NONE,
-            ENCODER_NONE } } };
+            ROW_LFO_ENV_CURVES,
+            3 } } };
 
 const struct Pfm3OneButton pfm3ButtonEnvs = {
     "Envs",
@@ -2797,7 +3154,7 @@ const struct Pfm3OneButtonState pfm3ButtonStepSeqStep1 = {
     {
         {
             ROW_NONE,
-            ENCODER_MODULATOR_SYNC_STEPS },
+            ENCODER_STEPSEQ_LEN },
         {
             ROW_LFOSEQ1,
             ENCODER_STEPSEQ_BPM },
@@ -2812,14 +3169,14 @@ const struct Pfm3OneButtonState pfm3ButtonStepSeqStep1 = {
             3 },
         {
             ROW_NONE,
-            ENCODER_INVISIBLE } } };
+            ENCODER_STEPSEQ_MODE } } };
 
 const struct Pfm3OneButtonState pfm3ButtonStepSeqStep2 = {
     "Step Sequencer 2",
     {
         {
             ROW_NONE,
-            ENCODER_MODULATOR_SYNC_STEPS },
+            ENCODER_STEPSEQ_LEN },
         {
             ROW_LFOSEQ2,
             ENCODER_STEPSEQ_BPM },
@@ -2834,7 +3191,7 @@ const struct Pfm3OneButtonState pfm3ButtonStepSeqStep2 = {
             3 },
         {
             ROW_NONE,
-            ENCODER_INVISIBLE } } };
+            ENCODER_STEPSEQ_MODE } } };
 
 const struct Pfm3OneButton pfm3ButtonSteps = {
     "Steps",
@@ -3050,6 +3407,19 @@ void FMDisplayEditor::newParamValue(int &refreshStatus, int timbre, int currentR
             case ROW_OSC6:
                 rowToTest = ROW_OSC1;
                 break;
+            case ROW_OP_PHASE2:
+            case ROW_OP_PHASE3:
+            case ROW_OP_PHASE4:
+            case ROW_OP_PHASE5:
+            case ROW_OP_PHASE6: {
+                int op = currentRow - ROW_OP_PHASE1;
+                // Ignore updates coming from MENU+encoder on a different operator.
+                if (op != synthState_->fullState.operatorNumber) {
+                    return;
+                }
+                rowToTest = ROW_OP_PHASE1;
+                break;
+            }
             case ROW_ENV1_TIME:
             case ROW_ENV2_TIME:
             case ROW_ENV3_TIME:
@@ -3095,13 +3465,25 @@ void FMDisplayEditor::newParamValue(int &refreshStatus, int timbre, int currentR
             }
             }
         }
-        if (rowToTest == rowEncoder.row && encoder == rowEncoder.encoder) {
+        if ((rowToTest == rowEncoder.row || encoder == ENCODER_STEPSEQ_MODE || encoder == ENCODER_STEPSEQ_LEN
+                || (encoder >= ENCODER_ARP_SWING_GROOVE && encoder <= ENCODER_ARP_SWING_HUMN))
+                && encoder == rowEncoder.encoder) {
             encoder6 = enc;
         }
     }
     // Can be called when new param value is received on Midi
     // So encoder6 can often be -1
     if (encoder6 != -1) {
+        if ((currentRow == ROW_LFOSEQ1 || currentRow == ROW_LFOSEQ2) && encoder > ENCODER_STEPSEQ_GATE) {
+            updateStepSequencer(currentRow, encoder, oldValue, newValue);
+            return;
+        }
+        if (currentRow == ROW_NONE && encoder >= ENCODER_ARP_SWING_GROOVE && encoder <= ENCODER_ARP_SWING_HUMN) {
+            valueChangedCounter_[encoder6] = 4;
+            displayParamValue(encoder6, multipleEdition_ ? COLOR_GREEN : COLOR_YELLOW);
+            return;
+        }
+
         uint8_t x = getX(encoder6);
 
         tft_->setCursor(x, encoder6 > 2 ? LINE_PARAM_VALUE2 : LINE_PARAM_VALUE1);
@@ -3129,8 +3511,8 @@ void FMDisplayEditor::newParamValue(int &refreshStatus, int timbre, int currentR
             return;
         case ROW_ARPEGGIATOR2:
             if (encoder == ENCODER_ARPEGGIATOR_PATTERN) {
-                // Refresh pattern
-                refreshStatus = 3;
+                // Refresh Eucl/Len name + pattern
+                refreshStatus = 10;
             }
             break;
         case ROW_EFFECT1:
@@ -3199,6 +3581,14 @@ void FMDisplayEditor::newParamValue(int &refreshStatus, int timbre, int currentR
             }
             break;
         }
+        case ROW_OP_PHASE1:
+        case ROW_OP_PHASE2:
+        case ROW_OP_PHASE3:
+        case ROW_OP_PHASE4:
+        case ROW_OP_PHASE5:
+        case ROW_OP_PHASE6:
+            refreshOscillatorOperatorShape();
+            break;
         case ROW_LFOPHASES:
         case ROW_LFOOSC1:
         case ROW_LFOOSC2:
@@ -3208,6 +3598,7 @@ void FMDisplayEditor::newParamValue(int &refreshStatus, int timbre, int currentR
         }
         case ROW_LFOENV1:
         case ROW_LFOENV2:
+        case ROW_LFO_ENV_CURVES:
             refreshLfoEnv();
             break;
         }
@@ -3222,6 +3613,37 @@ void FMDisplayEditor::newParamValue(int &refreshStatus, int timbre, int currentR
         updateEncoderValueWithoutCursor(currentRow, encoder, param, oldValue, newValue);
     }
 
+}
+
+static const char * const stepSeqModeNames[STEPSEQ_MODE_COUNT] = {
+    "Norm", "Gld1", "Gld2", "Gld3", "Mute", "Pass", "Lfo1", "Lfo2", "Lfo3", "1/32", "1/48", "1/64", "Alt2", "Alt3"
+};
+
+static TFT_COLOR getStepSeqStepColor(uint8_t stepByte, int k) {
+    int mode = (stepByte >> 4) & 0x0F;
+    switch (mode) {
+    case STEPSEQ_MODE_GLIDE1:
+    case STEPSEQ_MODE_GLIDE2:
+    case STEPSEQ_MODE_GLIDE3:
+        return COLOR_CYAN;
+    case STEPSEQ_MODE_MUTE:
+        return COLOR_DARK_GRAY;
+    case STEPSEQ_MODE_PASS:
+        return COLOR_GREEN;
+    case STEPSEQ_MODE_LFO1:
+    case STEPSEQ_MODE_LFO2:
+    case STEPSEQ_MODE_LFO3:
+        return COLOR_BLUE;
+    case STEPSEQ_MODE_RATCHET2:
+    case STEPSEQ_MODE_RATCHET3:
+    case STEPSEQ_MODE_RATCHET4:
+        return COLOR_WHITE;
+    case STEPSEQ_MODE_ALT2:
+    case STEPSEQ_MODE_ALT3:
+        return COLOR_RED;
+    default:
+        return (k % 4) == 0 ? COLOR_WHITE : COLOR_GRAY;
+    }
 }
 
 void FMDisplayEditor::displayParamValue(int encoder, TFT_COLOR color) {
@@ -3253,15 +3675,51 @@ void FMDisplayEditor::displayParamValue(int encoder, TFT_COLOR color) {
         } else if (rowEncoder.encoder == ENCODER_MODULATOR_SYNC_LFO) {
             tft_->setCharBackgroundColor(COLOR_BLACK);
             tft_->setCharColor(color);
-            struct LfoParams * lfoParams = &synthState_->params->lfoOsc1;
             int lfoButtonState = synthState_->fullState.buttonState[BUTTONID_EDIT_LFOS];
-            tft_->print(lfoSyncParameterRow.params[0].valueName[lfoParams[lfoButtonState].freq < 100.0f ? 0 : 1]);
-        } else if (rowEncoder.encoder == ENCODER_MODULATOR_SYNC_STEPS) {
+            float* lfoSyncModes = &synthState_->params->lfoSyncModes.lfo1;
+            tft_->print(lfoSyncParameterRow.params[0].valueName[clampLfoSyncMode(lfoSyncModes[lfoButtonState])]);
+        } else if (rowEncoder.encoder == ENCODER_STEPSEQ_LEN) {
             tft_->setCharBackgroundColor(COLOR_BLACK);
             tft_->setCharColor(color);
             struct StepSequencerParams * stepParams = &synthState_->params->lfoSeq1;
             int stepButtonState = synthState_->fullState.buttonState[BUTTONID_EDIT_STEPS];
-            tft_->print(lfoSyncParameterRow.params[0].valueName[stepParams[stepButtonState].bpm < 240.5f ? 0 : 1]);
+            int len = (int) stepParams[stepButtonState].loopLength;
+            if (len < 1 || len > 16) {
+                len = 16;
+            }
+            tft_->printValueWithSpace(len);
+        } else if (rowEncoder.encoder == ENCODER_STEPSEQ_MODE) {
+            tft_->setCharBackgroundColor(COLOR_BLACK);
+            tft_->setCharColor(color);
+            StepSequencerSteps *seqSteps = &synthState_->params->lfoSteps1;
+            int stepButtonState = synthState_->fullState.buttonState[BUTTONID_EDIT_STEPS];
+            int mode = (((uint8_t) seqSteps[stepButtonState].steps[(int) synthState_->stepSelect[stepButtonState]]) >> 4) & 0x0F;
+            if (mode >= STEPSEQ_MODE_COUNT) {
+                mode = STEPSEQ_MODE_NORM;
+            }
+            tft_->print(stepSeqModeNames[mode]);
+        } else if (rowEncoder.encoder == ENCODER_ARP_SWING_GROOVE) {
+            const int x0 = 16 * TFT_BIG_CHAR_WIDTH;
+            const int y0 = LINE_PARAM_VALUE1 * TFT_BIG_CHAR_HEIGHT;
+            tft_->fillArea(x0, y0, 64, TFT_BIG_CHAR_HEIGHT, COLOR_BLACK);
+            int grooveIdx = 0, humanize = 0, len = 8;
+            uint8_t mask = 0xAAu;
+            getArpSwingParams(synthState_->params, &grooveIdx, &humanize);
+            getArpSwingGrooveDef(grooveIdx, &len, &mask);
+            for (int s = 0; s < len && s < 8; s++) {
+                const int bx = x0 + s * 8;
+                if ((mask >> s) & 0x1u) {
+                    tft_->fillArea(bx, y0 + 2, 6, TFT_BIG_CHAR_HEIGHT - 4, COLOR_YELLOW);
+                } else {
+                    tft_->fillArea(bx, y0 + TFT_BIG_CHAR_HEIGHT - 6, 6, 4, COLOR_GRAY);
+                }
+            }
+        } else if (rowEncoder.encoder == ENCODER_ARP_SWING_HUMN) {
+            tft_->setCharBackgroundColor(COLOR_BLACK);
+            tft_->setCharColor(color);
+            int grooveIdx = 0, humanize = 0;
+            getArpSwingParams(synthState_->params, &grooveIdx, &humanize);
+            tft_->printValueWithSpace(humanize);
         }
     }
 }
@@ -3460,13 +3918,34 @@ void FMDisplayEditor::refreshEditorByStep(int &refreshStatus, int &endRefreshSta
                         goto displayDefault;
                     }
                 break;
+                case ROW_ARPEGGIATOR3:
+                    if (synthState_->params->engineArp2.pattern < ARPEGGIATOR_PRESET_PATTERN_COUNT) {
+                        if (rowEncoder.encoder == 3) {
+                            tft_->print("Eucl");
+                        } else if (rowEncoder.encoder == 2) {
+                            tft_->print("    ");
+                        } else {
+                            goto displayDefault;
+                        }
+                    } else {
+                        goto displayDefault;
+                    }
+                break;
                 default:
                     displayDefault:
                     tft_->print(paramRow->paramName[rowEncoder.encoder]);
                 }
             } else {
                 // Special case
-                if (rowEncoder.encoder >= ENCODER_MODULATOR_SYNC_LFO) {
+                if (rowEncoder.encoder == ENCODER_STEPSEQ_LEN) {
+                    tft_->print("Len ");
+                } else if (rowEncoder.encoder == ENCODER_STEPSEQ_MODE) {
+                    tft_->print("Mode");
+                } else if (rowEncoder.encoder == ENCODER_ARP_SWING_GROOVE) {
+                    tft_->print("Grve");
+                } else if (rowEncoder.encoder == ENCODER_ARP_SWING_HUMN) {
+                    tft_->print("Humn");
+                } else if (rowEncoder.encoder >= ENCODER_MODULATOR_SYNC_LFO) {
                     tft_->print(lfoSyncParameterRow.paramName[0]);
                 }
             }
@@ -3575,31 +4054,123 @@ void FMDisplayEditor::setPresetModified(int timbre, bool state) {
     presetModifed_[timbre] = state;
 }
 
+static void drawStepGridLoopArrow(TftDisplay *tft, int loopLen) {
+    if (loopLen < 1 || loopLen > 16) {
+        loopLen = 16;
+    }
+    const int yBase = 7 * TFT_BIG_CHAR_HEIGHT;
+    tft->fillArea(0, yBase, 16 * TFT_BIG_CHAR_WIDTH, 14, COLOR_BLACK);
+
+    const int endX = loopLen * TFT_BIG_CHAR_WIDTH - 2;
+    // Left-pointing arrowhead under step 1
+    tft->fillArea(1, yBase + 6, 2, 2, COLOR_RED);
+    tft->fillArea(3, yBase + 5, 2, 4, COLOR_RED);
+    tft->fillArea(5, yBase + 4, 1, 6, COLOR_RED);
+    // Horizontal shaft from step 1 to end of loopLen
+    tft->fillArea(3, yBase + 6, endX - 3, 2, COLOR_RED);
+    // Vertical return tick under last active step
+    tft->fillArea(endX - 2, yBase + 1, 2, 7, COLOR_RED);
+}
+
+static void drawStepGridSelectedDot(TftDisplay *tft, int step, TFT_COLOR color) {
+    if (step >= 0 && step < 16) {
+        tft->fillArea(step * TFT_BIG_CHAR_WIDTH + 3, 6 * TFT_BIG_CHAR_HEIGHT - 4, 5, 4, color);
+    }
+}
+
+static void drawStepGridCell(TftDisplay *tft, int step, uint8_t level, TFT_COLOR color) {
+    if (step >= 0 && step < 16) {
+        tft->setCharColor(color);
+        tft->setCursor(step, 6);
+        tft->print((char) (127 + (level & 0x0F)));
+    }
+}
+
+static void drawStepGrid(TftDisplay *tft, const uint8_t levels[16], const TFT_COLOR colors[16],
+        int selectedStep, bool showSelected, int loopLen) {
+    tft->setCharBackgroundColor(COLOR_BLACK);
+    for (int k = 0; k < 16; k++) {
+        tft->setCharColor(colors[k]);
+        tft->print((char) (127 + (levels[k] & 0x0F)));
+    }
+    tft->fillArea(0, 6 * TFT_BIG_CHAR_HEIGHT - 4, 16 * TFT_BIG_CHAR_WIDTH, 4, COLOR_BLACK);
+    if (showSelected) {
+        drawStepGridSelectedDot(tft, selectedStep, COLOR_YELLOW);
+    }
+    drawStepGridLoopArrow(tft, loopLen);
+}
+
+static const char * const arpStepModeNames[ARP_STEP_MODE_COUNT] = {
+    "Norm", "Tie ", "Oct+", "Rt*2", "Chrd", "Slap", "Dyad", "Oct-"
+};
+
+static uint8_t getArpStepLevel(arp_pattern_t pattern, int step) {
+    bool stepOn = ((ARP_PATTERN_GETMASK(pattern) >> step) & 0x1) != 0;
+    if (!stepOn) {
+        return 0;
+    }
+    bool accentOn = ((ARP_PATTERN_GETACCENT(pattern) >> step) & 0x1) != 0;
+    return accentOn ? 15 : 7;
+}
+
+static TFT_COLOR getArpStepColor(arp_pattern_t pattern, int step, int stepMode) {
+    switch (stepMode) {
+    case ARP_STEP_MODE_TIE:
+        return COLOR_CYAN;
+    case ARP_STEP_MODE_OCT_UP:
+        return COLOR_BLUE;
+    case ARP_STEP_MODE_RATCHET2:
+        return COLOR_GREEN;
+    case ARP_STEP_MODE_CHORD:
+        return COLOR_YELLOW;
+    case ARP_STEP_MODE_SLAP:
+        return COLOR_RED;
+    case ARP_STEP_MODE_DYAD:
+        return COLOR_ORANGE;
+    case ARP_STEP_MODE_OCT_DOWN:
+        return COLOR_LIGHT_GREEN;
+    default: {
+        bool accentOn = ((ARP_PATTERN_GETACCENT(pattern) >> step) & 0x1) != 0;
+        if (accentOn) {
+            return COLOR_RED;
+        }
+        return ((step % 4) == 0) ? COLOR_WHITE : COLOR_GRAY;
+    }
+    }
+}
+
 void FMDisplayEditor::updateArpPattern(int currentRow, int encoder, int oldValue, int newValue) {
-
-    const int index = (int) synthState_->params->engineArp2.pattern - ARPEGGIATOR_PRESET_PATTERN_COUNT;
-    const arp_pattern_t user_pattern = synthState_->params->engineArpUserPatterns.patterns[index];
-
-    if (synthState_->params->engineArp2.pattern < ARPEGGIATOR_PRESET_PATTERN_COUNT) {
+    const int ptrn = (int) synthState_->params->engineArp2.pattern;
+    if (ptrn < ARPEGGIATOR_PRESET_PATTERN_COUNT) {
+        if (encoder == 3) {
+            valueChangedCounter_[2] = 4;
+            displayParamValue(2, COLOR_YELLOW);
+            displayParamValue(3, COLOR_WHITE);
+        }
         return;
     }
 
+    const int index = ptrn - ARPEGGIATOR_PRESET_PATTERN_COUNT;
+    const arp_pattern_t user_pattern = synthState_->params->engineArpUserPatterns.patterns[index];
+    tft_->setCharBackgroundColor(COLOR_BLACK);
+
     if (encoder == 1) {
-        // new value to display
-        tft_->setCharColor(COLOR_YELLOW);
-        tft_->setCursor(synthState_->patternSelect, 6);
-        tft_->print((char) (127 + ((newValue >> (synthState_->patternSelect)) & 0x1) * 15));
+        int sel = synthState_->patternSelect;
+        int mode = getArpUserStepMode(synthState_->params, index, sel);
+        drawStepGridCell(tft_, sel, getArpStepLevel(user_pattern, sel), getArpStepColor(user_pattern, sel, mode));
+    } else if (encoder == 2) {
+        int sel = synthState_->patternSelect;
+        drawStepGridCell(tft_, sel, getArpStepLevel(user_pattern, sel), getArpStepColor(user_pattern, sel, newValue));
+        valueChangedCounter_[5] = 4;
+        displayParamValue(5, COLOR_YELLOW);
     } else if (encoder == 0) {
-        if ((oldValue % 4) == 0) {
-            tft_->setCharColor(COLOR_WHITE);
-        } else {
-            tft_->setCharColor(COLOR_GRAY);
-        }
-        tft_->setCursor(oldValue, 6);
-        tft_->print((char) (127 + ((user_pattern >> (oldValue)) & 0x1) * 15));
-        tft_->setCharColor(COLOR_YELLOW);
-        tft_->setCursor(newValue, 6);
-        tft_->print((char) (127 + ((user_pattern >> (newValue)) & 0x1) * 15));
+        drawStepGridSelectedDot(tft_, oldValue, COLOR_BLACK);
+        drawStepGridSelectedDot(tft_, newValue, COLOR_YELLOW);
+        displayParamValue(5, COLOR_WHITE);
+    } else if (encoder == 3) {
+        valueChangedCounter_[2] = 4;
+        displayParamValue(2, COLOR_YELLOW);
+        drawStepGridLoopArrow(tft_, newValue);
     }
 }
 
@@ -3612,20 +4183,21 @@ void FMDisplayEditor::updateStepSequencer(int currentRow, int encoder, int oldVa
 
     if (encoder == 3) {
         // new value to display
-        tft_->setCharColor(COLOR_YELLOW);
-        tft_->setCursor(synthState_->stepSelect[whichStepSeq], 6);
-        tft_->print((char) (127 + newValue));
+        int sel = synthState_->stepSelect[whichStepSeq];
+        drawStepGridCell(tft_, sel, (uint8_t) newValue, getStepSeqStepColor((uint8_t) seqSteps->steps[sel], sel));
     } else if (encoder == 2) {
-        if ((oldValue % 4) == 0) {
-            tft_->setCharColor(COLOR_WHITE);
-        } else {
-            tft_->setCharColor(COLOR_GRAY);
-        }
-        tft_->setCursor(oldValue, 6);
-        tft_->print((char) (127 + seqSteps->steps[oldValue]));
-        tft_->setCharColor(COLOR_YELLOW);
-        tft_->setCursor(newValue, 6);
-        tft_->print((char) (127 + seqSteps->steps[newValue]));
+        drawStepGridSelectedDot(tft_, oldValue, COLOR_BLACK);
+        drawStepGridSelectedDot(tft_, newValue, COLOR_YELLOW);
+        displayParamValue(5, COLOR_WHITE);
+    } else if (encoder == ENCODER_STEPSEQ_MODE) {
+        int sel = synthState_->stepSelect[whichStepSeq];
+        drawStepGridCell(tft_, sel, (uint8_t) seqSteps->steps[sel], getStepSeqStepColor((uint8_t) seqSteps->steps[sel], sel));
+        valueChangedCounter_[5] = 4;
+        displayParamValue(5, COLOR_YELLOW);
+    } else if (encoder == ENCODER_STEPSEQ_LEN) {
+        valueChangedCounter_[0] = 4;
+        displayParamValue(0, COLOR_YELLOW);
+        drawStepGridLoopArrow(tft_, newValue);
     }
 }
 
@@ -3680,16 +4252,8 @@ void FMDisplayEditor::updateEncoderValueWithoutCursor(int row, int encoder, Para
     case DISPLAY_TYPE_STEP_SEQ_BPM:
         if (newValue > 240.5f) {
             tft_->print(lfoSeqMidiClock[newValue - 241]);
-            if (oldValue < 240.5f) {
-                // Update Sync : Second button in the page
-                displayParamValue(0, COLOR_WHITE);
-            }
         } else {
             tft_->printValueWithSpace(newValue);
-            if (oldValue > 240.5f) {
-                // Update Sync : Second button in the page
-                displayParamValue(0, COLOR_WHITE);
-            }
         }
         break;
     case DISPLAY_TYPE_LFO_KSYN:
@@ -3702,6 +4266,31 @@ void FMDisplayEditor::updateEncoderValueWithoutCursor(int row, int encoder, Para
     case DISPLAY_TYPE_FLOAT:
         tft_->printFloatWithSpace(newFloatValue);
         break;
+    case DISPLAY_TYPE_LFO_DELAY: {
+        if (newFloatValue < 0.0f) {
+            float delaySeconds = -newFloatValue;
+            int delayMsRounded = (int)(delaySeconds * 1000.0f + 0.5f);
+
+            if (delayMsRounded > 4000) {
+                delayMsRounded = 4000;
+            }
+
+            // Keep fixed field width so previous longer values are fully overwritten.
+            if (delayMsRounded < 10) {
+                tft_->print("    ");
+            } else if (delayMsRounded < 100) {
+                tft_->print("   ");
+            } else if (delayMsRounded < 1000) {
+                tft_->print("  ");
+            } else {
+                tft_->print(' ');
+            }
+            tft_->print(delayMsRounded);
+        } else {
+            tft_->printFloatWithSpace(newFloatValue);
+        }
+        break;
+    }
         // else what follows
     case DISPLAY_TYPE_INT:
         tft_->printValueWithSpace(newValue);
@@ -3744,52 +4333,89 @@ void FMDisplayEditor::updateEncoderValueWithoutCursor(int row, int encoder, Para
         if (encoder == 2) {
             int whichStepSeq = row - ROW_LFOSEQ1;
             StepSequencerSteps *seqSteps = &((StepSequencerSteps*) (&synthState_->params->lfoSteps1))[whichStepSeq];
-
-            tft_->setCharBackgroundColor(COLOR_BLACK);
+            uint8_t levels[16];
+            TFT_COLOR colors[16];
             for (int k = 0; k < 16; k++) {
-                if (synthState_->stepSelect[whichStepSeq] == k) {
-                    tft_->setCharColor(COLOR_YELLOW);
-                } else if ((k % 4) == 0) {
-                    tft_->setCharColor(COLOR_WHITE);
-                } else {
-                    tft_->setCharColor(COLOR_GRAY);
-                }
-                tft_->print((char) (127 + seqSteps->steps[k]));
+                levels[k] = (uint8_t) (seqSteps->steps[k] & 0x0F);
+                colors[k] = getStepSeqStepColor((uint8_t) seqSteps->steps[k], k);
             }
+            const StepSequencerParams *seqParams = &((StepSequencerParams*) (&synthState_->params->lfoSeq1))[whichStepSeq];
+            drawStepGrid(tft_, levels, colors, synthState_->stepSelect[whichStepSeq], true, (int) seqParams->loopLength);
         }
     }
         break;
     case DISPLAY_TYPE_ARP_PATTERN: {
-        // Display the steps only once
+        const int index = (int) synthState_->params->engineArp2.pattern;
+        bool editable = (index >= ARPEGGIATOR_PRESET_PATTERN_COUNT);
+        int userIdx = index - ARPEGGIATOR_PRESET_PATTERN_COUNT;
+        int len = editable
+            ? getArpUserPatternLength(synthState_->params, userIdx)
+            : getArpPresetLength(getArpEuclideanSeed(synthState_->params));
+
         if (encoder == 0) {
-
-            const int index = (int) synthState_->params->engineArp2.pattern;
             arp_pattern_t user_pattern;
-            bool editable = false;
-
-            if (synthState_->params->engineArp2.pattern >= ARPEGGIATOR_PRESET_PATTERN_COUNT) {
-                user_pattern = synthState_->params->engineArpUserPatterns.patterns[index
-                    - ARPEGGIATOR_PRESET_PATTERN_COUNT];
-                editable = true;
+            uint16_t presetTieMask = 0, presetOctMask = 0, presetRtMask = 0;
+            uint16_t presetOctDownMask = 0, presetDyadMask = 0, presetChordMask = 0, presetSlapMask = 0;
+            if (editable) {
+                user_pattern = synthState_->params->engineArpUserPatterns.patterns[userIdx];
             } else {
-                user_pattern = lut_res_arpeggiator_patterns[index];
+                uint16_t baseMask = ARP_PATTERN_GETMASK(lut_res_arpeggiator_patterns[index]);
+                uint16_t acc = 0;
+                computeArpPresetMasks(
+                    baseMask,
+                    ARP_PATTERN_GETACCENT(lut_res_arpeggiator_patterns[index]),
+                    lut_res_arpeggiator_ties[index],
+                    getArpEuclideanSeed(synthState_->params),
+                    &acc, &presetTieMask, &presetOctMask, &presetRtMask,
+                    &presetOctDownMask, &presetDyadMask, &presetChordMask, &presetSlapMask);
+                user_pattern = ARP_PATTERN_ACCENT(baseMask, acc);
             }
-
-            tft_->setCharBackgroundColor(COLOR_BLACK);
+            uint8_t levels[16];
+            TFT_COLOR colors[16];
             for (int k = 0; k < 16; k++) {
-                bool stepOn = ((user_pattern >> (k)) & 0x1) > 0;
-                if (synthState_->patternSelect == k && editable) {
-                    tft_->setCharColor(COLOR_YELLOW);
-                } else if ((k % 4) == 0) {
-                    tft_->setCharColor(COLOR_WHITE);
+                levels[k] = getArpStepLevel(user_pattern, k);
+                int mode = ARP_STEP_MODE_NORM;
+                if (editable) {
+                    mode = getArpUserStepMode(synthState_->params, userIdx, k);
                 } else {
-                    tft_->setCharColor(COLOR_GRAY);
+                    uint16_t bit = (uint16_t) (1u << k);
+                    if (presetTieMask & bit) {
+                        mode = ARP_STEP_MODE_TIE;
+                    } else if (presetOctMask & bit) {
+                        mode = ARP_STEP_MODE_OCT_UP;
+                    } else if (presetRtMask & bit) {
+                        mode = ARP_STEP_MODE_RATCHET2;
+                    } else if (presetOctDownMask & bit) {
+                        mode = ARP_STEP_MODE_OCT_DOWN;
+                    } else if (presetDyadMask & bit) {
+                        mode = ARP_STEP_MODE_DYAD;
+                    } else if (presetChordMask & bit) {
+                        mode = ARP_STEP_MODE_CHORD;
+                    } else if (presetSlapMask & bit) {
+                        mode = ARP_STEP_MODE_SLAP;
+                    }
                 }
-                tft_->print((char) (127 + (stepOn ? 15 : 0)));
+                colors[k] = getArpStepColor(user_pattern, k, mode);
             }
-
+            drawStepGrid(tft_, levels, colors, synthState_->patternSelect, editable, len);
+        } else if (encoder == 2) {
+            tft_->setCharBackgroundColor(COLOR_BLACK);
+            if (editable) {
+                int mode = getArpUserStepMode(synthState_->params, userIdx, synthState_->patternSelect);
+                tft_->setCharColor(COLOR_WHITE);
+                tft_->print(arpStepModeNames[mode]);
+            } else {
+                tft_->setCharColor(COLOR_BLACK);
+                tft_->print("    ");
+            }
+        } else if (encoder == 3) {
+            tft_->setCharBackgroundColor(COLOR_BLACK);
+            tft_->setCharColor(COLOR_WHITE);
+            tft_->printValueWithSpace(editable ? len : getArpEuclideanSeed(synthState_->params));
         }
     }
+        break;
+    default:
         break;
     }
 
@@ -3819,7 +4445,11 @@ void FMDisplayEditor::encoderTurnedPfm3(int encoder6, int ticks) {
             synthState_->encoderTurnedForStepSequencer(row, encoder4, encoder6, ticks);
             return;
         }
-    };
+    } else if (unlikely(row == ROW_NONE && encoder4 == ENCODER_STEPSEQ_MODE)) {
+        int seqRow = ROW_LFOSEQ1 + synthState_->fullState.buttonState[BUTTONID_EDIT_STEPS];
+        synthState_->encoderTurnedForStepSequencer(seqRow, encoder4, encoder6, ticks);
+        return;
+    }
 
     encoderTurnedPfm2(row, encoder4, ticks);
 }
@@ -3860,77 +4490,121 @@ void FMDisplayEditor::encoderTurnedPfm2(int row, int encoder4, int ticks, bool s
         param = &(allParameterRows.row[row + synthState_->fullState.operatorNumber]->params[encoder4]);
         row += synthState_->fullState.operatorNumber;
     } else if (unlikely(encoder4 == ENCODER_MODULATOR_SYNC_LFO)) {
-        // Simulate we're Osc freq
+        // Virtual LFO sync selector: Int / Ext / 1Shot..8Shot.
         int lfoButtonState = synthState_->fullState.buttonState[BUTTONID_EDIT_LFOS];
+        int lfoRow = ROW_LFOOSC1 + lfoButtonState;
+        struct LfoParams *lfoParams = &synthState_->params->lfoOsc1;
+        struct LfoParams &lfo = lfoParams[lfoButtonState];
+        float *lfoSyncModes = &synthState_->params->lfoSyncModes.lfo1;
 
-        row =  ROW_LFOOSC1 + lfoButtonState;
-        encoder4 = ENCODER_LFO_FREQ;
-        num = encoder4 + row * NUMBER_OF_ENCODERS_PFM2;
-        param = &(allParameterRows.row[row]->params[encoder4]);
-
-        // Block if necessary
-        if ((ticks > 0 && ((float*) synthState_->params)[num] > 99.95f)
-            || (ticks < 0 && ((float*) synthState_->params)[num] < 99.95f)) {
+        int mode = clampLfoSyncMode(lfoSyncModes[lfoButtonState]);
+        int step = ticks > 0 ? 1 : (ticks < 0 ? -1 : 0);
+        if (step == 0) {
             return;
         }
 
-        float freqToSet;
-        if (lfoFreqPreviousValue[lfoButtonState] == -1.0f) {
-            freqToSet = ticks > 0 ? 100.4f : 2.0f;
+        int targetMode = mode + step;
+        if (targetMode < LFO_SYNC_INTERNAL) {
+            targetMode = LFO_SYNC_INTERNAL;
+        } else if (targetMode > LFO_SYNC_ONESHOT_EXTERNAL_8) {
+            targetMode = LFO_SYNC_ONESHOT_EXTERNAL_8;
+        }
+
+        if (targetMode == mode) {
+            return;
+        }
+
+        struct ParameterDisplay *freqParam = &(allParameterRows.row[lfoRow]->params[ENCODER_LFO_FREQ]);
+        struct ParameterDisplay *ksynParam = &(allParameterRows.row[lfoRow]->params[ENCODER_LFO_KSYNC]);
+
+        auto restoreInternalFreq = [&]() {
+            float internalFreq = lfoFreqPreviousValue[lfoButtonState] == -1.0f ? 2.0f : lfoFreqPreviousValue[lfoButtonState];
+            if (internalFreq > 99.9f) {
+                internalFreq = 99.9f;
+            }
+            float oldValue = lfo.freq;
+            lfo.freq = internalFreq;
+            if (oldValue != lfo.freq) {
+                synthState_->propagateNewParamValue(currentTimbre_, lfoRow, ENCODER_LFO_FREQ, freqParam, oldValue, lfo.freq);
+            }
+        };
+
+        if (targetMode == 0) {
+            // Int
+            restoreInternalFreq();
+        } else if (targetMode == 1) {
+            // Ext
+            if (lfo.freq < 100.0f) {
+                lfoFreqPreviousValue[lfoButtonState] = lfo.freq;
+                float oldValue = lfo.freq;
+                lfo.freq = 100.4f;
+                synthState_->propagateNewParamValue(currentTimbre_, lfoRow, ENCODER_LFO_FREQ, freqParam, oldValue, lfo.freq);
+            }
+        } else if (targetMode <= 9) {
+            // 1Si..8Si
+            if (lfo.freq >= 100.0f) {
+                restoreInternalFreq();
+            }
         } else {
-            freqToSet = lfoFreqPreviousValue[lfoButtonState];
-            // User arrive in Ext/Int area with Freq encoder ?
-            if (ticks < 0 && freqToSet > 99.95f) {
-                freqToSet = 99.9f;
-            } else if (ticks > 0 && freqToSet < 99.95f) {
-                freqToSet = 100.0f;
+            // 1Se..8Se
+            if (lfo.freq < 100.0f) {
+                lfoFreqPreviousValue[lfoButtonState] = lfo.freq;
+                float oldValue = lfo.freq;
+                lfo.freq = 100.4f;
+                synthState_->propagateNewParamValue(currentTimbre_, lfoRow, ENCODER_LFO_FREQ, freqParam, oldValue, lfo.freq);
             }
         }
-        lfoFreqPreviousValue[lfoButtonState] = ((float*) synthState_->params)[num];
 
-        if (ticks > 0) {
-            ticks = 20;
-            ((float*) synthState_->params)[num] = freqToSet - .1f * ticks;
-        } else {
-            ticks = - 1000;
-            ((float*) synthState_->params)[num] = freqToSet - .1f * ticks;
+        if (targetMode != mode) {
+            lfoSyncModes[lfoButtonState] = (float)targetMode;
+            // Force LFO runtime update (one-shot limit comes from sync mode).
+            synthState_->propagateNewParamValue(currentTimbre_, lfoRow, ENCODER_LFO_KSYNC, ksynParam, lfo.keybRamp, lfo.keybRamp);
         }
-    } else  if (unlikely(encoder4 == ENCODER_MODULATOR_SYNC_STEPS)) {
-        // Simulate we're Osc freq
+
+        // Sync is a virtual encoder field; refresh it explicitly after mode changes.
+        displayParamValue(1, COLOR_WHITE);
+
+        return;
+    } else if (unlikely(encoder4 == ENCODER_STEPSEQ_LEN)) {
         int stepButtonState = synthState_->fullState.buttonState[BUTTONID_EDIT_STEPS];
-
-        row =  ROW_LFOSEQ1 + stepButtonState;
-        encoder4 = ENCODER_STEPSEQ_BPM;
-        num = encoder4 + row * NUMBER_OF_ENCODERS_PFM2;
-        param = &(allParameterRows.row[row]->params[encoder4]);
-
-        // Block if necessary
-        if ((ticks > 0 && ((float*) synthState_->params)[num] > 240.5f)
-            || (ticks < 0 && ((float*) synthState_->params)[num] < 240.5f)) {
-            return;
+        row = ROW_LFOSEQ1 + stepButtonState;
+        struct StepSequencerParams *seqParams = &(&synthState_->params->lfoSeq1)[stepButtonState];
+        int oldLen = (int) seqParams->loopLength;
+        if (oldLen < 1 || oldLen > 16) {
+            oldLen = 16;
         }
-
-        float bpmToSet;
-        if (lfoFreqPreviousValue[3 + stepButtonState] == -1.0f) {
-            bpmToSet = ticks > 0 ? 243.0f : 120.0f;
+        int newLen = oldLen + ticks;
+        if (newLen < 1) {
+            newLen = 1;
+        } else if (newLen > 16) {
+            newLen = 16;
+        }
+        if (oldLen != newLen) {
+            seqParams->loopLength = (float) newLen;
+            synthState_->propagateNewParamValue(currentTimbre_, row, ENCODER_STEPSEQ_LEN, NULL, oldLen, newLen);
+        }
+        return;
+    } else if (unlikely(encoder4 >= ENCODER_ARP_SWING_GROOVE && encoder4 <= ENCODER_ARP_SWING_HUMN)) {
+        int grooveIdx = 0, humanize = 0;
+        getArpSwingParams(synthState_->params, &grooveIdx, &humanize);
+        int oldVal = 0;
+        int newVal = 0;
+        if (encoder4 == ENCODER_ARP_SWING_GROOVE) {
+            oldVal = grooveIdx;
+            grooveIdx += ticks;
+            if (grooveIdx < 0) grooveIdx = 0; else if (grooveIdx >= ARP_SWING_GROOVE_COUNT) grooveIdx = ARP_SWING_GROOVE_COUNT - 1;
+            newVal = grooveIdx;
         } else {
-            bpmToSet = lfoFreqPreviousValue[3 + stepButtonState];
-            // User arrive in Ext/Int area with BPM encoder ?
-            if (ticks < 0 && bpmToSet > 240.5f) {
-                bpmToSet = 240.0f;
-            } else if (ticks > 0 && bpmToSet < 240.5f) {
-                bpmToSet = 241.0f;
-            }
+            oldVal = humanize;
+            humanize += ticks;
+            if (humanize < 0) humanize = 0; else if (humanize > 100) humanize = 100;
+            newVal = humanize;
         }
-        lfoFreqPreviousValue[3 + stepButtonState] = ((float*) synthState_->params)[num];
-
-        if (ticks > 0) {
-            ticks = 50;
-            ((float*) synthState_->params)[num] = bpmToSet -  ticks;
-        } else {
-            ticks = -240;
-            ((float*) synthState_->params)[num] = bpmToSet -  ticks;
+        if (oldVal != newVal) {
+            setArpSwingParams(synthState_->params, grooveIdx, humanize);
+            synthState_->propagateNewParamValue(currentTimbre_, ROW_NONE, encoder4, NULL, (float) oldVal, (float) newVal);
         }
+        return;
     } else {
         num = encoder4 + row * NUMBER_OF_ENCODERS_PFM2;
         param = &(allParameterRows.row[row]->params[encoder4]);
@@ -3955,6 +4629,76 @@ void FMDisplayEditor::encoderTurnedPfm2(int row, int encoder4, int ticks, bool s
         float &value = ((float*) synthState_->params)[num];
         oldValue = value;
 
+        if (row == ROW_LFOPHASES && encoder4 >= ENCODER_LFO_PHASE1 && encoder4 <= ENCODER_LFO_PHASE3) {
+            auto delayStep = [](float delaySeconds) {
+                if (delaySeconds < 0.050f) return 0.001f;
+                if (delaySeconds < 0.100f) return 0.002f;
+                if (delaySeconds < 0.200f) return 0.005f;
+                if (delaySeconds < 1.000f) return 0.010f;
+                if (delaySeconds < 2.000f) return 0.020f;
+                if (delaySeconds < 3.000f) return 0.025f;
+                return 0.050f;
+            };
+
+            int direction = ticks > 0 ? 1 : (ticks < 0 ? -1 : 0);
+            int steps = ticks > 0 ? ticks : -ticks;
+
+            for (int s = 0; s < steps; s++) {
+                if (direction > 0) {
+                    if (value < 0.0f) {
+                        float delay = -value;
+                        delay -= delayStep(delay);
+                        if (delay < 0.0005f) {
+                            value = 0.0f;
+                        } else {
+                            float quantStep = delayStep(delay);
+                            int q = (int)(delay / quantStep + 0.5f);
+                            value = -(float)q * quantStep;
+                        }
+                    } else {
+                        value += param->incValue;
+                        if (value > param->maxValue) {
+                            value = param->maxValue;
+                        }
+                    }
+                } else if (direction < 0) {
+                    if (value <= 0.0f) {
+                        float origValue = value;
+                        float delay = -value;
+                        delay += delayStep(delay);
+                        if (delay > 4.0f) {
+                            delay = 4.0f;
+                        }
+                        float quantStep = delayStep(delay);
+                        int q = (int)(delay / quantStep + 0.5f);
+                        float newValue = -(float)q * quantStep;
+                        // Guard: float32 can quantize 20*0.005 back below 0.100,
+                        // making delayStep return 0.002 forever.  Force forward.
+                        if (newValue >= origValue) {
+                            newValue = -(float)(q + 1) * quantStep;
+                        }
+                        if (newValue < -4.0f) {
+                            newValue = -4.0f;
+                        }
+                        value = newValue;
+                    } else {
+                        value -= param->incValue;
+                        if (value < 0.0f) {
+                            value = -0.001f;
+                        }
+                    }
+                }
+            }
+
+            newValue = value;
+            if (newValue > param->maxValue) {
+                newValue = param->maxValue;
+            }
+            if (newValue < param->minValue) {
+                newValue = param->minValue;
+            }
+            value = newValue;
+        } else {
         float inc = param->incValue;
 
         // Slow down LFO frequency
@@ -3974,6 +4718,7 @@ void FMDisplayEditor::encoderTurnedPfm2(int row, int encoder4, int ticks, bool s
             newValue = param->minValue;
         }
         value = newValue;
+        }
     } else {
         float *value = &((float*) synthState_->params)[num];
         newValue = oldValue = (*value);
@@ -4164,7 +4909,7 @@ void FMDisplayEditor::buttonPressed(int button) {
 }
 
 
-void FMDisplayEditor::displayPopup(TFT_COLOR color, char* text, uint8_t length) {
+void FMDisplayEditor::displayPopup(TFT_COLOR color, const char* text, uint8_t length) {
     tft_->fillArea(60, 66, 120, 36, color);
     tft_->fillArea(62, 68, 116, 32, COLOR_BLACK);
     tft_->setCharBackgroundColor(COLOR_BLACK);
@@ -4293,7 +5038,9 @@ bool FMDisplayEditor::isInModulatorPage(uint8_t pageNumber) {
 void FMDisplayEditor::refreshOscillatorOperatorShape() {
     int op = synthState_->fullState.operatorNumber;
     OscillatorParams *oscillatorParams = &synthState_->params->osc1;
+    OperatorPhaseRowParams *phaseParams = &synthState_->params->phaseOp1;
 
+    tft_->oscilloBgSetOperatorPhase(phaseParams[op].phase, phaseParams[op].unused1);
     tft_->oscilloBgActionOperatorShape((int) oscillatorParams[op].shape);
 }
 
@@ -4318,10 +5065,11 @@ void FMDisplayEditor::refreshLfoOscillator() {
     uint8_t lfoNumber = synthState_->fullState.buttonState[page->buttonId];
 
     LfoParams *lfoParam = &synthState_->params->lfoOsc1;
+    float *lfoSyncModes = &synthState_->params->lfoSyncModes.lfo1;
     float *lfoPhase = (float*) &synthState_->params->lfoPhases;
 
     tft_->oscilloBgSetLfo(lfoParam[lfoNumber].shape, lfoParam[lfoNumber].freq, lfoParam[lfoNumber].keybRamp,
-        lfoParam[lfoNumber].bias, lfoPhase[lfoNumber]);
+        lfoSyncModes[lfoNumber], lfoParam[lfoNumber].bias, lfoPhase[lfoNumber]);
     tft_->oscilloBgActionLfo();
 }
 
@@ -4334,15 +5082,21 @@ void FMDisplayEditor::refreshLfoEnv() {
     }
     uint8_t envNumber = synthState_->fullState.buttonState[page->buttonId];
 
+    LfoEnvCurveParams *lfoCurves = &synthState_->params->lfoEnvCurves;
+
     if (envNumber == 0) {
         EnvelopeLfoParams *envParam = &synthState_->params->lfoEnv1;
         tft_->oscilloBgSetLfoEnvelope(envParam->attack, envParam->decay, 1.0f, envParam->release, 1.0f,
-            envParam->sustain, envParam->sustain, 0.0f);
+            envParam->sustain, envParam->sustain, 0.0f,
+            (int8_t) lfoCurves->env1AtkCurve, (int8_t) lfoCurves->env1RelCurve,
+            CURVE_TYPE_LIN, (int8_t) lfoCurves->env1RelCurve);
         tft_->oscilloBgActionEnvelope();
     } else if (envNumber == 1) {
         Envelope2LfoParams *envParam = &synthState_->params->lfoEnv2;
         tft_->oscilloBgSetLfoEnvelope(envParam->silence, envParam->attack, envParam->decay, 0.0f, 0.0f, 1.0f, 0.0f,
-            0.0f);
+            0.0f,
+            CURVE_TYPE_LIN, (int8_t) lfoCurves->env2AtkCurve,
+            (int8_t) lfoCurves->env2RelCurve, CURVE_TYPE_LIN);
         tft_->oscilloBgActionEnvelope();
     }
 

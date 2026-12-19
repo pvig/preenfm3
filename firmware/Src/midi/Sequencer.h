@@ -36,10 +36,21 @@ class FMDisplaySequencer;
 
 enum SEQ_VERSION {
     SEQ_VERSION1 = 1,
-    SEQ_VERSION2
+    SEQ_VERSION2,
+    SEQ_VERSION3
 };
 
-#define SEQ_CURRENT_VERSION SEQ_VERSION2
+#define SEQ_CURRENT_VERSION SEQ_VERSION3
+
+#define SEQ_SUB_COUNT          6
+#define SEQ_SCENE_COUNT        4
+#define SEQ_SPEED_COUNT        7   // 0=/32, 1=/16, 2=/8, 3=/4, 4=/2, 5=x1, 6=x2
+#define SEQ_SPEED_NORMAL       5u  // x1
+#define SEQ_STEP_SUB_BASE    128u  // values[3] = 128..133 encodes Hyperstep Sub1..Sub6 (values[2] = 64 + transpose)
+#define SEQ_SUB_TRANSP_ZERO   64u
+#define SEQ_SCALE_COUNT       10   // 0=Chrom, 1=Maj, 2=Min, 3=Dor, 4=Phr, 5=Lyd, 6=Mix, 7=HMin, 8=PMin, 9=PMaj
+#define SEQ_CC_VOICE_ROLE    126u  // Internal discrete Motion CC for Voice Role (cptPart 0..CPT_PART_COUNT-1)
+#define SEQ_CC_VOICE_RULE    127u  // Internal discrete Motion CC for Voice Rule (cptRule 0..CPT_RULE_COUNT-1)
 
 enum SeqMidiActionType {
     SEQ_ACTION_NONE = 0,
@@ -49,13 +60,15 @@ enum SeqMidiActionType {
 };
 
 
+#define SEQ_MOTION_CURVE_HOLD ((int8_t)-128)
+
 struct SeqMidiAction {
     uint16_t when; // 2 bits measure + 2 bits beat + 8 bits
     uint16_t nextIndex;
     uint8_t actionType;
     uint8_t param1;
     uint8_t param2;
-    uint8_t unused; // It takes memory even if it does not exist
+    int8_t curve; // For SEQ_ACTION_CC: -128 = HOLD/STEP, 0 = linear, -127..-1 = log, +1..+127 = exp
 };
 
 /**
@@ -89,11 +102,11 @@ public:
 
     void setNewSeqValueFromMidi(uint8_t timbre, uint8_t seqValue, uint8_t newValue);
 
-    void rewind() {
-        millisTimer_ = 0;
-        current16bitTimer_ = 0;
-        midiClockTimer_ = 0;
-    }
+    void rewind();
+    void requestResync();
+    void requestBarResync();
+    bool isBarResyncPending() const;
+    void requestTrackResync(uint8_t instrument);
 
     void reset(bool synthNoteOff);
     void clear(uint8_t instrument);
@@ -107,8 +120,19 @@ public:
 
     void mainSequencerTic(uint16_t counter);
     void insertNote(uint8_t instrument, uint8_t note, uint8_t velocity);
+    void insertCC(uint8_t instrument, uint8_t cc, uint8_t value);
+    bool isMotionRecording(uint8_t instrument) const {
+        return running_ && !stepMode_ && precount_ <= 0.0f && recording_[instrument];
+    }
+    bool hasMotion(uint8_t instrument, uint8_t ccFilter = 0xFF) const;
+    bool isMotionCapturing(uint8_t instrument) const;
+    void clearCC(uint8_t instrument, uint8_t ccFilter = 0xFF);
+    uint8_t getModWheelTargetCC() const;
+    void setModWheelTargetCC(uint8_t cc);
     void changeCurrentNote(int instrument, int stepCursor, int stepSize, int ticks);
     void changeCurrentVelocity(int instrument, int stepCursor, int stepSize, int ticks);
+    void changeStepNoteSlot(int instrument, int subIdx, int stepCursor, int stepSize, int noteSlot, int ticks);
+    void changeStepVelocity(int instrument, int subIdx, int stepCursor, int stepSize, int ticks);
     uint64_t getStepData(int instrument, int stepCursor);
 
     bool isMuted(uint8_t instrument) {
@@ -117,7 +141,15 @@ public:
     void setMuted(uint8_t instrument, bool mute);
 
     void toggleMuted(uint8_t instrument);
+    int8_t getTranspose(uint8_t instrument) const {
+        return transpose_[instrument];
+    }
     void setTranspose(uint8_t instrument, int16_t newValue);
+
+    bool isKeyTranspose(uint8_t instrument) const;
+    void setKeyTranspose(uint8_t instrument, bool enable);
+    void toggleKeyTranspose(uint8_t instrument);
+    bool handleKeyTransposeNote(uint8_t instrument, uint8_t note, bool isNoteOn);
 
     bool isRecording(uint8_t instrument) {
         return recording_[instrument];
@@ -138,6 +170,8 @@ public:
     	int seqNumber = instrumentStepSeq_[instrument];
         return stepActivated_[seqNumber];
     }
+    bool isTrackSounding(uint8_t instrument) const;
+    uint8_t getTrackPhaseWidth(uint8_t instrument, uint8_t maxWidth) const;
 
     float getPrecount() {
         return precount_;
@@ -151,15 +185,73 @@ public:
     uint8_t getTempo() {
         return tempo_;
     }
-    uint8_t getMemory() {
-        return 100.0f * ((float)lastFreeAction_) * SEQ_ACTION_SIZE_INV;
-    }
+    uint8_t getMemory();
 
     uint8_t getNumberOfBars(int instrument) {
         return (instrumentTimerMask_[instrument] >> (BITS_PER_BEAT + 2)) + 1;
     }
 
     void setNumberOfBars(int instrument, uint8_t bars);
+
+    uint8_t getNoteSteps(int instrument) const {
+        uint16_t steps = (uint16_t) ((instrumentTimerMask_[instrument] + 1u) >> 6);
+        return (steps < 1u) ? 1u : ((steps > 64u) ? 64u : (uint8_t) steps);
+    }
+    void setNoteSteps(int instrument, uint8_t steps);
+
+    // 0 = Sync (follows NoteSteps), 1..64 = independent 16th-note loop length for CC motion
+    uint8_t getMotionSteps(int instrument) const;
+    void setMotionSteps(int instrument, uint8_t steps);
+
+    // Per-track clock dividers: NoteDiv = 1..32 (/1../32), MotionDiv = 0 (Sync to NoteDiv) or 1..32
+    uint8_t getNoteClockDiv(int instrument) const;
+    void setNoteClockDiv(int instrument, uint8_t div);
+    uint8_t getMotionClockDiv(int instrument) const;
+    void setMotionClockDiv(int instrument, uint8_t div);
+
+    // Hypersteps (Sub 1..6 backed by stepNotes[6..11]) & Global Scale Quantizer
+    uint8_t getSubSteps(int subIdx) const;
+    void setSubSteps(int subIdx, uint8_t steps);
+    uint8_t getSubClockDiv(int subIdx) const;
+    void setSubClockDiv(int subIdx, uint8_t div);
+    StepSeqValue* subGetSequence(int subIdx);
+    uint64_t getSubStepData(int subIdx, int stepCursor);
+    bool subRecordNotes(int subIdx, int stepCursor, int stepSize);
+    void subClearPart(int subIdx, int stepCursor, int stepSize);
+    void subClearAll(int subIdx);
+    void subChangeCurrentNote(int subIdx, int stepCursor, int stepSize, int ticks);
+    void subChangeCurrentVelocity(int subIdx, int stepCursor, int stepSize, int ticks);
+
+    uint8_t getScaleRoot() const;
+    void setScaleRoot(uint8_t root);
+    uint8_t getScaleType() const;
+    void setScaleType(uint8_t type);
+    uint8_t getGlobalScalePacked() const;
+    void setGlobalScalePacked(uint8_t packed);
+    bool isTrackHarmFollow(uint8_t instrument) const;
+    void setTrackHarmFollow(uint8_t instrument, bool enable);
+    bool isTrackSceneFollow(uint8_t instrument) const;
+    void setTrackSceneFollow(uint8_t instrument, bool enable);
+
+    // Global performance modifiers & scenes (0 bytes DTCMRAM — stored in .ram_d3)
+    int8_t  getGlobalTranspose() const;
+    void    setGlobalTranspose(int8_t trp);
+    uint8_t getGlobalSwing() const;
+    void    setGlobalSwing(uint8_t swingPct);
+    uint8_t getGlobalVelPct() const;     // 25..150 (%)
+    void    setGlobalVelPct(uint8_t velPct);
+    uint8_t getGlobalTempoRatio() const; // 0=/8, 1=/4, 2=/2, 3=x1, 4=x2
+    void    setGlobalTempoRatio(uint8_t ratio);
+
+    uint8_t getActiveScene() const;      // 0..3 or 0xFF
+    uint8_t getPendingScene() const;     // 0..3 or 0xFF
+    uint8_t getSceneSyncMode() const;    // 0=Imm, 1=Beat, 2=Bar
+    void    setSceneSyncMode(uint8_t mode);
+    bool    isSceneValid(uint8_t idx) const;
+    void    getSceneParams(uint8_t idx, uint8_t &scalePacked, int8_t &trp, uint8_t &swing, uint8_t &velPct, uint8_t &tempoRatio, uint8_t &muteMask) const;
+    void    storeCurrentToScene(uint8_t idx);
+    void    copyScene(uint8_t srcIdx, uint8_t dstIdx);
+    void    recallScene(uint8_t idx, bool fromMidi = false);
 
     bool isExternalClockEnabled() {
         return externalClock_;
@@ -169,8 +261,15 @@ public:
 
     void setStepMode(bool stepMode) {
         cleanCurrentState();
+        if (!stepMode) {
+            setLiveStepRecording(0, false);
+        }
         this->stepMode_ = stepMode;
     }
+    bool isLiveStepRecording() const;
+    void setLiveStepRecording(uint8_t instrument, bool enable);
+    uint8_t getLivePlayheadIndex(uint8_t instrument) const;
+    bool consumeLiveStepDirty();
     void stepClearAll(int instrument);
     bool stepRecordNotes(int instrument, int stepCursor, int stepSize);
     void stepClearPart(int instrument, int stepCursor, int stepSize);
@@ -180,7 +279,7 @@ public:
         return sequenceName_;
     }
     void setSequenceName(const char* newName);
-    char* getSequenceNameInBuffer(char* buffer);
+    const char* getSequenceNameInBuffer(char* buffer);
     uint8_t getInstrumentStepSeq(int instrument) {
     	return instrumentStepSeq_[instrument];
     }
@@ -195,9 +294,48 @@ public:
 
 private:
     void processActionBetwen(int instrument, uint16_t startTimer, uint16_t endTimer);
+    void processStepTrack(int instrument, uint16_t endTimer);
+    void writeLiveStepCell(int instrument, uint8_t recIdx);
+    void processSubTrack(int instrument);
+    void emitTrackNoteOff(uint8_t instrument);
+    void emitStepCellNotes(int instrument, const StepSeqValue &cell, int8_t extraTrp);
+    uint8_t applyTrackPitch(uint8_t instrument, uint8_t rawNote, int8_t extraTrp) const;
+    void processNotesTrack(int instrument, uint16_t startTimer, uint16_t endTimer);
     void resyncNextAction(int instrument, uint16_t newInstrumentTimer);
+    // Vector Motion Recording & Polymetric Loops (implemented in SequencerMotion.cpp, 0 bytes DTCMRAM)
+    void initMotionState();
+    void resetMotionState();
+    void resetMotionInstrument(uint8_t instrument, bool releaseSustain);
+    void onSequencerRewind();
+    void markMotionCursorsOutOfSync();
+    void advancePolymetricTick(uint16_t deltaTicks);
+    uint16_t getNoteTimerNow(uint8_t instrument) const;
+    uint16_t getMotionTimerLen(uint8_t instrument) const;
+    uint16_t getMotionTimerNow(uint8_t instrument) const;
+    void processMotionTrack(uint8_t instrument);
+    void onMotionActionTriggered(uint8_t instrument, uint16_t actionIdx);
+    void tickMotionPlayback();
+    void flushMotionRecorders(bool forceAll);
+    // Intrusive O(1) free-list action pool (implemented in SequencerMotion.cpp)
+    void resetActionPool();
+    void rebuildActionFreeList();
+    uint16_t allocActionSlot();
+    void freeActionSlot(uint16_t idx);
+    uint16_t insertOrderedAction(uint8_t instrument, uint16_t when, uint8_t actionType, uint8_t param1, uint8_t param2, int8_t curve);
+    void eraseCCInWindow(uint8_t instrument, uint8_t cc, uint16_t startWhen, uint16_t endWhen, uint16_t keepActionIdx);
+    uint16_t getInstrumentTimerLen(int instrument) const {
+        return (uint16_t) (instrumentTimerMask_[instrument] + 1u);
+    }
     void loadStateVersion1(uint8_t* buffer);
     void loadStateVersion2(uint8_t* buffer);
+    void loadStateVersion3(uint8_t* buffer);
+    void applySceneNow(uint8_t idx, bool synthOnly = false);
+    bool recordNotesToSlot(int seqSlot, int uidIdx, bool isSub, int stepCursor, int stepSize);
+    void clearPartInSlot(int seqSlot, int uidIdx, int stepCursor, int stepSize);
+    bool createNewNoteIfNeededInSlot(int seqSlot, int uidIdx, int stepCursor, int stepSize);
+    bool createDefaultNoteIfEmptyInSlot(int seqSlot, int uidIdx, bool isSub, int stepCursor, int stepSize, uint8_t defaultNote);
+    void shiftSlotNotes(int seqSlot, int uidIdx, int stepCursor, int stepSize, int ticks);
+    void shiftSlotVelocity(int seqSlot, int uidIdx, int stepCursor, int stepSize, int ticks);
     bool createNewNoteIfNeeded(int instrument, int stepCursor, int stepSize);
     bool createNewNoteIfEmpty(int instrument, int stepCursor, int stepSize);
     char sequenceName_[13];

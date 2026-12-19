@@ -29,7 +29,7 @@
 
 
 const char* outDisplay[] = { "1", "1-2", "  2", "3", "3-4", "  4", "5", "5-6", "  6" };
-const char* compDisplay[]= { "Off", "Slow", "Medium", "Fast"};
+const char* compDisplay[]= { "Off", "Glue", "Punch", "Tube", "Limit", "Drive", "Fuzz" };
 const char* enableNames[] = { "Off", "On" };
 const char* levelMeterWhere[] = { "Off", "Mix", "All" };
 const char* scalaMapNames[] = { "Keybrd", "Continu" };
@@ -86,8 +86,8 @@ const struct Pfm3MixerButton volumeButton = {
 };
 
 const struct Pfm3MixerButtonState compButtonState = {
-      "Compressor", MIXER_VALUE_COMPRESSOR,
-        {0, 3, 4, DISPLAY_TYPE_STRINGS, compDisplay }
+      "Dynamics", MIXER_VALUE_COMPRESSOR,
+        {0, 6, 7, DISPLAY_TYPE_STRINGS, compDisplay }
 };
 
 
@@ -99,8 +99,8 @@ const struct Pfm3MixerButtonState outButtonState = {
 
 const struct Pfm3MixerButton outButton = {
   "Out",
-  1,
-  { &outButtonState  }
+  2,
+  { &outButtonState, &compButtonState }
 };
 
 const struct Pfm3MixerButtonState voiceButtonState = {
@@ -108,10 +108,30 @@ const struct Pfm3MixerButtonState voiceButtonState = {
         {0, 16, 17, DISPLAY_TYPE_INT, nullNames}
 };
 
+const char* cptPartDisplay[] = {
+    "All", "Bass", "Tenor", "Alto", "Soprano", "Inner", "Outer",
+    "Upper", "Lower", "Even", "Odd", "Above", "Divisi", "Rise", "Fall"
+};
+
+const struct Pfm3MixerButtonState cptPartButtonState = {
+      "Voice role", MIXER_VALUE_CPT_PART,
+        {0, CPT_PART_COUNT - 1, CPT_PART_COUNT, DISPLAY_TYPE_STRINGS, cptPartDisplay}
+};
+
+const char* cptRuleDisplay[] = {
+    "All", "Cascd", "Canon1", "Canon2", "Mirror", "Retro",
+    "Smooth", "Soft", "Acnt"
+};
+
+const struct Pfm3MixerButtonState cptRuleButtonState = {
+      "Voice rule", MIXER_VALUE_CPT_RULE,
+        {0, CPT_RULE_COUNT - 1, CPT_RULE_COUNT, DISPLAY_TYPE_STRINGS, cptRuleDisplay}
+};
+
 const struct Pfm3MixerButton voiceButton = {
   "Voices",
-  2,
-  { &voiceButtonState, &compButtonState }
+  3,
+  { &voiceButtonState, &cptPartButtonState, &cptRuleButtonState }
 };
 
 
@@ -295,6 +315,12 @@ void* FMDisplayMixer::getValuePointer(int valueType, int encoder) {
             break;
         case MIXER_VALUE_NUMBER_OF_VOICES:
             valueP = (void*) &synthState_->mixerState.instrumentState_[encoder].numberOfVoices;
+            break;
+        case MIXER_VALUE_CPT_PART:
+            valueP = (void*) &synthState_->mixerState.instrumentState_[encoder].cptPart;
+            break;
+        case MIXER_VALUE_CPT_RULE:
+            valueP = (void*) &synthState_->mixerState.instrumentState_[encoder].cptRule;
             break;
         case MIXER_VALUE_MIDI_CHANNEL:
             valueP = (void*) &synthState_->mixerState.instrumentState_[encoder].midiChannel;

@@ -22,17 +22,14 @@
 
 #define INV127 .00787401574803149606f
 #define INV16 .0625
-#define INV_BLOCK_SIZE (1.0f / BLOCK_SIZE)
 
 // Regular memory
 float midiNoteScale[2][NUMBER_OF_TIMBRES][128] __attribute__((section(".ram_d1")));
 float Timbre::unisonPhase[14] = { .37f, .11f, .495f, .53f, .03f, .19f, .89f, 0.23f, .71f, .19f, .31f, .43f, .59f, .97f };
 float Timbre::delayBuffer[NUMBER_OF_TIMBRES][delayBufferSize] __attribute__ ((section(".ram_d2b")));
+static uint32_t timbreRenderedMask[NUMBER_OF_TIMBRES] __attribute__ ((section(".ram_d3")));
 
 #define CALLED_PER_SECOND (PREENFM_FREQUENCY / 32.0f)
-
-// Static to all 6 instrument
-uint32_t Timbre::voiceIndex_;
 
 enum ArpeggiatorDirection {
     ARPEGGIO_DIRECTION_UP = 0,
@@ -49,6 +46,16 @@ enum ArpeggiatorDirection {
     * SHIFT modes rotate and extend with transpose, e.g. UP: C-E-G -> E-G-C1 -> G-C1-E1 -> repeat
     */
     ARPEGGIO_DIRECTION_SHIFT_UP, ARPEGGIO_DIRECTION_SHIFT_DOWN, ARPEGGIO_DIRECTION_SHIFT_UP_DOWN,
+    ARPEGGIO_DIRECTION_DOWN_UP,
+    ARPEGGIO_DIRECTION_UP_DOWN_INC,
+    ARPEGGIO_DIRECTION_CONVERGE,
+    ARPEGGIO_DIRECTION_DIVERGE,
+    ARPEGGIO_DIRECTION_THUMB,
+    ARPEGGIO_DIRECTION_PINKY,
+    ARPEGGIO_DIRECTION_RANDOM_WALK,
+    ARPEGGIO_DIRECTION_STRIDE,
+    ARPEGGIO_DIRECTION_LEAP,
+    ARPEGGIO_DIRECTION_OCTAVE_NOTE,
 
     ARPEGGIO_DIRECTION_COUNT
 };
@@ -60,6 +67,7 @@ inline static int __getDirection( int _direction ) {
     case ARPEGGIO_DIRECTION_DOWN:
     case ARPEGGIO_DIRECTION_ROTATE_DOWN:
     case ARPEGGIO_DIRECTION_SHIFT_DOWN:
+    case ARPEGGIO_DIRECTION_DOWN_UP:
         return -1;
     default:
         return 1;
@@ -71,6 +79,8 @@ inline static int __canChangeDir( int _direction ) {
     case ARPEGGIO_DIRECTION_UP_DOWN:
     case ARPEGGIO_DIRECTION_ROTATE_UP_DOWN:
     case ARPEGGIO_DIRECTION_SHIFT_UP_DOWN:
+    case ARPEGGIO_DIRECTION_DOWN_UP:
+    case ARPEGGIO_DIRECTION_UP_DOWN_INC:
         return 1;
     default:
         return 0;
@@ -88,21 +98,22 @@ inline static int __canTranspose( int _direction ) {
     }
 }
 
-enum NewNoteType {
-    NEW_NOTE_FREE = 0,
-    NEW_NOTE_RELEASE,
-    NEW_NOTE_OLD,
-    NEW_NOTE_NONE
+arp_pattern_t lut_res_arpeggiator_patterns[ ARPEGGIATOR_PRESET_PATTERN_COUNT ]  = {
+  ARP_PATTERN_ACCENT(21845, 0x1041), ARP_PATTERN_ACCENT(62965, 0x50a1), ARP_PATTERN_ACCENT(46517, 0x1081), ARP_PATTERN_ACCENT(54741, 0x4141),
+  ARP_PATTERN_ACCENT(43861, 0x0841), ARP_PATTERN_ACCENT(22869, 0x1041), ARP_PATTERN_ACCENT(38293, 0x1081), ARP_PATTERN_ACCENT(2313,  0x0101),
+  ARP_PATTERN_ACCENT(37449, 0x0201), ARP_PATTERN_ACCENT(21065, 0x0201), ARP_PATTERN_ACCENT(18761, 0x0101), ARP_PATTERN_ACCENT(54553, 0x4101),
+  ARP_PATTERN_ACCENT(27499, 0x0841), ARP_PATTERN_ACCENT(23387, 0x1111), ARP_PATTERN_ACCENT(30583, 0x1111), ARP_PATTERN_ACCENT(28087, 0x2111),
+  ARP_PATTERN_ACCENT(22359, 0x0441), ARP_PATTERN_ACCENT(28527, 0x2449), ARP_PATTERN_ACCENT(30431, 0x2449), ARP_PATTERN_ACCENT(43281, 0x0801),
+  ARP_PATTERN_ACCENT(28609, 0x0901), ARP_PATTERN_ACCENT(53505, 0x4001)
 };
 
-
-arp_pattern_t lut_res_arpeggiator_patterns[ ARPEGGIATOR_PRESET_PATTERN_COUNT ]  = {
-  ARP_PATTERN(21845), ARP_PATTERN(62965), ARP_PATTERN(46517), ARP_PATTERN(54741),
-  ARP_PATTERN(43861), ARP_PATTERN(22869), ARP_PATTERN(38293), ARP_PATTERN(2313),
-  ARP_PATTERN(37449), ARP_PATTERN(21065), ARP_PATTERN(18761), ARP_PATTERN(54553),
-  ARP_PATTERN(27499), ARP_PATTERN(23387), ARP_PATTERN(30583), ARP_PATTERN(28087),
-  ARP_PATTERN(22359), ARP_PATTERN(28527), ARP_PATTERN(30431), ARP_PATTERN(43281),
-  ARP_PATTERN(28609), ARP_PATTERN(53505)
+const uint16_t lut_res_arpeggiator_ties[ ARPEGGIATOR_PRESET_PATTERN_COUNT ] = {
+  0x0041, 0x0001, 0x0001, 0x0101,
+  0x0041, 0x0041, 0x1001, 0x0001,
+  0x0001, 0x0001, 0x0001, 0x0101,
+  0x0840, 0x1010, 0x0444, 0x0100,
+  0x0440, 0x0048, 0x0400, 0x0001,
+  0x0801, 0x0001
 };
 
 uint16_t Timbre::getArpeggiatorPattern() const
@@ -114,13 +125,88 @@ uint16_t Timbre::getArpeggiatorPattern() const
     return ARP_PATTERN_GETMASK( params_.engineArpUserPatterns.patterns[ pattern - ARPEGGIATOR_PRESET_PATTERN_COUNT ] );
 }
 
+void Timbre::updateArpPresetCache(int pattern) const
+{
+  int seed = getArpEuclideanSeed(&params_);
+  if (arpPresetCachePattern_ != (uint8_t)pattern || arpPresetCacheSeed_ != (uint8_t)seed) {
+    computeArpPresetMasks(
+        ARP_PATTERN_GETMASK(lut_res_arpeggiator_patterns[pattern]),
+        ARP_PATTERN_GETACCENT(lut_res_arpeggiator_patterns[pattern]),
+        lut_res_arpeggiator_ties[pattern],
+        seed,
+        &arpPresetCacheAcc_, &arpPresetCacheTie_, &arpPresetCacheOct_, &arpPresetCacheRt_,
+        &arpPresetCacheOctDown_, &arpPresetCacheDyad_, &arpPresetCacheChord_, &arpPresetCacheSlap_);
+    arpPresetCachePattern_ = (uint8_t)pattern;
+    arpPresetCacheSeed_ = (uint8_t)seed;
+  }
+}
+
+uint16_t Timbre::getArpeggiatorAccentMask() const
+{
+  const int pattern = (int)params_.engineArp2.pattern;
+  if (pattern < ARPEGGIATOR_PRESET_PATTERN_COUNT) {
+    updateArpPresetCache(pattern);
+    return arpPresetCacheAcc_;
+  }
+  return ARP_PATTERN_GETACCENT(params_.engineArpUserPatterns.patterns[pattern - ARPEGGIATOR_PRESET_PATTERN_COUNT]);
+}
+
+int Timbre::getArpeggiatorPatternLength() const
+{
+  const int pattern = (int)params_.engineArp2.pattern;
+  if (pattern < ARPEGGIATOR_PRESET_PATTERN_COUNT) {
+    return getArpPresetLength(getArpEuclideanSeed(&params_));
+  }
+  return getArpUserPatternLength(&params_, pattern - ARPEGGIATOR_PRESET_PATTERN_COUNT);
+}
+
+int Timbre::getArpeggiatorStepMode() const
+{
+  const int pattern = (int)params_.engineArp2.pattern;
+  if (bitmask_ == 0) {
+    return ARP_STEP_MODE_NORM;
+  }
+  if (pattern < ARPEGGIATOR_PRESET_PATTERN_COUNT) {
+    updateArpPresetCache(pattern);
+    if ((bitmask_ & arpPresetCacheTie_) != 0) {
+      return ARP_STEP_MODE_TIE;
+    }
+    if ((bitmask_ & arpPresetCacheOct_) != 0) {
+      return ARP_STEP_MODE_OCT_UP;
+    }
+    if ((bitmask_ & arpPresetCacheRt_) != 0) {
+      return ARP_STEP_MODE_RATCHET2;
+    }
+    if ((bitmask_ & arpPresetCacheOctDown_) != 0) {
+      return ARP_STEP_MODE_OCT_DOWN;
+    }
+    if ((bitmask_ & arpPresetCacheDyad_) != 0) {
+      return ARP_STEP_MODE_DYAD;
+    }
+    if ((bitmask_ & arpPresetCacheChord_) != 0) {
+      return ARP_STEP_MODE_CHORD;
+    }
+    if ((bitmask_ & arpPresetCacheSlap_) != 0) {
+      return ARP_STEP_MODE_SLAP;
+    }
+    return ARP_STEP_MODE_NORM;
+  }
+  int step = 0;
+  uint16_t m = bitmask_;
+  while ((m & 1u) == 0 && step < 15) {
+    m >>= 1;
+    step++;
+  }
+  return getArpUserStepMode(&params_, pattern - ARPEGGIATOR_PRESET_PATTERN_COUNT, step);
+}
+
 const uint8_t midi_clock_tick_per_step[17]  = {
   192, 144, 96, 72, 64, 48, 36, 32, 24, 16, 12, 8, 6, 4, 3, 2, 1
 };
 
 extern float noise[32];
 
-float panTable[]  = {
+const float panTable[]  = {
         0.0000, 0.0007, 0.0020, 0.0036, 0.0055, 0.0077, 0.0101, 0.0128, 0.0156, 0.0186,
         0.0218, 0.0252, 0.0287, 0.0324, 0.0362, 0.0401, 0.0442, 0.0484, 0.0527, 0.0572,
         0.0618, 0.0665, 0.0713, 0.0762, 0.0812, 0.0863, 0.0915, 0.0969, 0.1023, 0.1078,
@@ -149,92 +235,10 @@ float panTable[]  = {
         1.0000, 1.0000, 1.0000, 1.0000, 1.0000, 1.0000, 1.0000
 } ;
 
-
-inline
-float modulo2(float readPos, int bufferLen) {
-    return unlikely(readPos < 0) ? readPos + bufferLen: readPos;
-}
-inline
-float modulo(float d, float max) {
-    return unlikely(d >= max) ? d - max : d;
-}
-inline
-float clamp(float d, float min, float max) {
-    const float t = unlikely(d < min) ? min : d;
-    return unlikely(t > max) ? max : t;
-}
-inline
-float sqrt3(const float x)
-{
-  union
-  {
-    int i;
-    float x;
-  } u;
-
-  u.x = x;
-  u.i = (1 << 29) + (u.i >> 1) - (1 << 22);
-  return u.x;
-}
-inline
-float foldAbs(float x) {
-    x *= 0.5f;
-    float f = (fabsf(x - roundf(x)));
-    return f + f;
-}
-inline
-float fold(float x4) {
-    return fabsf(x4 + 0.25f - roundf(x4 + 0.25f)) - 0.25f;
-}
-inline
-float sigmoid(float x)
-{
-    return x * (1.5f - 0.5f * x * x);
-}
-inline
-float sigmoidPos(float x)
-{
-    //x : 0 -> 1
-    return (sigmoid((x * 2) - 1) + 1) * 0.5f;
-}
-inline
-float tanh4(float x)
-{
-    return x / sqrt3(x * x + 1);
-}
-inline 
-float fastSin(float x) {
-    return 3.9961f * x * ( 1 - fabsf(x) );
-}
-inline 
-float hann(float x) {
-    float s = sqrt3(x * (1 - x));
-    return s + s;
-}
-// all pass params
-const float f1 = 0.0156f;
-const float apcoef1 = (1.0f - f1) / (1.0f + f1);
-const float f2 = (0.17f + f1);
-const float apcoef2 = (1.0f - f2) / (1.0f + f2);
-const float f3 = (0.17f + f2);
-const float apcoef3 = (1.0f - f3) / (1.0f + f3);
-const float f4 = (0.17f + f3);
-const float apcoef4 = (1.0f - f4) / (1.0f + f4);
-
-// delay sizes
-const float delayBufferSizeF       = delayBufferSize;
-const float delayBufferSize90      = delayBufferSize * 0.25f;
-const float delayBufferSize180     = delayBufferSize * 0.5f;
-const int delayBufferSizeM1   = delayBufferSize - 1;
-const int delayBufferSizeM4   = delayBufferSize - 4;
-const float delayBufferSizeInv = 1.0f / delayBufferSize;
-const int delayBufStereoSize = delayBufferSize * 0.5f;
-const int delayBufStereoSizeM1 = delayBufStereoSize - 1;
-const float delayBufStereoDiv4 = delayBufStereoSize * 0.25f;
-const float delayBufStereoSizeInv = 1.0f / delayBufStereoSize;
-
 Timbre::Timbre() {
 
+    initFx();
+    
     recomputeNext_ = true;
     currentGate_ = 0;
     sbMax_ = &sampleBlock_[64];
@@ -247,7 +251,41 @@ Timbre::Timbre() {
     running_ = 0;
     ignore_note_off_messages_ = 0;
     recording_ = 0;
+    extClockCounter_ = 0;
+    extBlocksPerTick_ = 31.25f;
+    arpRatchetSubBlocks_ = 0.0f;
+    arpRatchetGateBlocks_ = 0.0f;
+    arpRatchetTotalBlocks_ = 0.0f;
+    arpRatchetElapsedBlocks_ = 0.0f;
+    arpRatchetSubElapsed_ = 0.0f;
+    arpRatchetCount_ = 0;
+    arpRatchetVelocity_ = 0;
+    arpRatchetHitIndex_ = 0;
+    arpRatchetSubDiv_ = 1;
+    arpRatchetSign_ = 1;
+    arpRatchetGateOpen_ = false;
+    zeroFadeL_ = 0.0f;
+    zeroFadeR_ = 0.0f;
+    zeroFadeStepL_ = 0.0f;
+    zeroFadeStepR_ = 0.0f;
+    zeroFadeBlocks_ = 0;
+    arpRatchetActive_ = false;
+    arpStrumCount_ = 0;
+    arpPendingStepMode_ = ARP_STEP_MODE_NORM;
+    arpSwingStepScale_ = 1.0f;
+    arpPresetCachePattern_ = 0xFF;
+    arpPresetCacheSeed_ = 0xFF;
+    arpPresetCacheAcc_ = 0;
+    arpPresetCacheTie_ = 0;
+    arpPresetCacheOct_ = 0;
+    arpPresetCacheRt_ = 0;
+    arpPresetCacheOctDown_ = 0;
+    arpPresetCacheDyad_ = 0;
+    arpPresetCacheChord_ = 0;
+    arpPresetCacheSlap_ = 0;
     note_stack_.Init();
+    held_note_stack_.Init();
+    voice_allocator_.Init(0, VOICE_PRIORITY_LAST_KEY, voice_allocator_pool_, voice_allocator_lru_);
     event_scheduler_.Init();
     // Arpeggiator start
     Start();
@@ -268,12 +306,13 @@ void Timbre::init(SynthState *synthState, int timbreNumber) {
     env5_.init(&params_.env5Time, &params_.env5Level, 4, &params_.engine1.algo, &params_.env5Curve);
     env6_.init(&params_.env6Time, &params_.env6Level, 5, &params_.engine1.algo, &params_.env6Curve);
 
-    osc1_.init(synthState, &params_.osc1, OSC1_FREQ);
-    osc2_.init(synthState, &params_.osc2, OSC2_FREQ);
-    osc3_.init(synthState, &params_.osc3, OSC3_FREQ);
-    osc4_.init(synthState, &params_.osc4, OSC4_FREQ);
-    osc5_.init(synthState, &params_.osc5, OSC5_FREQ);
-    osc6_.init(synthState, &params_.osc6, OSC6_FREQ);
+    struct OperatorPhaseRowParams* phaseParamsBase = &params_.phaseOp1;
+    osc1_.init(synthState, &params_.osc1, phaseParamsBase, OSC1_FREQ);
+    osc2_.init(synthState, &params_.osc2, phaseParamsBase, OSC2_FREQ);
+    osc3_.init(synthState, &params_.osc3, phaseParamsBase, OSC3_FREQ);
+    osc4_.init(synthState, &params_.osc4, phaseParamsBase, OSC4_FREQ);
+    osc5_.init(synthState, &params_.osc5, phaseParamsBase, OSC5_FREQ);
+    osc6_.init(synthState, &params_.osc6, phaseParamsBase, OSC6_FREQ);
 
     timbreNumber_ = timbreNumber;
 
@@ -296,7 +335,9 @@ void Timbre::init(SynthState *synthState, int timbreNumber) {
     for (int s = 0; s < delayBufferSize; s++) {
         delayBuffer_[s] = 0;
     }
-   
+
+    initVoicingState();
+
 }
 
 void Timbre::setVoiceNumber(int v, int n) {
@@ -311,10 +352,18 @@ void Timbre::initVoicePointer(int n, Voice *voice) {
 }
 
 void Timbre::noteOn(char note, char velocity) {
+    onVoicingRawNoteOn((uint8_t) note, (uint8_t) velocity);
     if (params_.engineArp1.clock) {
         arpeggiatorNoteOn(note, velocity);
     } else {
-        preenNoteOn(note, velocity);
+        uint8_t midiNote = (uint8_t) note;
+        if (velocity > 0 && midiNote < 128 && numberOfVoices_ > 0
+                && mixerState_->instrumentState_[timbreNumber_].scaleFrequencies[midiNote] != 0.0f) {
+            held_note_stack_.NoteOn(midiNote, (uint8_t) velocity);
+        }
+        if (!onVoicingDirectNoteOn(note, velocity)) {
+            preenNoteOn(note, velocity);
+        }
     }
 }
 
@@ -322,7 +371,11 @@ void Timbre::noteOff(char note) {
     if (params_.engineArp1.clock) {
         arpeggiatorNoteOff(note);
     } else {
-        preenNoteOff(note);
+        uint8_t previousSize = held_note_stack_.size();
+        held_note_stack_.NoteOff((uint8_t) note);
+        if (!onVoicingDirectNoteOff(note)) {
+            preenNoteOff(note, held_note_stack_.size() != previousSize);
+        }
     }
 }
 
@@ -336,11 +389,11 @@ void Timbre::noteOnMPE(uint8_t channel, uint8_t note, uint8_t velocity)  {
     preenNoteOnUpdateMatrix(voiceToUse, note, velocity);
     float noteFrequency = mixerState_->instrumentState_[0].scaleFrequencies[(int) note];
 
-	if (voices_[voiceToUse]->isPlaying()) {
-        voices_[voiceToUse]->noteOnWithoutPop(note, noteFrequency, velocity, voiceIndex_++);
-	} else {
-        voices_[voiceToUse]->noteOn(note, noteFrequency, velocity, voiceIndex_++);
-	}
+    if (voices_[voiceToUse]->isPlaying()) {
+        voices_[voiceToUse]->noteOnWithoutPop(note, noteFrequency, velocity);
+    } else {
+        voices_[voiceToUse]->noteOn(note, noteFrequency, velocity);
+    }
 }
 
 
@@ -357,128 +410,97 @@ void Timbre::noteOffMPE(uint8_t channel, uint8_t note, uint8_t velocityOff) {
 }
 
 
-void Timbre::preenNoteOn(char note, char velocity) {
+void Timbre::preenNoteOn(char note, char velocity, bool restored) {
     // NumberOfVoice = 0 or no mapping in scala frequencies
     if (unlikely(numberOfVoices_ == 0 || mixerState_->instrumentState_[timbreNumber_].scaleFrequencies[(int) note] == 0.0f)) {
         return;
     }
 
     note &= 0x7f;
-
-    int iNov = params_.engine1.playMode == PLAY_MODE_POLY ? (int) numberOfVoices_ : 1;
+    onVoicingVoiceNoteOn((uint8_t) note);
 
     // Frequency depends on the current instrument scale
     float noteFrequency = mixerState_->instrumentState_[timbreNumber_].scaleFrequencies[(int) note];
 
-    uint32_t indexMin = UINT32_MAX;
-    int voiceToUse = -1;
-
-    int newNoteType = NEW_NOTE_NONE;
-
-    for (int k = 0; k < iNov; k++) {
-        // voice number k of timbre
-        int n = voiceNumber_[k];
-
-        if (unlikely(voices_[n]->isNewNotePending())) {
-            continue;
+    if (params_.engine1.playMode == PLAY_MODE_POLY) {
+        uint8_t unavailable[MAX_NUMBER_OF_VOICES];
+        for (int k = 0; k < numberOfVoices_; ++k) {
+            unavailable[k] = voices_[voiceNumber_[k]]->isNewNotePending()
+                    && (voice_allocator_pool_[k] & 0x80);
         }
-
-        // same note = priority 1 : take the voice immediatly
-        if (unlikely(voices_[n]->isPlaying() && voices_[n]->getNote() == note)) {
-            if (likely(params_.engine1.playMode != PLAY_MODE_UNISON)) {
-                preenNoteOnUpdateMatrix(n, note, velocity);
-                voices_[n]->noteOnWithoutPop(note, noteFrequency, velocity, voiceIndex_++);
-            } else {
-                // Unison !!
-                float noteFrequencyUnison = noteFrequency  + noteFrequency * params_.engine2.unisonDetune * .05f;
-                float noteFrequencyUnisonInc = noteFrequency * params_.engine2.unisonDetune * numberOfVoiceInverse_ * .1f;
-                for (int k = 0; k < numberOfVoices_; k++) {
-                    int n = voiceNumber_[k];
-                    preenNoteOnUpdateMatrix(n, note, velocity);
-                    voices_[n]->noteOnWithoutPop(note, noteFrequencyUnison, velocity, voiceIndex_++, unisonPhase[k]);
-                    noteFrequencyUnison += noteFrequencyUnisonInc;
-                }
-            }
-            lastPlayedNote_ = n;
-            // Just in case we tune Osc Freq/Ftune while playing the same note
-            lowerNoteFrequency = voices_[n]->getNoteRealFrequencyEstimation(noteFrequency);
-            return;
-        }
-
-        // unlikely because if it true, CPU is not full
-        if (unlikely(newNoteType > NEW_NOTE_FREE)) {
-            if (!voices_[n]->isPlaying()) {
-                voiceToUse = n;
-                newNoteType = NEW_NOTE_FREE;
-            } else if (voices_[n]->isReleased()) {
-                uint32_t indexVoice = voices_[n]->getIndex();
-                if (indexVoice < indexMin) {
-                    indexMin = indexVoice;
-                    voiceToUse = n;
-                    newNoteType = NEW_NOTE_RELEASE;
-                }
+        uint8_t voiceIndex = voice_allocator_.NoteOn((uint8_t) note, unavailable, restored);
+        if (voiceIndex == 0xff) {
+            voiceIndex = voice_allocator_.NoteOn((uint8_t) note, 0, restored);
+            if (voiceIndex == 0xff) {
+                return;
             }
         }
-    }
 
-    if (voiceToUse == -1) {
-        for (int k = 0; k < iNov; k++) {
-            // voice number k of timbre
-            int n = voiceNumber_[k];
-            unsigned int indexVoice = voices_[n]->getIndex();
-            if (indexVoice < indexMin && !voices_[n]->isNewNotePending()) {
-                newNoteType = NEW_NOTE_OLD;
-                indexMin = indexVoice;
-                voiceToUse = n;
-            }
-        }
-    }
-    // All voices in newnotepending state ?
-    if (voiceToUse != -1) {
-
-        if (likely(params_.engine1.playMode != PLAY_MODE_UNISON)) {
-            preenNoteOnUpdateMatrix(voiceToUse, note, velocity);
-
-            switch (newNoteType) {
-                case NEW_NOTE_FREE:
-                    voices_[voiceToUse]->noteOn(note, noteFrequency, velocity, voiceIndex_++);
-                    break;
-                case NEW_NOTE_OLD:
-                case NEW_NOTE_RELEASE:
-                    voices_[voiceToUse]->noteOnWithoutPop(note, noteFrequency, velocity, voiceIndex_++);
-                    break;
-            }
+        int voiceToUse = voiceNumber_[voiceIndex];
+        preenNoteOnUpdateMatrix(voiceToUse, note, velocity);
+        if (voices_[voiceToUse]->isPlaying()) {
+            voices_[voiceToUse]->noteOnWithoutPop(note, noteFrequency, velocity);
         } else {
-            // Unisons : we start all voices with different frequency
-            float noteFrequencyUnison = noteFrequency  + noteFrequency * params_.engine2.unisonDetune * .05f;
-            float noteFrequencyUnisonInc = noteFrequency * params_.engine2.unisonDetune * numberOfVoiceInverse_ * .1f;
-
-            for (int k = 0; k < numberOfVoices_; k++) {
-                int n = voiceNumber_[k];
-
-                preenNoteOnUpdateMatrix(n, note, velocity);
-
-                switch (newNoteType) {
-                    case NEW_NOTE_FREE:
-                        voices_[n]->noteOn(note, noteFrequencyUnison, velocity, voiceIndex_++, unisonPhase[k]);
-                        break;
-                    case NEW_NOTE_OLD:
-                    case NEW_NOTE_RELEASE:
-                        voices_[n]->noteOnWithoutPop(note, noteFrequencyUnison, velocity, voiceIndex_++, unisonPhase[k]);
-                        break;
-                }
-                noteFrequencyUnison += noteFrequencyUnisonInc;
-            }
+            voices_[voiceToUse]->noteOn(note, noteFrequency, velocity);
+        }
+        if (isArpeggiatorActive() && voiceNumber_[0] >= 0 && voiceToUse != voiceNumber_[0]) {
+            voices_[voiceToUse]->syncStepSeqFrom(voices_[voiceNumber_[0]]);
         }
 
         lastPlayedNote_ = voiceToUse;
-        if (note <= lowerNote_ || lowerNoteReleased_ || iNov == 1) {
+        if (note <= lowerNote_ || lowerNoteReleased_) {
             lowerNote_ = note;
             lowerNoteReleased_ = false;
             lowerNoteFrequency = voices_[voiceToUse]->getNoteRealFrequencyEstimation(noteFrequency);
         }
-
+        return;
     }
+
+    int voiceToUse = voiceNumber_[0];
+    if (unlikely(voiceToUse == -1)) {
+        return;
+    }
+
+    uint8_t priorityMode = getVoicePriorityMode();
+    if (!restored && held_note_stack_.size() > 1
+            && (priorityMode == VOICE_PRIORITY_HIGH_KEY || priorityMode == VOICE_PRIORITY_LOW_KEY)
+            && voices_[voiceToUse]->isPlaying() && !voices_[voiceToUse]->isReleased()
+            && !voices_[voiceToUse]->isHoldedByPedal()) {
+        uint8_t playingNote = (uint8_t) voices_[voiceToUse]->getNote() & 0x7f;
+        uint8_t incomingNote = (uint8_t) note;
+        if ((priorityMode == VOICE_PRIORITY_HIGH_KEY && incomingNote < playingNote)
+                || (priorityMode == VOICE_PRIORITY_LOW_KEY && incomingNote > playingNote)) {
+            return;
+        }
+    }
+
+    bool isPlaying = voices_[voiceToUse]->isPlaying();
+    if (likely(params_.engine1.playMode != PLAY_MODE_UNISON)) {
+        preenNoteOnUpdateMatrix(voiceToUse, note, velocity);
+        if (isPlaying) {
+            voices_[voiceToUse]->noteOnWithoutPop(note, noteFrequency, velocity);
+        } else {
+            voices_[voiceToUse]->noteOn(note, noteFrequency, velocity);
+        }
+    } else {
+        float noteFrequencyUnison = noteFrequency + noteFrequency * params_.engine2.unisonDetune * .05f;
+        float noteFrequencyUnisonInc = noteFrequency * params_.engine2.unisonDetune * numberOfVoiceInverse_ * .1f;
+        for (int k = 0; k < numberOfVoices_; k++) {
+            int n = voiceNumber_[k];
+            preenNoteOnUpdateMatrix(n, note, velocity);
+            if (isPlaying) {
+                voices_[n]->noteOnWithoutPop(note, noteFrequencyUnison, velocity, unisonPhase[k]);
+            } else {
+                voices_[n]->noteOn(note, noteFrequencyUnison, velocity, unisonPhase[k]);
+            }
+            noteFrequencyUnison += noteFrequencyUnisonInc;
+        }
+    }
+
+    lastPlayedNote_ = voiceToUse;
+    lowerNote_ = note;
+    lowerNoteReleased_ = false;
+    lowerNoteFrequency = voices_[voiceToUse]->getNoteRealFrequencyEstimation(noteFrequency);
 }
 
 void Timbre::preenNoteOnUpdateMatrix(int voiceToUse, int note, int velocity) {
@@ -489,12 +511,52 @@ void Timbre::preenNoteOnUpdateMatrix(int voiceToUse, int note, int velocity) {
     voices_[voiceToUse]->matrix.setSource(MATRIX_SOURCE_RANDOM, noise[voiceToUse]);
 }
 
-void Timbre::preenNoteOff(char note) {
+void Timbre::preenNoteOff(char note, bool restoreNotes) {
+    if (unlikely(numberOfVoices_ == 0)) {
+        return;
+    }
     bool isUnison = params_.engine1.playMode == PLAY_MODE_UNISON;
-
 
     if (note == lowerNote_) {
         lowerNoteReleased_ = true;
+    }
+    onVoicingVoiceNoteOff((uint8_t) note);
+
+    if (params_.engine1.playMode == PLAY_MODE_POLY) {
+        if (unlikely(holdPedal_)) {
+            for (int k = 0; k < numberOfVoices_; k++) {
+                int n = voiceNumber_[k];
+                if (n >= 0 && voices_[n]->isPlaying() && !voices_[n]->isReleased() && voices_[n]->getNote() == note) {
+                    voices_[n]->setHoldedByPedal(true);
+                    return;
+                }
+            }
+            return;
+        }
+
+        uint8_t releasedVoice = voice_allocator_.NoteOff((uint8_t) note);
+        if (releasedVoice != 0xff) {
+            int n = voiceNumber_[releasedVoice];
+            if (likely(n >= 0)) {
+                bool wasActive = voices_[n]->isPlaying() && !voices_[n]->isReleased();
+                voices_[n]->noteOff();
+                if (restoreNotes && wasActive) {
+                    restoreHeldNotes(1);
+                }
+            }
+        } else {
+            for (int k = 0; k < numberOfVoices_; k++) {
+                int n = voiceNumber_[k];
+                if (n >= 0 && voices_[n]->isPlaying() && !voices_[n]->isReleased() && voices_[n]->getNote() == note) {
+                    voices_[n]->noteOff();
+                    if (restoreNotes) {
+                        restoreHeldNotes(1);
+                    }
+                    break;
+                }
+            }
+        }
+        return;
     }
 
     // Unison we must check all voices.... (different from noteOn)
@@ -503,43 +565,65 @@ void Timbre::preenNoteOff(char note) {
         // voice number k of timbre
         int n = voiceNumber_[k];
 
-        // Not playing = free CPU
-        if (unlikely(!voices_[n]->isPlaying())) {
+        if (unlikely(n < 0 || !voices_[n]->isPlaying() || voices_[n]->isReleased())) {
             continue;
         }
 
-        if (likely(voices_[n]->getNextGlidingNote() == 0 || voices_[n]->isNewGlide())) {
-            if (voices_[n]->getNote() == note) {
-                if (unlikely(holdPedal_)) {
-                    voices_[n]->setHoldedByPedal(true);
-                    if (likely(!isUnison)) {
-                        return;
-                    }
-                } else {
-                    voices_[n]->noteOff();
-                    if (likely(!isUnison)) {
-                        return;
-                    }
+        if (voices_[n]->getNote() == note) {
+            if (unlikely(holdPedal_)) {
+                voices_[n]->setHoldedByPedal(true);
+                if (likely(!isUnison)) {
+                    return;
                 }
-            }
-        } else {
-            // if gliding and releasing first note
-            if (voices_[n]->getNote() == note) {
-                voices_[n]->glideFirstNoteOff();
+            } else {
+                if (restoreNotes && held_note_stack_.size() > 0) {
+                    const NoteEntry& previousNote = getHeldNoteForRestore();
+                    preenNoteOn(previousNote.note, previousNote.velocity, true);
+                    return;
+                }
+                voices_[n]->noteOff();
                 if (likely(!isUnison)) {
                     return;
                 }
             }
-            // if gliding and releasing next note
-            if (voices_[n]->getNextGlidingNote() == note) {
-                voices_[n]->glideToNote(voices_[n]->getNote(), voices_[n]->getNoteFrequency());
-                voices_[n]->glideFirstNoteOff();
-                // Sync Osccilo
-                lowerNoteFrequency = voices_[n]->getNoteRealFrequencyEstimation(voices_[n]->getNoteFrequency());
-                if (likely(!isUnison)) {
-                    return;
+        }
+    }
+}
+
+const NoteEntry& Timbre::getHeldNoteForRestore() const {
+    uint8_t priorityMode = getVoicePriorityMode();
+    if (priorityMode == VOICE_PRIORITY_HIGH_KEY) {
+        return held_note_stack_.sorted_note(held_note_stack_.size() - 1);
+    }
+    if (priorityMode == VOICE_PRIORITY_LOW_KEY) {
+        return held_note_stack_.sorted_note(0);
+    }
+    return held_note_stack_.most_recent_note();
+}
+
+void Timbre::restoreHeldNotes(uint8_t numberOfVoices) {
+    uint8_t priorityMode = getVoicePriorityMode();
+    while (numberOfVoices > 0) {
+        bool restored = false;
+        uint8_t heldCount = held_note_stack_.size();
+        for (uint8_t k = 0; k < heldCount; k++) {
+            const NoteEntry& candidate =
+                (priorityMode == VOICE_PRIORITY_HIGH_KEY || priorityMode == VOICE_PRIORITY_BASS_PROTECT)
+                    ? held_note_stack_.sorted_note(heldCount - k - 1)
+                    : (priorityMode == VOICE_PRIORITY_LOW_KEY
+                        ? held_note_stack_.sorted_note(k)
+                        : held_note_stack_.recent_note(k));
+            if (voice_allocator_.FindActive(candidate.note) == 0xff) {
+                preenNoteOn(candidate.note, candidate.velocity, true);
+                if (voice_allocator_.FindActive(candidate.note) != 0xff) {
+                    --numberOfVoices;
+                    restored = true;
+                    break;
                 }
             }
+        }
+        if (!restored) {
+            return;
         }
     }
 }
@@ -553,18 +637,35 @@ void Timbre::stopPlayingNow() {
             voices_[n]->killNow();
         }
     }
+    resetVoicingState();
 }
 
 void Timbre::setHoldPedal(int value) {
     if (value < 64) {
         holdPedal_ = false;
         int nVoices = numberOfVoices_;
+        int releasedVoices = 0;
         for (int k = 0; k < nVoices; k++) {
             // voice number k of timbre
             int n = voiceNumber_[k];
             if (voices_[n]->isHoldedByPedal()) {
+                if (params_.engine1.playMode == PLAY_MODE_POLY) {
+                    voice_allocator_.NoteOff((uint8_t) voices_[n]->getNote());
+                }
                 voices_[n]->noteOff();
+                if (voices_[n]->isReleased()) {
+                    releasedVoices++;
+                }
             }
+        }
+        if (params_.engineArp1.clock == 0.0f
+                && (getEffectiveCptPart() != CPT_PART_ALL || getCptRuleMode() != CPT_RULE_ALL)) {
+            reconcileCounterpointDirectNotes();
+        } else if (params_.engine1.playMode == PLAY_MODE_POLY) {
+            restoreHeldNotes((uint8_t) releasedVoices);
+        } else if (releasedVoices > 0 && held_note_stack_.size() > 0) {
+            const NoteEntry& previousNote = getHeldNoteForRestore();
+            preenNoteOn(previousNote.note, previousNote.velocity, true);
         }
         arpeggiatorSetHoldPedal(0);
     } else {
@@ -574,9 +675,8 @@ void Timbre::setHoldPedal(int value) {
 }
 
 void Timbre::setNewBPMValue(float bpm) {
-    ticksPerSecond_ = bpm * 24.0f / 60.0f;
-    ticksEveryNCalls_ = CALLED_PER_SECOND / ticksPerSecond_;
-    ticksEveyNCallsInteger_ = (int) ticksEveryNCalls_;
+    float ticksPerSecond = bpm * 24.0f / 60.0f;
+    ticksEveryNCalls_ = CALLED_PER_SECOND / ticksPerSecond;
 }
 
 void Timbre::setArpeggiatorClock(float clockValue) {
@@ -594,15 +694,30 @@ void Timbre::setArpeggiatorClock(float clockValue) {
 }
 
 void Timbre::updateArpegiatorInternalClock() {
-
-    // Apeggiator clock : internal
-    if (params_.engineArp1.clock == CLOCK_INTERNAL) {
-        arpegiatorStep_ += 1.0f;
-        if (unlikely((arpegiatorStep_) > ticksEveryNCalls_)) {
-            arpegiatorStep_ -= ticksEveyNCallsInteger_;
-            Tick();
+    // Arpeggiator clock : internal
+    if (!syncArpInternalClockFromMaster()) {
+        if (params_.engineArp1.clock == CLOCK_INTERNAL) {
+            bool ticked = false;
+            arpegiatorStep_ += 1.0f;
+            if (unlikely((arpegiatorStep_) > ticksEveryNCalls_)) {
+                arpegiatorStep_ -= ticksEveryNCalls_;
+                ticked = true;
+                Tick();
+            }
+            publishArpInternalClockState(ticked);
+        } else if (params_.engineArp1.clock == CLOCK_EXTERNAL) {
+            if (extClockCounter_ < 2000) {
+                extClockCounter_++;
+            }
         }
     }
+    if (unlikely(arpRatchetActive_)) {
+        updateArpRatchet();
+    }
+    if (unlikely(arpStrumCount_ > 0)) {
+        updateArpStrum();
+    }
+    tickVoicingBlock();
 }
 
 void Timbre::cleanNextBlock() {
@@ -623,6 +738,9 @@ void Timbre::cleanNextBlock() {
 void Timbre::prepareMatrixForNewBlock() {
     for (int k = 0; k < numberOfVoices_; k++) {
         voices_[voiceNumber_[k]]->prepareMatrixForNewBlock();
+    }
+    if (isArpeggiatorActive() && voiceNumber_[0] >= 0) {
+        voices_[voiceNumber_[0]]->updateArpModulatorsInMatrix();
     }
 }
 
@@ -645,7 +763,10 @@ void Timbre::glide() {
 uint8_t Timbre::voicesNextBlock() {
     uint8_t numberOfPlayingVoices_ = 0;
     if (unlikely(params_.engine1.playMode == PLAY_MODE_UNISON)) {
-        cleanNextBlock();
+        if (unlikely(voiceNumber_[0] < 0 || !voices_[voiceNumber_[0]]->isPlaying())) {
+            timbreRenderedMask[timbreNumber_] = 0u;
+            return 0;
+        }
         // UNISON
         float pansSav[6];
         pansSav[0] = params_.engineMix1.panOsc1;
@@ -670,42 +791,38 @@ uint8_t Timbre::voicesNextBlock() {
         float opPan = - params_.engine2.unisonSpread;
         float opPanInc = 2.0f / numberOfCarrierOp * params_.engine2.unisonSpread;
 
-        if (likely(voices_[voiceNumber_[0]]->isPlaying())) {
-            for (int vv = 0; vv < numberOfVoices_; vv++) {
-                int v = voiceNumber_[vv];
-                if (unlikely(v < 0)) {
-                    continue;
-                }
-                bool otherSide = false;
-                for (int op = 0; op < 6; op ++) {
-                    if (algoOpInformation[currentAlgo][op] == 1) {
-                        if (otherSide) {
-                            *pans[op] = -opPan;
-                        } else {
-                            *pans[op] = opPan;
-                        }
-                        opPan += opPanInc;
-                        otherSide =! otherSide;
-                    }
-                }
-                voices_[v]->nextBlock();
-
-                if (vv > 0) {
-                    // We accumulate in the first voice buffer
-                    float *source = voices_[v]->getSampleBlock();
-                    float *voice0SampleBlock = voices_[voiceNumber_[0]]->getSampleBlock();
-                    for (int s = 0; s < BLOCK_SIZE; s++) {
-                        *voice0SampleBlock++ += *source++;
-                        *voice0SampleBlock++ += *source++;
-                    }
-                }
-                numberOfPlayingVoices_++;
+        for (int vv = 0; vv < numberOfVoices_; vv++) {
+            int v = voiceNumber_[vv];
+            if (unlikely(v < 0)) {
+                continue;
             }
-            voices_[voiceNumber_[0]]->fxAfterBlock();
+            bool otherSide = false;
+            for (int op = 0; op < 6; op ++) {
+                if (algoOpInformation[currentAlgo][op] == 1) {
+                    if (otherSide) {
+                        *pans[op] = -opPan;
+                    } else {
+                        *pans[op] = opPan;
+                    }
+                    opPan += opPanInc;
+                    otherSide = !otherSide;
+                }
+            }
+            voices_[v]->nextBlock();
 
-        } else {
-            voices_[voiceNumber_[0]]->emptyBuffer();
+            if (vv > 0) {
+                // We accumulate in the first voice buffer
+                float *source = voices_[v]->getSampleBlock();
+                float *voice0SampleBlock = voices_[voiceNumber_[0]]->getSampleBlock();
+                for (int s = 0; s < BLOCK_SIZE; s++) {
+                    *voice0SampleBlock++ += *source++;
+                    *voice0SampleBlock++ += *source++;
+                }
+            }
+            numberOfPlayingVoices_++;
         }
+        voices_[voiceNumber_[0]]->fxAfterBlock();
+        timbreRenderedMask[timbreNumber_] = 1u;
 
         params_.engineMix1.panOsc1 = pansSav[0];
         params_.engineMix1.panOsc2 = pansSav[1];
@@ -714,1794 +831,47 @@ uint8_t Timbre::voicesNextBlock() {
         params_.engineMix3.panOsc5 = pansSav[4];
         params_.engineMix3.panOsc6 = pansSav[5];
     } else {
+        uint32_t mask = 0u;
         for (int k = 0; k < numberOfVoices_; k++) {
             int v = voiceNumber_[k];
-            if (likely(voices_[v]->isPlaying())) {
+            if (unlikely(v < 0)) {
+                continue;
+            }
+            if (voices_[v]->isPlaying()) {
                 voices_[v]->nextBlock();
                 voices_[v]->fxAfterBlock();
+                mask |= (1u << k);
                 numberOfPlayingVoices_++;
-            } else {
-                voices_[v]->emptyBuffer();
             }
         }
+        timbreRenderedMask[timbreNumber_] = mask;
     }
 
     return numberOfPlayingVoices_;
 }
 
-void Timbre::fxAfterBlock() {
-
-	int fx2Type = params_.effect2.type;
-    
-    if(!voices_[lastPlayedNote_]->isPlaying()) {
-        // hack : this voice is not playing but still need to calculate lfo
-        voices_[lastPlayedNote_]->matrix.computeAllDestinations();
-    }
-
-    float matrixFilterFrequency = voices_[lastPlayedNote_]->matrix.getDestination(FILTER2_PARAM1);
-    float matrixFilterParam2    = voices_[lastPlayedNote_]->matrix.getDestination(FILTER2_PARAM2);
-    float matrixFilterAmp       = voices_[lastPlayedNote_]->matrix.getDestination(FILTER2_AMP);
-    float matrixFilterPan       = clamp( voices_[lastPlayedNote_]->matrix.getDestination(ALL_PAN), -1, 1);
-    float gainTmp               = clamp(this->params_.effect2.param3 + matrixFilterAmp, 0, 16);
-
-    if(prevFx2Type != fx2Type) {
-        //anti click on fx change
-        mixerGain_ = 0;
-        feedbackInput = 0;
-        feedback = 0;
-        for (int s = 0; s < delayBufferSize; s++) {
-            delayBuffer_[s] = 0;
-        }
-    }
-    prevFx2Type = fx2Type;
-
-    switch (fx2Type) {
-        case FILTER2_FLANGE: {
-            mixerGain_ = 0.02f * gainTmp + .98f * mixerGain_;
-            float mixerGain_01 = clamp(mixerGain_, 0, 1);
-            int mixerGain255 = mixerGain_01 * 255;
-            float dry = panTable[255 - mixerGain255];
-            float wet = panTable[mixerGain255] * 0.5f;
-            float extraAmp = clamp(mixerGain_ - 1, 0, 1);
-            wet += extraAmp;
-
-            param1S = 0.02f * this->params_.effect2.param1 + .98f * param1S;
-            float speed = clamp(param1S * param1S * param1S, 0, 1);
-
-            float lfo1Inc = clamp(hb8_y1 * speed  * 0.015f, -1, 1);
-            hb8_x1 += lfo1Inc;
-            if(hb8_x1 >= 1) {
-                hb8_x1 = 1;
-                hb8_y1 = -1;
-            }
-            if(hb8_x1 <= 0) {
-                hb8_x1 = 0;
-                hb8_y1 = 1;
-            }
-
-            float fxParamTmp = foldAbs(hb8_x1 + matrixFilterFrequency) * 0.5f;
-            delayReadFrac = (fxParamTmp + 99 * delayReadFrac) * 0.01f; // smooth change
-
-            float currentDelaySize1 = delaySize1;
-            delaySize1 = clamp(delayBufStereoDiv4 * delayReadFrac, 0, delayBufStereoSizeM1);
-            float delaySizeInc1 = (delaySize1 - currentDelaySize1) * INV_BLOCK_SIZE;
-
-            float currentFeedback = feedback;
-            feedback = clamp( sqrt3(fabsf(this->params_.effect2.param2 + matrixFilterParam2)), -1, 1) * 0.95f;
-            float feedbackInc = (feedback - currentFeedback) * INV_BLOCK_SIZE;
-
-            float *sp  = sampleBlock_;
-            
-            float delayReadPos90;
-
-            float filterB2 = 0.1f;
-            float filterB = (filterB2 * filterB2 * 0.5f);
-
-            float _in3_b1 = (1 - filterB);
-            float _in3_a0 = (1 + _in3_b1 * _in3_b1 * _in3_b1) * 0.5f;
-
-            const float f = 0.8f;
-            const float f2 = 0.85f;
-            const float fnotch = 1.03f;
-
-            for (int k = 0; k < BLOCK_SIZE; k++) {
-                
-                low3  += f * band3;
-                band3 += f * (*sp - low3 - band3);
-
-                low4  += f * band4;
-                band4 += f * (*(sp + 1) - low4 - band4);
-
-                // feedback
-                float feedL  = low5 * currentFeedback;
-                float feedR  = low6 * currentFeedback;
-
-                // L
-                _ly1 = apcoef2 * (_ly1 + feedL) - _lx1; // allpass
-                _lx1 = feedL;
-
-                hb4_y1 = apcoef4 * (hb4_y1 + _ly1) - hb4_x1; // allpass
-                hb4_x1 = _ly1;
-
-                // R
-                _ly2 = apcoef2 * (_ly2 + feedR) - _lx2; // allpass
-                _lx2 = feedR;
-                
-                hb4_y2 = apcoef4 * (hb4_y2 + _ly2) - hb4_x2; // allpass
-                hb4_x2 = _ly2;
-
-                // audio in hp
-                float hp_in_x0 = ((low3 + low3 - hb4_y1));
-                hp_in_y0     = _in3_a0 * (hp_in_x0 - hp_in_x1) + _in3_b1 * hp_in_y1;
-                hp_in_y1     = hp_in_y0;
-                hp_in_x1     = hp_in_x0;
-
-                float hp_in2_x0 = ((low4 + low4 - hb4_y2));
-                hp_in2_y0    = _in3_a0 * (hp_in2_x0 - hp_in2_x1) + _in3_b1 * hp_in2_y1;
-                hp_in2_y1    = hp_in2_y0;
-                hp_in2_x1    = hp_in2_x0;
-
-                delayWritePos = (delayWritePos + 1) & delayBufStereoSizeM1;
-                delayBuffer_[delayWritePos] = hp_in_y0;
-                delayBuffer_[delayWritePos + delayBufStereoSize] = hp_in2_y0;
-
-                delayReadPos   = modulo2(delayWritePos - currentDelaySize1, delayBufStereoSize);
-                delayReadPos90 = modulo2(delayReadPos - 37.f, delayBufStereoSize);
-
-                low5 = delayInterpolation(delayReadPos, delayBuffer_, delayBufStereoSizeM1);
-                low6 = delayInterpolation2(delayReadPos90, delayBuffer_, delayBufStereoSizeM1, delayBufStereoSize);
-
-                low1  += f2 * band1;
-                band1 += f2 * (low5 - low1 - band1);
-
-                low2  += f2 * band2;
-                band2 += f2 * (low6 - low2 - band2);
-
-                // notch L
-                hb1_x1 += fnotch * hb1_y1;
-                float high7 = low1 - hb1_x1 - hb1_y1;
-                hb1_y1 += fnotch * high7;
-                float notchL = (high7 + hb1_x1);
-
-                // notch R
-                hb1_x2 += fnotch * hb1_y2;
-                float high8 = low2 - hb1_x2 - hb1_y2;
-                hb1_y2 += fnotch * high8;
-                float notchR = (high8 + hb1_x2);
-
-                *sp = *sp * dry + notchL * wet;
-                sp++;
-                *sp = *sp * dry + notchR * wet;
-                sp++;
-
-                currentDelaySize1 += delaySizeInc1;
-                currentFeedback += feedbackInc;
-            }
-
-        }
-        break;
-        case FILTER2_CHORUS: {
-            mixerGain_ = 0.02f * gainTmp + .98f * mixerGain_;
-            float mixerGain_01 = clamp(mixerGain_, 0, 1);
-            int mixerGain255 = mixerGain_01 * 255;
-            float dry = panTable[255 - mixerGain255];
-            float wet = panTable[mixerGain255] * 0.5f;
-            float extraAmp = clamp(mixerGain_ - 1, 0, 1);
-            wet += extraAmp;
-
-            float wetL = wet * (1 + matrixFilterPan);
-            float wetR = wet * (1 - matrixFilterPan);
-
-            param1S = 0.02f * this->params_.effect2.param1 + .98f * param1S;
-            float speed = clamp(param1S * param1S + matrixFilterFrequency, 0, 1);
-            float speedMod = speed * 4;
-            
-            param2S = 0.01f * (this->params_.effect2.param2) + .99f * param2S;
-            float width = param2S * 0.6f;
-
-            float lfo1Inc = clamp(hb8_y1 * 0.0007f * speedMod, -1.f, 1.f);
-            hb8_x1 += lfo1Inc;
-            if(hb8_x1 >= 1) {
-                hb8_x1 = 1;
-                hb8_y1 = -1;
-            }
-            if(hb8_x1 <= 0) {
-                hb8_x1 = 0;
-                hb8_y1 = 1;
-            }
-
-            float lfo2Inc = clamp(hb8_y2 * 0.008f * speedMod, -1.f, 1.f);
-            hb8_x2 += lfo2Inc;
-            if(hb8_x2 >= 1) {
-                hb8_x2 = 1;
-                hb8_y2 = -1;
-            }
-            if(hb8_x2 <= 0) {
-                hb8_x2 = 0;
-                hb8_y2 = 1;
-            }
-
-            float lfo = (hb8_x1 * 0.3f + sigmoidPos(hb8_x2) * width) * 0.5f;
-
-            float fxParamTmp = (lfo + matrixFilterParam2);
-            delayReadFrac = (fxParamTmp + 99 * delayReadFrac) * 0.01f; // smooth change
-
-            float readPos1 = foldAbs(delayReadFrac);
-            float readPos2 = foldAbs(readPos1 + 0.3333f);
-            float readPos3 = foldAbs(readPos1 + 0.6666f);
-
-            float currentDelaySize1 = delaySize1;
-            float currentDelaySize2 = delaySize2;
-            float currentDelaySize3 = delaySize3;
-            float chorusSize = delayBufStereoSize; // 21ms
-            delaySize1 = 1 + chorusSize * readPos1;
-            delaySize2 = 1 + chorusSize * readPos2;
-            delaySize3 = 1 + chorusSize * readPos3;
-            float delaySizeInc1 = (delaySize1 - currentDelaySize1) * INV_BLOCK_SIZE;
-            float delaySizeInc2 = (delaySize2 - currentDelaySize2) * INV_BLOCK_SIZE;
-            float delaySizeInc3 = (delaySize3 - currentDelaySize3) * INV_BLOCK_SIZE;
-
-            float *sp = sampleBlock_;
-            
-            float delReadPos1, delReadPos2, delReadPos3, monoIn;
-            float delayOut1 = 0, delayOut2 = 0, delayOut3 = 0;
-
-            const float f = 0.8f;
-            const float f2 = 0.87f;
-
-            // hi pass params
-            float filterB2    = 0.25f;
-            float filterB     = (filterB2 * filterB2 * 0.5f);
-
-            float _in_b1 = (1 - filterB);
-            float _in_a0 = (1 + _in_b1 * _in_b1 * _in_b1) * 0.5f;
-
-            for (int k = 0; k < BLOCK_SIZE; k++) {
-                monoIn = (*sp + *(sp + 1)) * 0.5f;
-
-                // input lp
-                low3  += f * band3;
-                band3 += f * (monoIn - low3 - band3);
-
-                // audio in hp
-                float hp_in_x0 = low3;
-                hp_in_y0     = _in_a0 * (hp_in_x0 - hp_in_x1) + _in_b1 * hp_in_y1;
-                hp_in_y1     = hp_in_y0;
-                hp_in_x1     = hp_in_x0;
-
-                float bass = low3 - hp_in_y0;
-
-                delayWritePos = (delayWritePos + 1) & delayBufferSizeM1;
-                delayBuffer_[delayWritePos] = hp_in_y0;
-
-                delayWritePosF = (float) delayWritePos;
-
-                delReadPos1 = modulo2(delayWritePosF - currentDelaySize1, delayBufferSize);
-                delayOut1  = delayInterpolation(delReadPos1, delayBuffer_, delayBufferSizeM1);
-
-                delReadPos2 = modulo2(delayWritePosF - currentDelaySize2, delayBufferSize);
-                delayOut2  = delayInterpolation(delReadPos2, delayBuffer_, delayBufferSizeM1);
-
-                delReadPos3 = modulo2(delayWritePosF - currentDelaySize3, delayBufferSize);
-                delayOut3  = delayInterpolation(delReadPos3, delayBuffer_, delayBufferSizeM1);
-
-                float delaySumOut = bass + (delayOut1 - delayOut3 + delayOut2) ;
-                float delaySumOut2 = bass + (delayOut3 - delayOut1 + delayOut2) ;
-
-                low1  += f2 * band1;
-                band1 += f2 * (delaySumOut - low1 - band1);
-
-                low2  += f2 * band2;
-                band2 += f2 * (low1 - low2 - band2);
-
-                low5  += f2 * band5;
-                band5 += f2 * (delaySumOut2 - low5 - band5);
-
-                low6  += f2 * band6;
-                band6 += f2 * (low5 - low6 - band6);
-
-                *sp = *sp * dry + low2 * wetL;
-                sp++;
-                *sp = *sp * dry + low6 * wetR;
-                sp++;
-
-                currentDelaySize1 += delaySizeInc1;
-                currentDelaySize2 += delaySizeInc2;
-                currentDelaySize3 += delaySizeInc3;
-            }
-
-        }
-        break;
-        case FILTER2_DIMENSION: {
-            mixerGain_ = 0.02f * gainTmp + .98f * mixerGain_;
-            float mixerGain_01 = clamp(mixerGain_, 0, 1);
-            int mixerGain255 = mixerGain_01 * 255;
-            float dry = panTable[255 - mixerGain255];
-            float wet = panTable[mixerGain255];
-            float extraAmp = clamp(mixerGain_ - 1, 0, 1);
-            wet += extraAmp;
-
-            float param1 = this->params_.effect2.param1;
-            float speed = clamp(param1 * param1 * 0.5f, 0, 1);
-
-            float lfo1Inc = clamp(hb8_y1 * speed  * 0.01f, -1, 1);
-            hb8_x1 += lfo1Inc;
-            if(hb8_x1 >= 1) {
-                hb8_x1 = 1;
-                hb8_y1 = -1;
-            }
-            if(hb8_x1 <= 0) {
-                hb8_x1 = 0;
-                hb8_y1 = 1;
-            }
-
-            float lfo = hb8_x1 * 0.5f;
-
-            param1S = 0.02f * matrixFilterFrequency + .98f * param1S;
-
-            matrixFilterFrequency *= 0.5f;
-            
-            float fxParamTmp  = sigmoidPos(foldAbs( 0.25f + (0.125f * ((lfo + param1S) ) ) ));
-            delayReadFrac = (fxParamTmp + 99 * delayReadFrac) * 0.01f; // smooth change
-            float fxParamTmp2 = sigmoidPos(foldAbs( 0.25f + (0.125f * (0.55f - (lfo + param1S) ) ) ));
-            delayReadFrac2 = (fxParamTmp2 + 99 * delayReadFrac2) * 0.01f; // smooth change
-
-            float currentDelaySize1 = clamp(delaySize1, 0, delayBufStereoSizeM1);
-            float currentDelaySize2 = clamp(delaySize2, 0, delayBufStereoSizeM1);
-            delaySize1 = clamp(1 + delayBufStereoSize * delayReadFrac,  0, delayBufStereoSizeM1);
-            delaySize2 = clamp(1 + delayBufStereoSize * delayReadFrac2, 0, delayBufStereoSizeM1);
-            float delaySizeInc1 = (delaySize1 - currentDelaySize1) * INV_BLOCK_SIZE;
-            float delaySizeInc2 = (delaySize2 - currentDelaySize2) * INV_BLOCK_SIZE;
-
-            param2S = 0.1f * (this->params_.effect2.param2 + matrixFilterParam2) + .9f * param2S;
-                        
-            const float f = 0.82f;
-            const float f2 = 0.2f;
-
-            // hi pass params
-            float filterB     = (f2 * f2 * 0.5f);
-
-            float _in2_b1 = (1 - filterB);
-            float _in2_a0 = (1 + _in2_b1 * _in2_b1 * _in2_b1) * 0.5f;
-
-            float *sp = sampleBlock_;
-            
-            float delReadPos, delReadPos2;
-            float delayOut1, delayOut3 = 0;
-
-            // mid / side
-            float outL, outR, mid, side;
-            float width = clamp(param2S * 2, 0, 2);
-            float tmp = 1.f / (1.f + width);
-            float coef_M = tmp;
-            float coef_S = width * tmp;
-
-            for (int k = 0; k < BLOCK_SIZE; k++) {
-
-                low1  += f * band1;
-                band1 += f * (*sp - low1 - band1);
-
-                low2  += f * band2;
-                band2 += f * (*(sp + 1) - low2 - band2);
-
-                // audio in hp
-                float hp_in_x0 = low1;
-                hp_in_y0     = _in2_a0 * (hp_in_x0 - hp_in_x1) + _in2_b1 * hp_in_y1;
-                hp_in_y1     = hp_in_y0;
-                hp_in_x1     = hp_in_x0;
-
-                float hp_in2_x0 = low2;
-                hp_in2_y0    = _in2_a0 * (hp_in2_x0 - hp_in2_x1) + _in2_b1 * hp_in2_y1;
-                hp_in2_y1    = hp_in2_y0;
-                hp_in2_x1    = hp_in2_x0;
-
-                float lpc1   = (low1 - hp_in_y0);
-                float lpc2   = (low2 - hp_in2_y0);
-
-                delayWritePos = (delayWritePos + 1) & delayBufStereoSizeM1;
-
-                delayBuffer_[delayWritePos] = hp_in_y0;
-                delayBuffer_[delayWritePos + delayBufStereoSize] = hp_in2_y0;
-
-                delayWritePosF = (float) delayWritePos;
-
-                delReadPos = modulo2(delayWritePosF - currentDelaySize1, delayBufStereoSize);
-                delReadPos2 = modulo2(delayWritePosF - currentDelaySize2, delayBufStereoSize);
-
-                delayOut1 = delayInterpolation(delReadPos, delayBuffer_, delayBufStereoSizeM1);
-                delayOut3 = delayInterpolation2(delReadPos2, delayBuffer_, delayBufStereoSizeM1, delayBufStereoSize);
-
-                outL = lpc1 + delayOut3;
-                outR = lpc2 + delayOut1;
-
-                mid  = coef_M * (outL + outR);
-                side = coef_S * (outL - outR);
-
-                *sp = (*sp) * dry + (mid + side) * wet;
-                sp++;
-                *sp = (*sp) * dry + (mid - side) * wet;
-                sp++;
-
-                currentDelaySize1 += delaySizeInc1;
-                currentDelaySize2 += delaySizeInc2;
-            }
-
-        }
-        break;
-        case FILTER2_DOUBLER: {
-            mixerGain_ = 0.02f * gainTmp + .98f * mixerGain_;
-            float mixerGain_01 = clamp(mixerGain_, 0, 1);
-            int mixerGain255 = mixerGain_01 * 255;
-            float dry = panTable[255 - mixerGain255];
-            float wet = panTable[mixerGain255] * 0.75f;
-            float extraAmp = clamp(mixerGain_ - 1, 0, 1);
-            wet += extraAmp;
-
-            float wetL = wet * (1 + matrixFilterPan);
-            float wetR = wet * (1 - matrixFilterPan);
-
-            param1S = 0.1f * this->params_.effect2.param1 + .9f * param1S;
-            param2S = 0.1f * (this->params_.effect2.param2 + matrixFilterParam2) + .9f * param2S;
-
-            float currentShift = shift;
-            shift = clamp(fabsf(param1S * 2 + matrixFilterFrequency * 0.5f), 0, 16);
-            float shiftInc = (shift - currentShift) * INV_BLOCK_SIZE;
-
-            float quadrant = fabsf((clamp(shift, 0, 2) - 1));// 2 quadrant for up & down shift
-            float feedbackZeroZone = clamp(0.82f + quadrant * 40, 0, 0.999f);
-
-            float feed = clamp(param2S * feedbackZeroZone, 0, 1);
-            float currentFeedback = feedback;
-            feedback = clamp( feed, -1, 1) * 0.44f;
-            float feedbackInc = (feedback - currentFeedback) * INV_BLOCK_SIZE;
-
-            float lpZeroZone  = clamp(quadrant * 50, 0, 1);
-
-            float filterA2    = 0.5f + lpZeroZone * 0.2f;
-            float filterA     = (filterA2 * filterA2 * 0.5f);
-            float _in_lp_b = 1 - filterA;
-            float _in_lp_a = 1 - _in_lp_b;
-
-            const float f = 0.7f;
-            const float f2 = 0.38f;
-            const float f3 = 0.72f;
-
-            float *sp = sampleBlock_;
-            
-            float delayReadPos180, level1, level2;
-            float delayOut1, delayOut2;
-
-            // hi pass params
-            float hpZeroZone  = 1 - clamp(sqrt3(quadrant) * 4.5f, 0, 1);
-
-            float filterB2    = 0.1f + (0.32f - (param1S * 0.2f) + hpZeroZone * 0.3f) * clamp(param2S * 1.2f, 0, 1);
-            float filterB     = (filterB2 * filterB2 * 0.5f);
-
-            float _in2_b1 = (1 - filterB);
-            float _in2_a0 = (1 + _in2_b1 * _in2_b1 * _in2_b1) * 0.5f;
-
-            for (int k = 0; k < BLOCK_SIZE; k++) {
-                float monoIn = (*sp + *(sp + 1)) * 0.5f;
-
-                // feedback lp
-                hb1_x1  = _in_lp_a * feedbackInput + hb1_x1 * _in_lp_b;
-                hb1_x2  = _in_lp_b * hb1_x1 + hb1_x2 * _in_lp_b;
-
-                // delay in hp
-                float hp_in_x0 = clamp(tanh4((monoIn + hb1_x2 * currentFeedback)), -1, 1);
-                hp_in_y0     = _in2_a0 * (hp_in_x0 - hp_in_x1) + _in2_b1 * hp_in_y1;
-                hp_in_y1     = hp_in_y0;
-                hp_in_x1     = hp_in_x0;
-
-                delayWritePos = (delayWritePos + 1) & delayBufferSizeM1;
-
-                low1  += f * band1;
-                band1 += f * (hp_in_y0 - low1 - band1);
-                low2  += f * band2;
-                band2 += f * (low1 - low2 - band2);
-
-                delayBuffer_[delayWritePos] = low2;
-
-                delayReadPos    = modulo(delayReadPos + currentShift, delayBufferSize);
-                delayReadPos180 = modulo2(delayReadPos - delayBufferSize180, delayBufferSize);
-
-                delayOut1 = delayInterpolation(delayReadPos, delayBuffer_, delayBufferSizeM1);
-                delayOut2 = delayInterpolation(delayReadPos180, delayBuffer_, delayBufferSizeM1);
-
-                delayWritePosF = (float) delayWritePos;
-                float rwp1 = modulo2(delayWritePosF - delayReadPos, delayBufferSize);
-                float rwp3 = modulo2(delayWritePosF - delayReadPos180, delayBufferSize);
-
-                level1 = hann(rwp1 * delayBufferSizeInv);
-                level2 = hann(rwp3 * delayBufferSizeInv);
-
-                float out1 = delayOut1 * (level1);
-                float out2 = delayOut2 * (level2);
-
-                float delaySumOut  = out1 + out2;
-                float delaySumOut2 = out1 - out2;
-
-                feedbackInput = delaySumOut;
-
-                low5  += f3 * band5;
-                band5 += f3 * (delaySumOut - low5 - band5);
-
-                low6  += f3 * band6;
-                band6 += f3 * (delaySumOut2 - low6 - band6);
-
-                // bass boost
-                low3  += f2 * band3;
-                band3 += f2 * (low5 - low3 - band3);
-                low4  += f2 * band4;
-                band4 += f2 * (low6 - low4 - band4);
-
-                *sp = (*sp * dry + ((low3 + low5) * wetL));
-                sp++;
-                *sp = (*sp * dry + ((low4 + low6) * wetR));
-                sp++;
-
-                currentFeedback += feedbackInc;
-                currentShift += shiftInc;
-            }
-        }
-        break;
-        case FILTER2_TRIPLER: {
-            mixerGain_ = 0.02f * gainTmp + .98f * mixerGain_;
-            float mixerGain_01 = clamp(mixerGain_, 0, 1);
-            int mixerGain255 = mixerGain_01 * 255;
-            float dry = panTable[255 - mixerGain255];
-            float wet = panTable[mixerGain255] * 0.75f;
-            float extraAmp = clamp(mixerGain_ - 1, 0, 1);
-            wet += extraAmp;
-
-            float wetL = wet * (1 + matrixFilterPan);
-            float wetR = wet * (1 - matrixFilterPan);
-
-            param1S = 0.005f * this->params_.effect2.param1 + .995f * param1S;
-            param2S = 0.005f * this->params_.effect2.param2 + .995f * param2S;
-
-            float currentShift = shift;
-            shift = clamp(fabsf(param1S * 2 + matrixFilterFrequency * 0.5f), 0, 16);
-            float shiftInc = (shift - currentShift) * INV_BLOCK_SIZE;
-
-            float currentShift2 = shift2;
-            shift2 = clamp(fabsf(param2S * 2 + matrixFilterParam2 * 0.5f), 0, 16);
-            float shiftInc2 = (shift2 - currentShift2) * INV_BLOCK_SIZE;
-
-            const float f = 0.75f;
-            const float f2 = 0.72f;
-
-            float *sp = sampleBlock_;
-            
-            float level1, level2, level3, level4;
-            float delayOut1 = 0, delayOut2 = 0, delayOut3 = 0, delayOut4 = 0;
-            float delayReadPos180;
-
-            for (int k = 0; k < BLOCK_SIZE; k++) {
-                float monoIn = (*sp + *(sp + 1)) * 0.5f;
-
-                delayWritePos = (delayWritePos + 1) & delayBufferSizeM1;
-
-                low1  += f * band1;
-                band1 += f * (monoIn - low1 - band1);
-
-                delayBuffer_[delayWritePos] = low1;
-
-                //--------------- shifter 1
-
-                delayReadPos = modulo(delayReadPos + currentShift, delayBufferSize);
-                delayReadPos180 = modulo(delayReadPos + delayBufferSize180, delayBufferSize);
-
-                delayOut1 = delayInterpolation(delayReadPos, delayBuffer_, delayBufferSizeM1);
-                delayOut2 = delayInterpolation(delayReadPos180, delayBuffer_, delayBufferSizeM1);
-                
-                float delayWritePosF = (float) delayWritePos;
-                float rwp1 = modulo2(delayWritePosF - delayReadPos, delayBufferSize);
-                float rwp2 = modulo2(delayWritePosF - delayReadPos180, delayBufferSize);
-
-                level1 = hann(rwp1 * delayBufferSizeInv);
-                level2 = hann(rwp2 * delayBufferSizeInv);
-
-                float out1 = delayOut1 * (level1);
-                float out2 = delayOut2 * (level2);
-
-                float delaySumOut  = out1 + out2;
-
-                //--------------- shifter 2
-
-                delayReadPos2 = modulo(delayReadPos2 + currentShift2, delayBufferSize);
-                delayReadPos180 = modulo(delayReadPos2 + delayBufferSize90, delayBufferSize);
-
-                delayOut3 = delayInterpolation(delayReadPos2, delayBuffer_, delayBufferSizeM1);
-                delayOut4 = delayInterpolation(delayReadPos180, delayBuffer_, delayBufferSizeM1);
-
-                float rwp3 = modulo2(delayWritePosF - delayReadPos2, delayBufferSize);
-                float rwp4 = modulo2(delayWritePosF - delayReadPos180, delayBufferSize);
-
-                level3 = hann(rwp3 * delayBufferSizeInv);
-                level4 = hann(rwp4 * delayBufferSizeInv);
-
-                float out3 = delayOut3 * (level3);
-                float out4 = delayOut4 * (level4);
-
-                delaySumOut -= out3 + out4;
-
-                // lp output 
-                low3  += f2 * band3;
-                band3 += f2 * ((delaySumOut) - low3 - band3);
-
-                *sp = *sp * dry + low3 * wetL;
-                sp++;
-                *sp = *sp * dry + low3 * wetR;
-                sp++;
-
-                currentShift += shiftInc;
-                currentShift2 += shiftInc2;
-
-            }
-        }
-        break;
-        case FILTER2_BODE: {
-            // dry wet
-            mixerGain_ = 0.02f * gainTmp + .98f * mixerGain_;
-            float mixerGain_01 = clamp(mixerGain_, 0, 1);
-            int mixerGain255 = mixerGain_01 * 255;
-            float dry = panTable[255 - mixerGain255];
-            float wet = panTable[mixerGain255] * 0.66f;
-            float extraAmp = clamp(mixerGain_ - 1, 0, 1);
-            wet += extraAmp;
-
-            float wetL = wet * (1 + matrixFilterPan);
-            float wetR = wet * (1 - matrixFilterPan);
-
-            float param1 = this->params_.effect2.param1;
-    
-            // mix between freq shift + and - :
-            int param255 = 0;
-            if (param1 <= 0.4f) {
-                param255 = 0;
-            } else if (param1 >= 0.6f) {
-                param255 = 255;
-            } else {
-                param255 = 255 * (5.f * (param1 - 0.4f));
-            }
-            float shiftMinus = panTable[255 - param255];
-            float shiftPlus  = panTable[param255];
-            
-            // shift val
-            param1S = 0.1f * param1 + 0.9f * param1S;
-            float quadrant = fabsf(param1S - 0.5f);// 2 quadrant for up & down shift
-            float quadrantSq = sqrt3(quadrant);
-
-            // shift increment :
-            shift = clamp(shift, 0, 0.1f);
-            float currentShift = shift;
-            float shiftval = clamp(fabsf(quadrant * 1.34f + matrixFilterFrequency * 0.5f), 0, 0.9999f);
-            shiftval *= shiftval * 0.05f;
-            shift = shift * 0.96f + 0.04f * shiftval;
-            float shiftInc = (shift - currentShift) * INV_BLOCK_SIZE;
-
-            // feedback
-            float feedbackZeroZone = clamp(0.6f + (quadrant * 6), 0, 1);
-
-            float feedbackParam = clamp(this->params_.effect2.param2 + matrixFilterParam2, 0, 1) * 0.8f;
-
-            feedback = clamp(feedback, 0, 1);
-
-            float currentFeedback = feedback;
-            feedback = feedbackParam * feedbackZeroZone;
-            float feedbackInc = (feedback - currentFeedback) * INV_BLOCK_SIZE;
-
-            float currentDelaySize1 = clamp(delaySize1, 0, delayBufferSize);
-            delaySize1 = clamp(430 + 70 * quadrant,  0, delayBufferSize);
-            float delaySizeInc1 = (delaySize1 - currentDelaySize1) * INV_BLOCK_SIZE;
-
-            float *sp = sampleBlock_;
-            
-            float iirFilter1, iirFilter2, iirFilter3, iirFilter4, iirFilter5, iirFilter6, iirFilter7, iirFilter8;
-            float cos, sin;
-            float phase2;
-            float shifterIn;
-            float shifterOutR = 0, shifterOutI = 0, shifterOut = 0, shifterOut2 = 0;
-
-            const float f = 0.73f;
-            const float f2 = 0.75f;
-            const float f3 = 0.25f;
-
-            // hi pass params
-            float filterB2    = 0.2f;
-            float filterB     = (filterB2 * filterB2 * 0.5f);
-
-            float _in2_b1 = (1 - filterB);
-            float _in2_a0 = (1 + _in2_b1 * _in2_b1 * _in2_b1) * 0.5f;
-
-            float hpZeroZone  = clamp( (1.3f - param1S) * sqrt3(param1 * quadrantSq * 16), 0, 1);
-            filterB2    = 0.32f - 0.3f * hpZeroZone * (1 - (feedbackZeroZone * fabsf(feedbackParam) * 0.125f));
-            filterB     = (filterB2 * filterB2 * 0.5f);
-
-            float _in3_b1 = (1 - filterB);
-            float _in3_a0 = (1 + _in3_b1 * _in3_b1 * _in3_b1) * 0.5f;
-
-            float delayOut1;
-
-            for (int k = 0; k < BLOCK_SIZE; k++) {
-                float monoIn = (*sp + *(sp + 1)) * 0.5f;
-
-                // monoIn lp
-                low1  += f * band1;
-                band1 += f * (monoIn - low1 - band1);
-
-                // feedback hp
-                float feedbackIn = tanh4(feedbackInput * 1.35f) *  currentFeedback;
-
-                _ly1 = apcoef3 * (_ly1 + feedbackIn) - _lx1; // allpass
-                _lx1 = feedbackIn;
-
-                _ly2 = apcoef4 * (_ly2 + _ly1) - _lx2; // allpass
-                _lx2 = _ly1;
-
-                float hp_in_x0 = (feedbackIn + _ly2) * 0.5f;
-                hp_in_y0     = _in3_a0 * (hp_in_x0 - hp_in_x1) + _in3_b1 * hp_in_y1;
-                hp_in_y1     = hp_in_y0;
-                hp_in_x1     = hp_in_x0;
-               
-                // feedback lp
-                low2  += f2 * band2;
-                band2 += f2 * (hp_in_y0 - low2 - band2);
-                low3  += f2 * band3;
-                band3 += f2 * ( low2 - low3 - band3);
-
-                delayWritePos = (delayWritePos + 1) & delayBufferSizeM1;
-                delayBuffer_[delayWritePos] = low3;
-
-                delayReadPos = modulo2(delayWritePos - currentDelaySize1, delayBufferSize);
-                delayOut1 = delayInterpolation(delayReadPos, delayBuffer_, delayBufferSizeM1);
-
-                shifterIn = clamp(low1 - delayOut1, -1.f, 1.f);
-
-                float hp_in2_x0 = shifterIn;
-                hp_in2_y0    = _in2_a0 * (hp_in2_x0 - hp_in2_x1) + _in2_b1 * hp_in2_y1;
-                hp_in2_y1    = hp_in2_y0;
-                hp_in2_x1    = hp_in2_x0;
-
-                low4  += f * band4;
-                band4 += f * (hp_in2_y0 - low4 - band4);
-
-                // Frequency shifter 
-
-                //     Phase reference path
-                iirFilter1 = iirFilter(samplen1,    0.48645677879491144857f, &hb1_x1,  &hb1_x2,  &hb1_y1, &hb1_y2);
-                iirFilter2 = iirFilter(iirFilter1,  0.88068726735639790704f, &hb2_x1,  &hb2_x2,  &hb2_y1, &hb2_y2);
-                iirFilter3 = iirFilter(iirFilter2,  0.97790456293916316888f, &hb3_x1,  &hb3_x2,  &hb3_y1, &hb3_y2);
-                iirFilter4 = iirFilter(iirFilter3,  0.99767037906310385154f, &hb4_x1,  &hb4_x2,  &hb4_y1, &hb4_y2);
-
-                //     +90 deg path
-                iirFilter5 = iirFilter(low4,         0.16507919004304125177f, &hb5_x1,  &hb5_x2,  &hb5_y1, &hb5_y2);
-                iirFilter6 = iirFilter(iirFilter5,   0.73969068299070206418f, &hb6_x1,  &hb6_x2,  &hb6_y1, &hb6_y2);
-                iirFilter7 = iirFilter(iirFilter6,   0.94788883423814862539f, &hb7_x1,  &hb7_x2,  &hb7_y1, &hb7_y2);
-                iirFilter8 = iirFilter(iirFilter7,   0.99119752093109647628f, &hb8_x1,  &hb8_x2,  &hb8_y1, &hb8_y2);
-
-                samplen1 = low4;
-
-                //     sin
-                phase1 = phase1 + currentShift;
-                if(phase1 >= 1) {
-                    phase1 -= 2.f;
-                }
-                //     cos = sin( x + 90°)
-                phase2 = phase1 + 0.5f;
-                if (phase2 >= 1)  {
-                    phase2 -= 2.f;
-                }
-
-                sin = fastSin(phase1);
-                cos = fastSin(phase2);
-
-                shifterOutR = sin * iirFilter4;
-                shifterOutI = cos * iirFilter8;
-                shifterOut  = shifterOutI + shifterOutR;
-                shifterOut2 = shifterOutI - shifterOutR;
-                float shifterOutMixA = shifterOut2 * shiftPlus;
-                float shifterOutMixB = shifterOut * shiftMinus;
-                float shifterOutMix = shifterOutMixA + shifterOutMixB;
-                float shifterOutMix2 = shifterOutMixA - shifterOutMixB;
-
-                feedbackInput = shifterOutMix;
-
-                // bass boost
-                low5  += f3 * band5;
-                band5 += f3 * (shifterOutMix - low5 - band5);
-                
-                *sp = (*sp * dry) - (shifterOutMix + low5) * wetL;
-                sp++;
-                *sp = (*sp * dry) - (shifterOutMix2 + low5) * wetR;
-                sp++;
-
-                currentFeedback += feedbackInc;
-                currentShift += shiftInc;
-                currentDelaySize1 += delaySizeInc1;
-            }
-        }
-        break;
-        case FILTER2_WIDE: {
-            mixerGain_ = 0.02f * gainTmp + .98f * mixerGain_;
-            float mixerGain_01 = clamp(mixerGain_, 0, 1);
-            int mixerGain255 = mixerGain_01 * 255;
-            float dry = panTable[255 - mixerGain255];
-            float wet = panTable[mixerGain255] * 0.3333f;
-            float extraAmp = clamp(mixerGain_ - 1, 0, 1);
-            wet += extraAmp;
-            
-            float wetL = wet * (1 + matrixFilterPan);
-            float wetR = wet * (1 - matrixFilterPan);
-
-            param1S = 0.02f * fabsf(this->params_.effect2.param1 + matrixFilterFrequency) + .98f * param1S;
-            param2S = 0.02f * clamp(this->params_.effect2.param2 + matrixFilterParam2, 0.f, 1.f) + .98f * param2S;
-
-            float detune = param1S * param1S * 0.03125f;
-
-            float currentShift = shift;
-            shift =  clamp(1 + detune, 0, 16);
-            float shiftInc = (shift - currentShift) * INV_BLOCK_SIZE;
-
-            float currentShift2 = shift2;
-            shift2 = clamp(1 - detune, 0, 16);
-            float shiftInc2 = (shift2 - currentShift2) * INV_BLOCK_SIZE;
-
-            const int delaySizeInt = 500;
-
-            const float f = 0.72f;
-            const float f2 = 0.7f + f * 0.1f;
-            const float f3 = 0.32f;
-
-            // hi pass params
-            float filterB2    = clamp(param2S * param2S * 0.93f, 0, 1);
-            float filterB     = (filterB2 * filterB2 * 0.5f);
-
-            const float _hp_b1 = (1 - filterB);
-            const float _hp_a0 = (1 + _hp_b1 * _hp_b1 * _hp_b1) * 0.5f;
-
-            float *sp = sampleBlock_;
-            
-            float level1, level2, level3, level4;
-            float delayReadPos180;
-            float delayOut1 = 0, delayOut2 = 0, delayOut3 = 0, delayOut4 = 0;
-    
-            for (int k = 0; k < BLOCK_SIZE; k++) {
-                float monoIn = (*sp + *(sp + 1)) * 0.5f;
-                
-                low1  += f * band1;
-                band1 += f * (monoIn - low1 - band1);
-
-                delayWritePos = (delayWritePos + 1) & delayBufStereoSizeM1;
-                delayWritePosF = (float) delayWritePos;
-
-                // predelay
-                delayBuffer_[delayBufStereoSize + delayWritePos] = low1;
-                int wp = (delayWritePos - delaySizeInt) & delayBufStereoSizeM1;
-
-                // hp
-                float hp_in_x0 = delayBuffer_[delayBufStereoSize + wp];
-                hp_in_y0     = _hp_a0 * (hp_in_x0 - hp_in_x1) + _hp_b1 * hp_in_y1;
-                hp_in_y1     = hp_in_y0;
-                hp_in_x1     = hp_in_x0;
-
-                delayBuffer_[delayWritePos] = hp_in_y0;
-
-                float hpComplement = hp_in_x0 - hp_in_y0;
-
-                //--------------- shifter 1
-                
-                delayReadPos = modulo(delayReadPos + currentShift, delayBufStereoSize);
-                delayReadPos180 = modulo(delayReadPos + delayBufferSize90, delayBufStereoSize);
-
-                delayOut1 = delayInterpolation(delayReadPos, delayBuffer_, delayBufStereoSizeM1);
-                delayOut2 = delayInterpolation(delayReadPos180, delayBuffer_, delayBufStereoSizeM1);
-
-                float rwp1 = modulo2(delayWritePosF - delayReadPos, delayBufStereoSize);
-                float rwp2 = modulo2(delayWritePosF - delayReadPos180, delayBufStereoSize);
-
-                level1 = hann(rwp1 * delayBufStereoSizeInv);
-                level2 = hann(rwp2 * delayBufStereoSizeInv);
-
-                float out1 = delayOut1 * (level1);
-                float out2 = delayOut2 * (level2);
-
-                //--------------- shifter 2
-
-                delayReadPos2 = modulo(delayReadPos2 + currentShift2, delayBufStereoSize);
-                delayReadPos180 = modulo(delayReadPos2 + delayBufferSize90, delayBufStereoSize);
-
-                delayOut3 = delayInterpolation(delayReadPos2, delayBuffer_, delayBufStereoSizeM1);
-                delayOut4 = delayInterpolation(delayReadPos180, delayBuffer_, delayBufStereoSizeM1);
-
-                float rwp3 = modulo2(delayWritePosF - delayReadPos2, delayBufStereoSize);
-                float rwp4 = modulo2(delayWritePosF - delayReadPos180, delayBufStereoSize);
-
-                level3 = hann(rwp3 * delayBufStereoSizeInv);
-                level4 = hann(rwp4 * delayBufStereoSizeInv);
-
-                float out3 = delayOut3 * (level3);
-                float out4 = delayOut4 * (level4);
-   
-                // lp output 
-                low3  += f2 * band3;
-                band3 += f2 * ((hpComplement + out1 + out2) - low3 - band3);
-
-                low4  += f2 * band4;
-                band4 += f2 * ((hpComplement + out3 + out4) - low4 - band4);
-
-                // bass boost
-                low5  += f3 * band5;
-                band5 += f3 * (low3 - low5 - band5);
-                low6  += f3 * band6;
-                band6 += f3 * (low4 - low6 - band6);
-
-                *sp = *sp * dry + (low3 + low3 + low5) * wetL;
-                sp++;
-                *sp = *sp * dry + (low4 + low4 + low6) * wetR;
-                sp++;
-
-                currentShift += shiftInc;
-                currentShift2 += shiftInc2;
-            }
-        }
-        break;
-        case FILTER2_DELAYCRUNCH: {
-            mixerGain_ = 0.02f * gainTmp + .98f * mixerGain_;
-            float mixerGain_01 = clamp(mixerGain_, 0, 1);
-            int mixerGain255 = mixerGain_01 * 255;
-            float dry = panTable[255 - mixerGain255];
-            float wet = panTable[mixerGain255] * 1.2f;
-            float extraAmp = clamp(mixerGain_ - 1, 0, 1);
-            wet += extraAmp;
-
-            float wetL = wet * (1 + matrixFilterPan);
-            float wetR = wet * (1 - matrixFilterPan);
-
-            param1S = 0.005f * (this->params_.effect2.param1) + .995f * param1S;
-            matrixFilterFrequencyS = 0.02f * (matrixFilterFrequency * matrixFilterFrequency) + .98f * matrixFilterFrequencyS;
-            param2S = 0.05f * (this->params_.effect2.param2 + matrixFilterParam2) + .95f * param2S;
-
-            param2S = clamp(param2S, 0, 1.f);
-            float param2Square = param2S * param2S;
-
-            feedback = param2S * 1.2f;
-
-            const float sampleRateDivide = 4;
-            const float sampleRateDivideInv = 1 / sampleRateDivide;
-            float inputIncCount = 0;
-
-            float currentDelaySize1 = clamp(delaySize1, 0, delayBufferSize);
-            delaySize1 = 1.f + (delayBufferSize - 16) * clamp(param1S + (matrixFilterFrequencyS * 0.0625f), 0.f, 1.f);
-            float delaySizeInc1 = (delaySize1 - currentDelaySize1) * sampleRateDivideInv * INV_BLOCK_SIZE;
-
-            // hp input
-            const float filterB2    = 0.1f + param2Square * 0.4f;
-            const float filterB     = (filterB2 * filterB2 * 0.5f);
-            const float _in2_b1 = (1 - filterB);
-            const float _in2_a0 = (1 + _in2_b1 * _in2_b1 * _in2_b1) * 0.5f;
-
-            // hp feedback
-            float filterC2     = 0.1f + param2Square * 0.3f;
-            float filterC     = (filterC2 * filterC2 * 0.5f);
-
-            float _in3_b1 = (1 - filterC);
-            float _in3_a0 = (1 + _in3_b1 * _in3_b1 * _in3_b1) * 0.5f;
-
-            const float f = 0.8f + param2Square * 0.198f;
-            const float f2 = 0.9f - param2Square * 0.15f;
-
-            const float fnotch = 1.03f;
-
-            float *sp = sampleBlock_;
-
-            float delayOut1 = 0;
- 
-            for (int k = 0; k < BLOCK_SIZE; k++) {
-
-                if(++inputIncCount >= sampleRateDivide) {
-                    float monoIn = (*sp + *(sp + 1)) * 0.5f;
-
-                    inputIncCount = 0;
-                    delayWritePos = (delayWritePos + 1) & delayBufferSizeM1;
-                    delayWritePosF = (float) delayWritePos;
-                    
-                    // hp
-                    hb4_x1    = monoIn;
-                    hb4_y1    = _in2_a0 * (hb4_x1 - hb4_x2) + _in2_b1 * hb4_y2;
-                    hb4_y2    = hb4_y1;
-                    hb4_x2    = hb4_x1;
-
-                    hb6_x1    = hb4_y1;
-                    hb6_y1    = _in2_a0 * (hb6_x1 - hb6_x2) + _in2_b1 * hb6_y2;
-                    hb6_y2    = hb6_y1;
-                    hb6_x2    = hb6_x1;
-
-                    float hp_in_x0 = hb6_y1;
-                    hp_in_y0     = _in2_a0 * (hp_in_x0 - hp_in_x1) + _in2_b1 * hp_in_y1;
-                    hp_in_y1     = hp_in_y0;
-                    hp_in_x1     = hp_in_x0;
-
-                    // lp & hp feedback
-                    low1  += f * band1;
-                    band1 += f * ((delayOut1 * feedback) - low1 - band1);
-
-                    float hp_in2_x0 = low1;
-                    hp_in2_y0    = _in3_a0 * (hp_in2_x0 - hp_in2_x1) + _in3_b1 * hp_in2_y1;
-                    hp_in2_y1    = hp_in2_y0;
-                    hp_in2_x1    = hp_in2_x0;
-
-                    hb5_x1    = hp_in2_y0 + hp_in_y0;
-                    hb5_y1    = _in3_a0 * (hb5_x1 - hb5_x2) + _in3_b1 * hb5_y2;
-                    hb5_y2    = hb5_y1;
-                    hb5_x2    = hb5_x1;
-
-                    delayBuffer_[delayWritePos] = hb5_y1;
-                }
-
-                delayReadPos = modulo2(delayWritePosF - currentDelaySize1, delayBufferSize);
-                delayOut1 = delayInterpolation(delayReadPos, delayBuffer_, delayBufferSizeM1);
-                delayWritePosF += sampleRateDivideInv;
-
-                // lp 
-                low3 += f2 * band3;
-                band3 += f2 * (delayOut1 - low3 - band3);
-                low4 += f2 * band4;
-                band4 += f2 * (low3 - low4 - band4);
-                low5 += f2 * band5;
-                band5 += f2 * (low4 - low5 - band5);
-                low6 += f2 * band6;
-                band6 += f2 * (low5 - low6 - band6);
-
-                // notch 
-                hb1_x1 += fnotch * hb1_y1;
-                float high7 = low6 - hb1_x1 - hb1_y1;
-                hb1_y1 += fnotch * high7;
-                float notch = (high7 + hb1_x1);
-
-                *sp = *sp * dry + notch * wetL;
-                sp++;
-                *sp = *sp * dry + notch * wetR;
-                sp++;
-
-                currentDelaySize1 += delaySizeInc1;
-            }
-        }
-        break;
-        case FILTER2_PINGPONG: {
-            mixerGain_ = 0.02f * gainTmp + .98f * mixerGain_;
-            float mixerGain_01 = clamp(mixerGain_, 0, 1);
-            int mixerGain255 = mixerGain_01 * 255;
-            float dry = panTable[255 - mixerGain255];
-            float wet = panTable[mixerGain255] * 1.25f;
-            float extraAmp = clamp(mixerGain_ - 1, 0, 1);
-            wet += extraAmp;
-
-            float wetL = wet * (1 + matrixFilterPan);
-            float wetR = wet * (1 - matrixFilterPan);
-
-            param1S = 0.005f * (this->params_.effect2.param1) + .995f * param1S;
-            matrixFilterFrequencyS = 0.02f * (matrixFilterFrequency * matrixFilterFrequency) + .98f * matrixFilterFrequencyS;
-            param2S = 0.05f * (this->params_.effect2.param2 + matrixFilterParam2) + .95f * param2S;
-            
-            param2S = clamp(param2S, 0, 1.f);
-            float param2Square = param2S * param2S;
-
-            feedback = param2S * 1.22f;
-
-            const float sampleRateDivide = 4;
-            const float sampleRateDivideInv = 1 / sampleRateDivide;
-            float inputIncCount = 0;
-
-            float currentDelaySize1 = clamp(delaySize1, 0, delayBufferSizeF);
-            delaySize1 = 1.f + (delayBufferSize - 16) * clamp(param1S + (matrixFilterFrequencyS * 0.0625f), 0.f, 1.f);
-            float delaySizeInc1 = (delaySize1 - currentDelaySize1) * sampleRateDivideInv * INV_BLOCK_SIZE;
-
-            float currentDelaySize2 = clamp(delaySize2, 0, delayBufferSizeF);
-            delaySize2 = delaySize1 * 0.5f;
-            float delaySizeInc2 = (delaySize2 - currentDelaySize2) * sampleRateDivideInv * INV_BLOCK_SIZE;
-
-            // hp 1
-            const float filterB2    = 0.1f + param2Square * 0.43f;
-            const float filterB     = (filterB2 * filterB2 * 0.5f);
-            const float _in2_b1 = (1 - filterB);
-            const float _in2_a0 = (1 + _in2_b1 * _in2_b1 * _in2_b1) * 0.5f;
-
-            // hp 2
-            float filterC2    = 0.1f + param2Square * 0.33f;
-            float filterC     = (filterC2 * filterC2 * 0.5f);
-
-            float _in3_b1 = (1 - filterC);
-            float _in3_a0 = (1 + _in3_b1 * _in3_b1 * _in3_b1) * 0.5f;
-
-            const float f = 0.8f + param2Square * 0.198f;
-            float airAttn = (param2Square + param2Square + param1S) * 0.03f;
-            float f2 = 0.85f - airAttn;
-            float f3 = f2 - 0.03f;
-            const float fnotch = 1.03f;
-
-            float delayOut1, delayOut2;
-            float *sp = sampleBlock_;
-
-            for (int k = 0; k < BLOCK_SIZE; k++) {
-
-                if(++inputIncCount >= sampleRateDivide) {
-                    float monoIn = (*sp + *(sp + 1)) * 0.5f;
-
-                    inputIncCount = 0;
-                    delayWritePos = (delayWritePos + 1) & delayBufferSizeM1;
-                    delayWritePosF = (float) delayWritePos;
-
-                    low1  += f * band1;
-                    band1 += f * ((feedbackInput * feedback) - low1 - band1);
-                    
-                    // hp
-                    hb4_x1    = monoIn;
-                    hb4_y1    = _in2_a0 * (hb4_x1 - hb4_x2) + _in2_b1 * hb4_y2;
-                    hb4_y2    = hb4_y1;
-                    hb4_x2    = hb4_x1;
-
-                    hb6_x1    = hb4_y1;
-                    hb6_y1    = _in2_a0 * (hb6_x1 - hb6_x2) + _in2_b1 * hb6_y2;
-                    hb6_y2    = hb6_y1;
-                    hb6_x2    = hb6_x1;
-
-                    float hp_in_x0 = hb6_y1;
-                    hp_in_y0     = _in2_a0 * (hp_in_x0 - hp_in_x1) + _in2_b1 * hp_in_y1;
-                    hp_in_y1     = hp_in_y0;
-                    hp_in_x1     = hp_in_x0;
-
-                    float hp_in2_x0 = low1;
-                    hp_in2_y0    = _in3_a0 * (hp_in2_x0 - hp_in2_x1) + _in3_b1 * hp_in2_y1;
-                    hp_in2_y1    = hp_in2_y0;
-                    hp_in2_x1    = hp_in2_x0;
-
-                    hb5_x1    = hp_in2_y0 + hp_in_y0;
-                    hb5_y1    = _in3_a0 * (hb5_x1 - hb5_x2) + _in3_b1 * hb5_y2;
-                    hb5_y2    = hb5_y1;
-                    hb5_x2    = hb5_x1;
-
-                    delayBuffer_[delayWritePos] = hb5_y1;
-                }
-
-                delayReadPos = modulo2(delayWritePosF - currentDelaySize1, delayBufferSize);
-                delayOut1 = delayInterpolation(delayReadPos, delayBuffer_, delayBufferSizeM1);
-                delayReadPos = modulo2(delayWritePosF - currentDelaySize2, delayBufferSize);
-                delayOut2 = delayInterpolation(delayReadPos, delayBuffer_, delayBufferSizeM1);
-
-                feedbackInput = delayOut1;
-
-                delayWritePosF += sampleRateDivideInv;
-
-                // lp L
-                low3  += f2 * band3;
-                band3 += f2 * (delayOut1 - low3 - band3);
-                low4  += f2 * band4;
-                band4 += f2 * (low3 - low4 - band4);
-                low5  += f2 * band5;
-                band5 += f2 * (low4 - low5 - band5);
-                low6  += f2 * band6;
-                band6 += f2 * (low5 - low6 - band6);
-
-                // lp R
-                hb2_x1  += f3 * hb2_y1;
-                hb2_y1 += f3 * (delayOut2 - hb2_x1 - hb2_y1);
-                hb2_x2 += f3 * hb2_y2;
-                hb2_y2+= f3 * (hb2_x1 - hb2_x2 - hb2_y2);
-                hb3_x1 += f3 * hb3_y1;
-                hb3_y1+= f3 * (hb2_x2 - hb3_x1 - hb3_y1);
-                hb3_x2 += f3 * hb3_y2;
-                hb3_y2+= f3 * (hb3_x1 - hb3_x2 - hb3_y2);
-
-                // notch L
-                hb1_x1 += fnotch * hb1_y1;
-                float high7 = low6 - hb1_x1 - hb1_y1;
-                hb1_y1 += fnotch * high7;
-                float notchL = (high7 + hb1_x1);
-
-                // notch R
-                hb1_x2 += fnotch * hb1_y2;
-                float high8 = hb3_x2 - hb1_x2 - hb1_y2;
-                hb1_y2 += fnotch * high8;
-                float notchR = (high8 + hb1_x2);
-
-                *sp = *sp * dry + notchL * wetL;
-                sp++;
-                *sp = *sp * dry + notchR * wetR;
-                sp++;
-
-                currentDelaySize1 += delaySizeInc1;
-                currentDelaySize2 += delaySizeInc2;
-            }
-        }
-        break;
-        case FILTER2_DIFFUSER: {
-            mixerGain_ = 0.02f * gainTmp + .98f * mixerGain_;
-            float mixerGain_01 = clamp(mixerGain_, 0, 1);
-            int mixerGain255 = mixerGain_01 * 255;
-            float dry = panTable[255 - mixerGain255];
-            float wet = panTable[mixerGain255];
-            float extraAmp = clamp(mixerGain_ - 1, 0, 1);
-            wet += extraAmp;
-
-            float wetL = wet * (1 + matrixFilterPan);
-            float wetR = wet * (1 - matrixFilterPan);
-
-            param1S = 0.005f * (this->params_.effect2.param1) + .995f * param1S;
-            matrixFilterFrequencyS = 0.01f * (matrixFilterFrequency) + .99f * matrixFilterFrequencyS;
-            param2S = 0.05f * (this->params_.effect2.param2 + matrixFilterParam2) + .95f * param2S;
-
-            param1S = clamp(param1S, 0, 1);
-            param2S = clamp(param2S, 0, 1);
-
-            feedback = param2S * 0.4999f;
-
-            const float sampleRateDivide = 4;
-            const float sampleRateDivideInv = 1 / sampleRateDivide;
-            float inputIncCount = 0;
-
-            float currentDelaySize1 = clamp(delaySize1, 0, delayBufStereoSize);
-            delaySize1 = 1.f + (delayBufStereoSize - 120) * clamp(param1S + (matrixFilterFrequencyS * 0.125f), 0.f, 1.f) * 0.5f;
-            float delaySizeInc1 = (delaySize1 - currentDelaySize1) * sampleRateDivideInv * INV_BLOCK_SIZE;
-
-            float filterB2    = 0.15f + param2S * 0.1f;
-            float filterB     = (filterB2 * filterB2 * 0.5f);
-
-            float _in3_b1 = (1 - filterB);
-            float _in3_a0 = (1 + _in3_b1 * _in3_b1 * _in3_b1) * 0.5f;
-
-            float f = 0.7f - clamp(feedback - (param1S * 0.3f), 0, 1) * 0.6f;
-            float f2 = 0.75f - param1S * 0.1f;
-            const float fnotch = 1.03f;
-
-            const float inputCoef1 = 0.7f;
-            const float inputCoef2 = 0.625f;
-
-            float diff1Out = 0, diff2Out = 0, diff3Out = 0, diff4Out = 0, diff5Out = 0;
-
-            float sizeParamInpt = 0.2f + param1S * 0.2f;
-            float inputBuffer1ReadLen = inputBufferLen1 * sizeParamInpt;
-            float inputBuffer2ReadLen = inputBufferLen2 * sizeParamInpt;
-            float inputBuffer3ReadLen = inputBufferLen3 * sizeParamInpt;
-            float inputBuffer4ReadLen = inputBufferLen4 * sizeParamInpt;
-            float inputBuffer5ReadLen = inputBufferLen5 * sizeParamInpt;
-
-            float *sp = sampleBlock_;
-            float delayOut1, delayOut2;
-
-            for (int k = 0; k < BLOCK_SIZE; k++) {
-
-                if(++inputIncCount >= sampleRateDivide) {
-                    float monoIn = (*sp + *(sp + 1)) * 0.5f;
-    
-                    inputIncCount = 0;
-                    delayWritePos = (delayWritePos + 1) & delayBufStereoSizeM1;
-                    delayWritePosF = (float) delayWritePos;
-                    inputWritePos1        = modulo(inputWritePos1 + 1 , inputBufferLen1);
-                    inputWritePos2        = modulo(inputWritePos2 + 1 , inputBufferLen2);
-                    inputWritePos3        = modulo(inputWritePos3 + 1 , inputBufferLen3);
-                    inputWritePos4        = modulo(inputWritePos4 + 1 , inputBufferLen4);
-                    inputWritePos5        = modulo(inputWritePos5 + 1 , inputBufferLen5);
-
-                    // ---- feedback lp
-                    low1  += f * band1;
-                    band1 += f * ((feedbackInput * feedback) - low1 - band1);
-                    
-                    // ---- diffuser 1
-                    int inputReadPos1     = delayBufStereoSize + modulo2(inputWritePos1 - inputBuffer1ReadLen, inputBufferLen1);
-                    float in_apSum1 = (monoIn - low1) + delayBuffer_[inputReadPos1] * inputCoef1;
-                    diff1Out        = delayBuffer_[inputReadPos1] - in_apSum1 * inputCoef1;
-                    delayBuffer_[delayBufStereoSize + inputWritePos1] = in_apSum1;
-
-                    // ---- diffuser 2
-                    int bufferStart = delayBufStereoSize + inputBufferLen1;
-                    int inputReadPos2     = bufferStart + modulo2(inputWritePos2 - inputBuffer2ReadLen, inputBufferLen2);
-                    float in_apSum2 = diff1Out + delayBuffer_[inputReadPos2] * inputCoef2;
-                    diff2Out        = delayBuffer_[inputReadPos2] - in_apSum2 * inputCoef2;
-                    delayBuffer_[bufferStart + inputWritePos2] = in_apSum2;
-
-                    // ---- diffuser 3
-                    bufferStart += inputBufferLen2;
-                    int inputReadPos3     = bufferStart + modulo2(inputWritePos3 - inputBuffer3ReadLen, inputBufferLen3);
-                    float in_apSum3 = -diff2Out + delayBuffer_[inputReadPos3] * inputCoef2;
-                    diff3Out        = delayBuffer_[inputReadPos3] - in_apSum3 * inputCoef2;
-                    delayBuffer_[bufferStart + inputWritePos3] = in_apSum3;
-
-                    // ---- diffuser 4
-                    bufferStart += inputBufferLen3;
-                    int inputReadPos4     = bufferStart + modulo2(inputWritePos4 - inputBuffer4ReadLen, inputBufferLen4);
-                    float in_apSum4 = diff3Out + delayBuffer_[inputReadPos4] * inputCoef2;
-                    diff4Out        = delayBuffer_[inputReadPos4] - in_apSum4 * inputCoef2;
-                    delayBuffer_[bufferStart + inputWritePos4] = in_apSum4;
-
-                    // ---- diffuser 5
-                    bufferStart += inputBufferLen4;
-                    int inputReadPos5     = bufferStart + modulo2(inputWritePos5 - inputBuffer5ReadLen, inputBufferLen5);
-                    float in_apSum5 = -diff4Out + delayBuffer_[inputReadPos5] * inputCoef2;
-                    diff5Out        = delayBuffer_[inputReadPos5] - in_apSum5 * inputCoef2;
-                    delayBuffer_[bufferStart + inputWritePos5] = in_apSum5;
-
-                    low1  += f2 * band1;
-                    band1 += f2 * (diff5Out - low1 - band1);
-
-                    // hp
-                    float hp_in_x0 = diff5Out;
-                    hp_in_y0     = _in3_a0 * (hp_in_x0 - hp_in_x1) + _in3_b1 * hp_in_y1;
-                    hp_in_y1     = hp_in_y0;
-                    hp_in_x1     = hp_in_x0;
-
-                    float hp_in2_x0 = hp_in_y0;
-                    hp_in2_y0    = _in3_a0 * (hp_in2_x0 - hp_in2_x1) + _in3_b1 * hp_in2_y1;
-                    hp_in2_y1    = hp_in2_y0;
-                    hp_in2_x1    = hp_in2_x0;
-
-                    hb5_x1    = hp_in2_y0;
-                    hb5_y1    = _in3_a0 * (hb5_x1 - hb5_x2) + _in3_b1 * hb5_y2;
-                    hb5_y2    = hb5_y1;
-                    hb5_x2    = hb5_x1;
-
-                    low2  += f * band2;
-                    band2 += f * (hb5_y1 - low2 - band2);
-
-                    delayBuffer_[delayWritePos] = low1 + low2;
-                }
-
-                delayReadPos = modulo2(delayWritePosF - currentDelaySize1, delayBufStereoSize);
-                delayOut1 = delayInterpolation(delayReadPos, delayBuffer_, delayBufStereoSizeM1);
-
-                delayReadPos = modulo2(delayReadPos - 512, delayBufStereoSize);
-                delayOut2 = delayInterpolation(delayReadPos, delayBuffer_, delayBufStereoSizeM1);
-               
-                feedbackInput = delayOut1;
-
-                delayWritePosF += sampleRateDivideInv;
-
-                // lp L
-                low3  += f2 * band3;
-                band3 += f2 * (delayOut1 - low3 - band3);
-                low4  += f2 * band4;
-                band4 += f2 * (low3 - low4 - band4);
-                low5  += f2 * band5;
-                band5 += f2 * (low4 - low5 - band5);
-                low6  += f2 * band6;
-                band6 += f2 * (low5 - low6 - band6);
-
-                // lp R
-                hb2_x1  += f2 * hb2_y1;
-                hb2_y1 += f2 * (delayOut2 - hb2_x1 - hb2_y1);
-                hb2_x2 += f2 * hb2_y2;
-                hb2_y2+= f2 * (hb2_x1 - hb2_x2 - hb2_y2);
-                hb3_x1 += f2 * hb3_y1;
-                hb3_y1+= f2 * (hb2_x2 - hb3_x1 - hb3_y1);
-                hb3_x2 += f2 * hb3_y2;
-                hb3_y2+= f2 * (hb3_x1 - hb3_x2 - hb3_y2);
-
-                // notch L
-                hb1_x1 += fnotch * hb1_y1;
-                float high7 = low6 - hb1_x1 - hb1_y1;
-                hb1_y1 += fnotch * high7;
-                float notchL = (high7 + hb1_x1);
-
-                // notch R
-                hb1_x2 += fnotch * hb1_y2;
-                float high8 = hb3_x2 - hb1_x2 - hb1_y2;
-                hb1_y2 += fnotch * high8;
-                float notchR = (high8 + hb1_x2);
-
-                *sp = *sp * dry + notchL * wetL;
-                sp++;
-                *sp = *sp * dry + notchR * wetR;
-                sp++;
-
-                currentDelaySize1 += delaySizeInc1;
-            }
-        }
-        break;
-        case FILTER2_GRAIN1: {
-            mixerGain_ = 0.02f * gainTmp + .98f * mixerGain_;
-            float mixerGain_01 = clamp(mixerGain_, 0, 1);
-            int mixerGain255 = mixerGain_01 * 255;
-            float dry = panTable[255 - mixerGain255];
-            float wet = panTable[mixerGain255] * 1.5f;
-            float extraAmp = clamp(mixerGain_ - 1, 0, 1);
-            wet += extraAmp;
-
-            float wetL = wet * (1 + matrixFilterPan);
-            float wetR = wet * (1 - matrixFilterPan);
-
-            float param2 = clamp( fabsf(this->params_.effect2.param2 + matrixFilterParam2), 0, 1);
-            param2 *= param2;
-
-            float lock = ((param2 > 0.99f) ? 0.f : 1.f);
-            lockA = lockA * 0.98f + lock * 0.02f;
-            lockB = (1 - lockA);
-
-            matrixFilterFrequency *= matrixFilterFrequency;
-            matrixFilterFrequency *= 0.125f;
-            param1S = 0.05f * fabs(this->params_.effect2.param1 + matrixFilterFrequency) + .95f * param1S;
-
-            if(lockA >= 0.9999f) {
-                param2S = 0.05f * param2 + 0.95f * param2S;
-            }
-
-            const float sampleRateDivide = 4;
-            const float sampleRateDivideInv = 1 / sampleRateDivide;
-            float inputIncCount = 0;
-
-            bool grainProb = 0.985f >= fabs(noise[0]);
-
-            const float filterB2    = 0.25f;
-            const float filterB     = (filterB2 * filterB2 * 0.5f);
-
-            const float _in3_b1 = (1 - filterB);
-            const float _in3_a0 = (1 + _in3_b1 * _in3_b1 * _in3_b1) * 0.5f;
-
-            if(grainProb) {
-                if(grainTable[grainNext][GRAIN_RAMP] >= 1 && grainTable[grainPrev][GRAIN_RAMP] > (0.33f - param2S * 0.27f)) {
-                    //grain done, compute another one
-                    float jitter = foldAbs(param2S);
-                    float param2sq = sqrt3(param2S);
-                    float grainRate = sampleRateDivideInv * (1 + jitter * noise[4] * 0.0025f);
-                    grainTable[grainNext][GRAIN_RAMP] = 0;
-                    grainTable[grainNext][GRAIN_SIZE] = clamp((1800 + (noise[2]) * 40 * jitter * jitter) * param1S * param1S, 432, delayBufferSize - 100);
-                    grainTable[grainNext][GRAIN_POS] = modulo2(delayWritePosF - (400 + param2sq * noise[5] * 1290), delayBufferSize);
-                    float invGrainSize = 1 / grainTable[grainNext][GRAIN_SIZE];
-                    grainTable[grainNext][GRAIN_CURRENT_SHIFT] = grainTable[grainNext][GRAIN_NEXT_SHIFT];
-                    grainTable[grainNext][GRAIN_NEXT_SHIFT] = grainRate * invGrainSize;
-                    grainTable[grainNext][GRAIN_INC] = clamp( (grainTable[grainNext][GRAIN_NEXT_SHIFT] - grainTable[grainNext][GRAIN_CURRENT_SHIFT]) * invGrainSize, 0, 0.5f);
-                    grainTable[grainNext][GRAIN_VOL] = clamp( 0.25f + sqrt3(fabsf(noise[3])), 0, 1);
-                    grainTable[grainNext][GRAIN_PAN] = clamp(1 + (noise[6]) * param2sq, 0, 2) * 0.5f;
-                    grainPrev = grainNext;
-
-                    if(lockB < 0.02f) {
-                        loopSize = clamp((1 - param1S) * 1400, 48, 1800);
-                    }
-                }
-                if(++grainNext > 2) {
-                    grainNext = 0;
-                }
-            }
-
-            float env;
-
-            const float f2 = 0.85f;
-            const float fnotch = 1.03f;
-
-            float grain1, grain2, grain3;
-            float grain1L, grain1R;
-            float grain2L, grain2R;
-            float grain3L, grain3R;
-            float grainSumR, grainSumL;
-
-            float *sp = sampleBlock_;
-            float monoIn;
-
-            for (int k = 0; k < BLOCK_SIZE; k++) {
-
-                if (++inputIncCount >= sampleRateDivide)
-                {
-                    inputIncCount = 0;
-                    delayWritePos = (delayWritePos + 1) & delayBufferSizeM1;
-                    delayWritePosF = (float)delayWritePos;
-
-                    delayReadPos = modulo(delayWritePos + loopSize, delayBufferSize);
-                    float feedbackIn = delayInterpolation(delayReadPos, delayBuffer_, delayBufferSizeM1);
-
-                    monoIn = (*sp + *(sp + 1)) * 0.5f;
-
-                    // hp
-                    float hp_in_x0 = monoIn;
-                    hp_in_y0     = _in3_a0 * (hp_in_x0 - hp_in_x1) + _in3_b1 * hp_in_y1;
-                    hp_in_y1     = hp_in_y0;
-                    hp_in_x1     = hp_in_x0;
-
-                    delayBuffer_[delayWritePos] = hp_in_y0 * lockA + feedbackIn * lockB;
-                }
-
-                ///-------- grain 1
-                grain1L = grain1R = 0;
-                if (grainTable[0][GRAIN_RAMP] < 1)
-                {
-                    delayReadPos = modulo(grainTable[0][GRAIN_POS] + grainTable[0][GRAIN_RAMP] * grainTable[0][GRAIN_SIZE], delayBufferSize);
-                    env = hann(grainTable[0][GRAIN_RAMP]) * grainTable[0][GRAIN_VOL];
-                    grain1 = env * delayInterpolation(delayReadPos, delayBuffer_, delayBufferSizeM1);
-                    grain1L = grain1 * grainTable[0][GRAIN_PAN];
-                    grain1R = grain1 - grain1L;
-                }
-                grainTable[0][GRAIN_RAMP] += grainTable[0][GRAIN_CURRENT_SHIFT];
-                grainTable[0][GRAIN_CURRENT_SHIFT] += grainTable[0][GRAIN_INC];
-
-                ///-------- grain 2
-                grain2L = grain2R = 0;
-                if (grainTable[1][GRAIN_RAMP] < 1)
-                {
-                    delayReadPos = modulo(grainTable[1][GRAIN_POS] + grainTable[1][GRAIN_RAMP] * grainTable[1][GRAIN_SIZE], delayBufferSize);
-                    env = hann(grainTable[1][GRAIN_RAMP]) * grainTable[1][GRAIN_VOL];
-                    grain2 = env * delayInterpolation(delayReadPos, delayBuffer_, delayBufferSizeM1);
-                    grain2L = grain2 * grainTable[1][GRAIN_PAN];
-                    grain2R = grain2 - grain2L;
-                }
-                grainTable[1][GRAIN_RAMP] += grainTable[1][GRAIN_CURRENT_SHIFT];
-                grainTable[1][GRAIN_CURRENT_SHIFT] += grainTable[1][GRAIN_INC];
-
-                ///-------- grain 3
-                grain3L = grain3R = 0;
-                if (grainTable[2][GRAIN_RAMP] < 1)
-                {
-                    delayReadPos = modulo(grainTable[2][GRAIN_POS] + grainTable[2][GRAIN_RAMP] * grainTable[2][GRAIN_SIZE], delayBufferSize);
-                    env = hann(grainTable[2][GRAIN_RAMP]) * grainTable[2][GRAIN_VOL];
-                    grain3 = env * delayInterpolation(delayReadPos, delayBuffer_, delayBufferSizeM1);
-                    grain3L = grain3 * grainTable[2][GRAIN_PAN];
-                    grain3R = grain3 - grain3L;
-                }
-                grainTable[2][GRAIN_RAMP] += grainTable[2][GRAIN_CURRENT_SHIFT];
-                grainTable[2][GRAIN_CURRENT_SHIFT] += grainTable[2][GRAIN_INC];
-
-                grainSumL = grain1L + grain2L + grain3L;
-                grainSumR = grain1R + grain2R + grain3R;
-
-                // lp L
-                low1  += f2 * band1;
-                band1 += f2 * ((grainSumL) - low1 - band1);
-                low3  += f2 * band3;
-                band3 += f2 * ((low1) - low3 - band3);
-                low5  += f2 * band5;
-                band5 += f2 * ((low3) - low5 - band5);
-
-                // lp R
-                low2  += f2 * band2;
-                band2 += f2 * ((grainSumR) - low2 - band2);
-                low4  += f2 * band4;
-                band4 += f2 * ((low2) - low4 - band4);
-                low6  += f2 * band6;
-                band6 += f2 * ((low4) - low6 - band6);
-
-                // notch L
-                hb1_x1 += fnotch * hb1_y1;
-                float high7 = low5 - hb1_x1 - hb1_y1;
-                hb1_y1 += fnotch * high7;
-                float notchL = (high7 + hb1_x1);
-
-                // notch R
-                hb1_x2 += fnotch * hb1_y2;
-                float high8 = low6 - hb1_x2 - hb1_y2;
-                hb1_y2 += fnotch * high8;
-                float notchR = (high8 + hb1_x2);
-
-                *sp = *sp * dry + notchL * wetL;
-                sp++;
-                *sp = *sp * dry + notchR * wetR;
-                sp++;
-            }
-        }
-
-        break;
-        case FILTER2_GRAIN2: {
-            mixerGain_ = 0.02f * gainTmp + .98f * mixerGain_;
-            float mixerGain_01 = clamp(mixerGain_, 0, 1);
-            int mixerGain255 = mixerGain_01 * 255;
-            float dry = panTable[255 - mixerGain255];
-            float wet = panTable[mixerGain255] * 1.5f;
-            float extraAmp = clamp(mixerGain_ - 1, 0, 1);
-            wet += extraAmp;
-
-            float wetL = wet * (1 + matrixFilterPan);
-            float wetR = wet * (1 - matrixFilterPan);
-
-            float param2 = clamp( fabsf(this->params_.effect2.param2 + matrixFilterParam2), 0, 1);
-            param2 *= param2;
-            matrixFilterFrequency *= 0.125f;
-            param1S = 0.05f * fabs(this->params_.effect2.param1 + matrixFilterFrequency) + .95f * param1S;
-            
-            float lock = ((param2 > 0.99f)? 0.f : 1.f);
-            lockA = lockA * 0.98f + lock * 0.02f;
-            lockB = (1 - lockA);
-
-            if(lockA >= 0.9999f) {
-                param1S = 0.0005f * fabs(this->params_.effect2.param1 + matrixFilterFrequency) + .9995f * param1S;
-                param2S = 0.05f * param2 + 0.95f * param2S;
-            } else {
-                param1S = 0.005f * fabs(this->params_.effect2.param1 + matrixFilterFrequency) + .995f * param1S;
-            }
-
-            const float sampleRateDivide = 4;
-            const float sampleRateDivideInv = 1 / sampleRateDivide;
-            float inputIncCount = 0;
-
-            bool grainProb = clamp(param1S * 3, 0.05f, 0.95f) >= fabs(noise[0]);
-
-            const float filterB2    = 0.25f;
-            const float filterB     = (filterB2 * filterB2 * 0.5f);
-
-            const float _in3_b1 = (1 - filterB);
-            const float _in3_a0 = (1 + _in3_b1 * _in3_b1 * _in3_b1) * 0.5f;
-
-            if(grainProb) {
-                if(grainTable[grainNext][GRAIN_RAMP] >= 1 && grainTable[grainPrev][GRAIN_RAMP] > (0.33f - param2S * 0.27f)) {
-                    //grain done, compute another one
-                    float param2sq = sqrt3(param2S);
-                    float grainRate = sampleRateDivideInv * clamp(0.5f + param1S + param2S * noise[4] * 0.025f, 0, 2);
-                    grainTable[grainNext][GRAIN_RAMP] = 0;
-                    grainTable[grainNext][GRAIN_SIZE] = clamp((1800 + (noise[2]) * 40 * param2S * param2S) * param1S * param1S, 432, delayBufferSize - 100);
-                    grainTable[grainNext][GRAIN_POS] = modulo2(delayWritePosF - (800 + param2sq * noise[5] * 390 * (1.25f - param1S)), delayBufferSize);
-                    float invGrainSize = 1 / grainTable[grainNext][GRAIN_SIZE];
-                    grainTable[grainNext][GRAIN_CURRENT_SHIFT] = grainTable[grainNext][GRAIN_NEXT_SHIFT];
-                    grainTable[grainNext][GRAIN_NEXT_SHIFT] = grainRate * invGrainSize;
-                    grainTable[grainNext][GRAIN_INC] = clamp( (grainTable[grainNext][GRAIN_NEXT_SHIFT] - grainTable[grainNext][GRAIN_CURRENT_SHIFT]) * invGrainSize, 0, 0.5f);
-                    grainTable[grainNext][GRAIN_VOL] = clamp( 0.25f + sqrt3(fabsf(noise[3])), 0, 1);
-                    grainTable[grainNext][GRAIN_PAN] = clamp(1 + (noise[6]) * param2sq, 0, 2) * 0.5f;
-                    grainPrev = grainNext;
-
-                    if(lockB < 0.02f) {
-                        loopSize = clamp((1 - param1S) * 1400, 48, 1800);
-                    }
-                }
-                if(++grainNext > 2) {
-                    grainNext = 0;
-                }
-            }
-
-            float env;
-
-            const float f2 = 0.85f;
-            const float fnotch = 1.03f;
-
-            float grain1, grain2, grain3;
-            float grain1L, grain1R;
-            float grain2L, grain2R;
-            float grain3L, grain3R;
-            float grainSumR, grainSumL;
-
-            float *sp = sampleBlock_;
-
-            for (int k = 0; k < BLOCK_SIZE; k++) {
-
-                if (++inputIncCount >= sampleRateDivide)
-                {
-                    inputIncCount = 0;
-                    delayWritePos = (delayWritePos + 1) & delayBufferSizeM1;
-                    delayWritePosF = (float)delayWritePos;
-
-                    delayReadPos = modulo(delayWritePos + loopSize, delayBufferSize);
-                    float feedbackIn = delayInterpolation(delayReadPos, delayBuffer_, delayBufferSizeM1);
-
-                    // hp
-                    float hp_in_x0 = (*sp + *(sp + 1)) * 0.5f;
-                    hp_in_y0    = _in3_a0 * (hp_in_x0 - hp_in_x1) + _in3_b1 * hp_in_y1;
-                    hp_in_y1    = hp_in_y0;
-                    hp_in_x1    = hp_in_x0;
-
-                    delayBuffer_[delayWritePos] = hp_in_y0 * lockA + feedbackIn * lockB;
-                }
-
-                ///-------- grain 1
-                grain1L = grain1R = 0;
-                if (grainTable[0][GRAIN_RAMP] < 1)
-                {
-                    delayReadPos = modulo(grainTable[0][GRAIN_POS] + grainTable[0][GRAIN_RAMP] * grainTable[0][GRAIN_SIZE], delayBufferSize);
-                    env = hann(grainTable[0][GRAIN_RAMP]) * grainTable[0][GRAIN_VOL];
-                    grain1 = env * delayInterpolation(delayReadPos, delayBuffer_, delayBufferSizeM1);
-                    grain1L = grain1 * grainTable[0][GRAIN_PAN];
-                    grain1R = grain1 - grain1L;
-                }
-                grainTable[0][GRAIN_RAMP] += grainTable[0][GRAIN_CURRENT_SHIFT];
-                grainTable[0][GRAIN_CURRENT_SHIFT] += grainTable[0][GRAIN_INC];
-
-                ///-------- grain 2
-                grain2L = grain2R = 0;
-                if (grainTable[1][GRAIN_RAMP] < 1)
-                {
-                    delayReadPos = modulo(grainTable[1][GRAIN_POS] + grainTable[1][GRAIN_RAMP] * grainTable[1][GRAIN_SIZE], delayBufferSize);
-                    env = hann(grainTable[1][GRAIN_RAMP]) * grainTable[1][GRAIN_VOL];
-                    grain2 = env * delayInterpolation(delayReadPos, delayBuffer_, delayBufferSizeM1);
-                    grain2L = grain2 * grainTable[1][GRAIN_PAN];
-                    grain2R = grain2 - grain2L;
-                }
-                grainTable[1][GRAIN_RAMP] += grainTable[1][GRAIN_CURRENT_SHIFT];
-                grainTable[1][GRAIN_CURRENT_SHIFT] += grainTable[1][GRAIN_INC];
-
-                ///-------- grain 3
-                grain3L = grain3R = 0;
-                if (grainTable[2][GRAIN_RAMP] < 1)
-                {
-                    delayReadPos = modulo(grainTable[2][GRAIN_POS] + grainTable[2][GRAIN_RAMP] * grainTable[2][GRAIN_SIZE], delayBufferSize);
-                    env = hann(grainTable[2][GRAIN_RAMP]) * grainTable[2][GRAIN_VOL];
-                    grain3 = env * delayInterpolation(delayReadPos, delayBuffer_, delayBufferSizeM1);
-                    grain3L = grain3 * grainTable[2][GRAIN_PAN];
-                    grain3R = grain3 - grain3L;
-                }
-                grainTable[2][GRAIN_RAMP] += grainTable[2][GRAIN_CURRENT_SHIFT];
-                grainTable[2][GRAIN_CURRENT_SHIFT] += grainTable[2][GRAIN_INC];
-
-                grainSumL = grain1L + grain2L + grain3L;
-                grainSumR = grain1R + grain2R + grain3R;
-
-                // lp L
-                low1  += f2 * band1;
-                band1 += f2 * ((grainSumL) - low1 - band1);
-                low3  += f2 * band3;
-                band3 += f2 * ((low1) - low3 - band3);
-                low5  += f2 * band5;
-                band5 += f2 * ((low3) - low5 - band5);
-
-                // lp R
-                low2  += f2 * band2;
-                band2 += f2 * ((grainSumR) - low2 - band2);
-                low4  += f2 * band4;
-                band4 += f2 * ((low2) - low4 - band4);
-                low6  += f2 * band6;
-                band6 += f2 * ((low4) - low6 - band6);
-
-                // notch L
-                hb1_x1 += fnotch * hb1_y1;
-                float high7 = low5 - hb1_x1 - hb1_y1;
-                hb1_y1 += fnotch * high7;
-                float notchL = (high7 + hb1_x1);
-
-                // notch R
-                hb1_x2 += fnotch * hb1_y2;
-                float high8 = low6 - hb1_x2 - hb1_y2;
-                hb1_y2 += fnotch * high8;
-                float notchR = (high8 + hb1_x2);
-
-                *sp = *sp * dry + notchL * wetL;
-                sp++;
-                *sp = *sp * dry + notchR * wetR;
-                sp++;
-            }
-        }
-
-        break;
-        default:
-            // NO EFFECT
-            break;
-    }
-}
-
-float Timbre::iirFilter(float x, float a1, float *xn1, float *xn2, float *yn1, float *yn2) {
-    // https://dsp.stackexchange.com/a/59157
-    // 𝑦[𝑘] = 𝑐( 𝑥[𝑘] + 𝑦[𝑘−2] ) − 𝑥[𝑘−2]
-    float y = a1 * (x + *yn2) - *xn2;
-    *yn2 = *yn1;
-    *yn1 = y;
-    *xn2 = *xn1;
-    *xn1 = x;
-
-    return y;
-}
-
-float Timbre::delayInterpolation(float readPos, float buffer[], int bufferLenM1) {
-    int readPosInt = readPos;
-    float y1 = buffer[readPosInt];
-    float y0 = buffer[(readPosInt - 1) & bufferLenM1];
-    float x = 1 - (readPos - floorf(readPos));
-    return (y0 - y1) * x + y1;
-}
-
-float Timbre::delayInterpolation2(float readPos, float buffer[], int bufferLenM1, int offset) {
-    int readPosInt = readPos;
-    float y1 = buffer[offset + readPosInt];
-    float y0 = buffer[offset + ((readPosInt - 1) & bufferLenM1)];
-    float x = 1 - (readPos - floorf(readPos));
-    return (y0 - y1) * x + y1;
-}
-
 void Timbre::voicesToTimbre(float volumeGain) {
-
-    int numberOfVoicesToCopy = numberOfVoices_;
-
-    // If unison : all voices have already been added to the first one
-    if (unlikely(params_.engine1.playMode == PLAY_MODE_UNISON)) {
-        numberOfVoicesToCopy = 1;
+    uint32_t mask = timbreRenderedMask[timbreNumber_];
+    if (mask == 0u || unlikely(numberOfVoices_ <= 0 || voiceNumber_[0] < 0)) {
+        cleanNextBlock();
+        if (unlikely(isZeroFadeActive())) {
+            stepZeroFade(true);
+        }
+        return;
     }
 
-    for (int k = 0; k < numberOfVoicesToCopy; k++) {
+    bool first = true;
+    while (mask != 0u) {
+        int k = __builtin_ctz(mask);
+        mask &= (mask - 1u);
+        bool last = (mask == 0u);
+
         float *timbreBlock = sampleBlock_;
         const float *voiceBlock = voices_[voiceNumber_[k]]->getSampleBlock();
 
-        if (unlikely(k == 0)) {
-            if (unlikely(numberOfVoicesToCopy == 1)) {
+        if (first) {
+            first = false;
+            if (last) {
                 for (int s = 0; s < BLOCK_SIZE; s++) {
                     *timbreBlock++ = *voiceBlock++ * volumeGain;
                     *timbreBlock++ = *voiceBlock++ * volumeGain;
@@ -2512,7 +882,7 @@ void Timbre::voicesToTimbre(float volumeGain) {
                     *timbreBlock++ = *voiceBlock++;
                 }
             }
-        } else if (k == numberOfVoicesToCopy - 1) {
+        } else if (last) {
             for (int s = 0; s < BLOCK_SIZE; s++) {
                 *timbreBlock = (*timbreBlock + *voiceBlock++) * volumeGain;
                 timbreBlock++;
@@ -2526,12 +896,29 @@ void Timbre::voicesToTimbre(float volumeGain) {
             }
         }
     }
+    if (unlikely(isZeroFadeActive())) {
+        stepZeroFade(true);
+    }
 }
 
 void Timbre::gateFx() {
     // Gate algo !!
-    float gate = voices_[lastPlayedNote_]->matrix.getDestination(MAIN_GATE);
-    if (unlikely(gate > 0 || currentGate_ > 0)) {
+    float gate = 0.0f;
+    if (likely(params_.engine1.playMode == PLAY_MODE_POLY)) {
+        for (int k = 0; k < numberOfVoices_; k++) {
+            int v = voiceNumber_[k];
+            if (unlikely(v < 0 || !voices_[v]->isPlaying())) {
+                continue;
+            }
+            float voiceGate = voices_[v]->matrix.getDestination(MAIN_GATE);
+            if (voiceGate > gate) {
+                gate = voiceGate;
+            }
+        }
+    } else if (likely(lastPlayedNote_ >= 0 && lastPlayedNote_ < MAX_NUMBER_OF_VOICES)) {
+        gate = voices_[lastPlayedNote_]->matrix.getDestination(MAIN_GATE);
+    }
+    if (unlikely(gate > 0.0f || currentGate_ > 0.0f)) {
         gate *= .72547132656922730694f; // 0 < gate < 1.0
         if (gate > 1.0f) {
             gate = 1.0f;
@@ -2554,7 +941,11 @@ void Timbre::gateFx() {
             *sp = *sp * coef;
             sp++;
         }
-        //    currentGate = gate;
+        if (currentGate_ < 0.0f) {
+            currentGate_ = 0.0f;
+        } else if (currentGate_ > 1.0f) {
+            currentGate_ = 1.0f;
+        }
     }
 }
 
@@ -2587,6 +978,7 @@ void Timbre::afterNewParamsLoad() {
     // Update midi note scale
     updateMidiNoteScale(0);
     updateMidiNoteScale(1);
+    updateVoicePriorityMode();
 }
 
 void Timbre::resetArpeggiator() {
@@ -2620,18 +1012,35 @@ void Timbre::setNewValue(int index, struct ParameterDisplay *param, float newVal
 int Timbre::getSeqStepValue(int whichStepSeq, int step) {
 
     if (whichStepSeq == 0) {
-        return params_.lfoSteps1.steps[step];
+        return params_.lfoSteps1.steps[step] & 0x0F;
     } else {
-        return params_.lfoSteps2.steps[step];
+        return params_.lfoSteps2.steps[step] & 0x0F;
     }
 }
 
 void Timbre::setSeqStepValue(int whichStepSeq, int step, int value) {
 
     if (whichStepSeq == 0) {
-        params_.lfoSteps1.steps[step] = value;
+        params_.lfoSteps1.steps[step] = (char) ((params_.lfoSteps1.steps[step] & 0xF0) | (value & 0x0F));
     } else {
-        params_.lfoSteps2.steps[step] = value;
+        params_.lfoSteps2.steps[step] = (char) ((params_.lfoSteps2.steps[step] & 0xF0) | (value & 0x0F));
+    }
+}
+
+int Timbre::getSeqStepMode(int whichStepSeq, int step) {
+    uint8_t raw = (whichStepSeq == 0) ? (uint8_t) params_.lfoSteps1.steps[step] : (uint8_t) params_.lfoSteps2.steps[step];
+    int mode = (raw >> 4) & 0x0F;
+    return (mode < STEPSEQ_MODE_COUNT) ? mode : STEPSEQ_MODE_NORM;
+}
+
+void Timbre::setSeqStepMode(int whichStepSeq, int step, int mode) {
+    if (mode < 0 || mode >= STEPSEQ_MODE_COUNT) {
+        return;
+    }
+    if (whichStepSeq == 0) {
+        params_.lfoSteps1.steps[step] = (char) (((mode & 0x0F) << 4) | (params_.lfoSteps1.steps[step] & 0x0F));
+    } else {
+        params_.lfoSteps2.steps[step] = (char) (((mode & 0x0F) << 4) | (params_.lfoSteps2.steps[step] & 0x0F));
     }
 }
 
@@ -2667,15 +1076,19 @@ void Timbre::setNewEffecParam(int encoder) {
 // Arpeggiator app.
 
 void Timbre::arpeggiatorNoteOn(char note, char velocity) {
+    bool isNewLatchedChord = (latch_ && !recording_);
+    bool wasEmpty = (note_stack_.size() == 0) || isNewLatchedChord;
     // CLOCK_MODE_INTERNAL
     if (params_.engineArp1.clock == CLOCK_INTERNAL) {
-        if (idle_ticks_ >= 96 || !running_) {
+        if (wasEmpty || idle_ticks_ >= 96 || !running_) {
             Start();
         }
         idle_ticks_ = 0;
+    } else if (wasEmpty) {
+        resetArpPatternState();
     }
 
-    if (latch_ && !recording_) {
+    if (isNewLatchedChord) {
         note_stack_.Clear();
         recording_ = 1;
     }
@@ -2688,6 +1101,9 @@ void Timbre::arpeggiatorNoteOff(char note) {
     }
     if (!latch_) {
         note_stack_.NoteOff(note);
+        if (note_stack_.size() == 0) {
+            resetArpPatternState();
+        }
     } else {
         if (note == note_stack_.most_recent_note().note) {
             recording_ = 0;
@@ -2715,12 +1131,159 @@ void Timbre::OnMidiStop() {
 }
 
 void Timbre::OnMidiClock() {
-    if (params_.engineArp1.clock == CLOCK_EXTERNAL && running_) {
-        Tick();
+    if (params_.engineArp1.clock == CLOCK_EXTERNAL) {
+        if (extClockCounter_ > 2 && extClockCounter_ < 2000) {
+            extBlocksPerTick_ = (float) extClockCounter_;
+        }
+        extClockCounter_ = 0;
+        if (running_) {
+            Tick();
+        }
     }
 }
 
-void Timbre::SendNote(uint8_t note, uint8_t velocity) {
+void Timbre::updateArpStrum() {
+    uint8_t remaining = 0;
+    bool stoppedPrevRatchet = false;
+    for (uint8_t i = 0; i < arpStrumCount_; i++) {
+        if (arpStrumDelay_[i] > 0) {
+            arpStrumDelay_[i]--;
+        }
+        if (arpStrumDelay_[i] == 0) {
+            if (!stoppedPrevRatchet) {
+                stopArpRatchet();
+                stoppedPrevRatchet = true;
+            }
+            SendNote(arpStrumNotes_[i], arpStrumVelocities_[i], (int) arpPendingStepMode_);
+        } else {
+            if (remaining != i) {
+                arpStrumNotes_[remaining] = arpStrumNotes_[i];
+                arpStrumVelocities_[remaining] = arpStrumVelocities_[i];
+                arpStrumDelay_[remaining] = arpStrumDelay_[i];
+            }
+            remaining++;
+        }
+    }
+    arpStrumCount_ = remaining;
+}
+
+void Timbre::stopArpRatchet() {
+    if (arpRatchetActive_) {
+        if (arpRatchetGateOpen_) {
+            for (uint8_t i = 0; i < arpRatchetCount_; i++) {
+                preenNoteOff(arpRatchetNotes_[i]);
+            }
+            arpRatchetGateOpen_ = false;
+        }
+        arpRatchetActive_ = false;
+        arpRatchetCount_ = 0;
+    }
+}
+
+static inline float getRatchetDensityScale(float subBlocks) {
+    if (subBlocks >= 90.0f) {
+        return 1.0f;
+    }
+    float scale = 0.70f + 0.30f * ((subBlocks - 42.0f) / 48.0f);
+    return (scale < 0.70f) ? 0.70f : scale;
+}
+
+void Timbre::updateArpRatchet() {
+    arpRatchetElapsedBlocks_ += 1.0f;
+    arpRatchetSubElapsed_ += 1.0f;
+
+    if (arpRatchetGateOpen_ && arpRatchetSubElapsed_ >= arpRatchetGateBlocks_) {
+        for (uint8_t i = 0; i < arpRatchetCount_; i++) {
+            preenNoteOff(arpRatchetNotes_[i]);
+        }
+        arpRatchetGateOpen_ = false;
+    }
+
+    if (arpRatchetElapsedBlocks_ >= (arpRatchetTotalBlocks_ - 0.5f)) {
+        stopArpRatchet();
+        return;
+    }
+
+    if (arpRatchetSubElapsed_ >= arpRatchetSubBlocks_) {
+        arpRatchetSubElapsed_ -= arpRatchetSubBlocks_;
+        if ((arpRatchetTotalBlocks_ - arpRatchetElapsedBlocks_) >= (arpRatchetSubBlocks_ * 0.4f)) {
+            arpRatchetHitIndex_++;
+            float progress = (arpRatchetSubDiv_ > 1) ? ((float) arpRatchetHitIndex_ / (float) (arpRatchetSubDiv_ - 1)) : 1.0f;
+            if (progress > 1.0f) {
+                progress = 1.0f;
+            }
+            float rampScale = (arpRatchetSign_ >= 0) ? (0.25f + 0.75f * progress) : (1.0f - 0.75f * progress);
+            float densityScale = getRatchetDensityScale(arpRatchetSubBlocks_);
+
+            int effVel = (int) arpRatchetVelocity_;
+            if (voiceNumber_[0] >= 0) {
+                effVel += (int) roundf(voices_[voiceNumber_[0]]->matrix.getDestination(MTX_DEST_ARP_VEL) * 64.0f);
+            }
+            effVel = (int) roundf((float) effVel * rampScale * densityScale);
+            if (effVel < 1) {
+                effVel = 1;
+            } else if (effVel > 127) {
+                effVel = 127;
+            }
+            uint8_t hitVelocity = (uint8_t) effVel;
+            for (uint8_t i = 0; i < arpRatchetCount_; i++) {
+                preenNoteOn(arpRatchetNotes_[i], hitVelocity);
+            }
+            arpRatchetGateOpen_ = true;
+        } else {
+            stopArpRatchet();
+        }
+    }
+}
+
+int Timbre::getArpStepTicks() const {
+    int divIdx = (int) params_.engineArp2.division;
+    if (voiceNumber_[0] >= 0) {
+        divIdx += (int) roundf(voices_[voiceNumber_[0]]->matrix.getDestination(MTX_DEST_ARP_DIV) * 12.0f);
+    }
+    if (divIdx < 0) {
+        divIdx = 0;
+    } else if (divIdx > 16) {
+        divIdx = 16;
+    }
+    return midi_clock_tick_per_step[divIdx];
+}
+
+void Timbre::SendNote(uint8_t note, uint8_t velocity, int stepMode) {
+    Matrix *arpMatrix = (voiceNumber_[0] >= 0) ? &voices_[voiceNumber_[0]]->matrix : NULL;
+    uint8_t baseVelocity = velocity;
+    int ratchetMode = 0;
+    int8_t ratchetSign = 1;
+    if (arpMatrix != NULL) {
+        int effNote = (int) note + (int) roundf(arpMatrix->getDestination(MTX_DEST_ARP_NOTE) * 12.0f);
+        if (effNote < 0) {
+            effNote = 0;
+        } else if (effNote > 127) {
+            effNote = 127;
+        }
+        note = (uint8_t) effNote;
+
+        int effVel = (int) velocity + (int) roundf(arpMatrix->getDestination(MTX_DEST_ARP_VEL) * 64.0f);
+        if (effVel < 1) {
+            effVel = 1;
+        } else if (effVel > 127) {
+            effVel = 127;
+        }
+        velocity = (uint8_t) effVel;
+
+        float ratchetVal = arpMatrix->getDestination(MTX_DEST_ARP_RATCHET);
+        ratchetSign = (ratchetVal < 0.0f) ? -1 : 1;
+        float absRatchet = fabsf(ratchetVal);
+        if (absRatchet >= 0.04f) {
+            float curved = 0.25f * absRatchet + 0.75f * absRatchet * absRatchet * absRatchet;
+            ratchetMode = (int) roundf(curved * 7.0f);
+            if (ratchetMode < 1) {
+                ratchetMode = 1;
+            } else if (ratchetMode > 11) {
+                ratchetMode = 11;
+            }
+        }
+    }
 
     // If there are some Note Off messages for the note about to be triggeered
     // remove them from the queue and process them now.
@@ -2729,8 +1292,107 @@ void Timbre::SendNote(uint8_t note, uint8_t velocity) {
     }
 
     // Send a note on and schedule a note off later.
-    preenNoteOn(note, velocity);
-    event_scheduler_.Schedule(note, 0, midi_clock_tick_per_step[(int) params_.engineArp2.duration] - 1, 0);
+    if (stepMode < 0) {
+        stepMode = getArpeggiatorStepMode();
+    }
+    if (stepMode == ARP_STEP_MODE_RATCHET2 && ratchetMode == 0) {
+        ratchetMode = 1;
+    } else if (stepMode == ARP_STEP_MODE_SLAP) {
+        int slapVel = (int) velocity + ((int) velocity >> 2);
+        velocity = (uint8_t) ((slapVel > 127) ? 127 : slapVel);
+    }
+
+    int rawDurTicks = (int) midi_clock_tick_per_step[(int) params_.engineArp2.duration];
+    int stepTicks = getArpStepTicks();
+    if (arpMatrix != NULL) {
+        rawDurTicks += (int) roundf(arpMatrix->getDestination(MTX_DEST_ARP_GATE) * (float) stepTicks);
+    }
+    if (stepMode == ARP_STEP_MODE_TIE && rawDurTicks < (stepTicks + 1)) {
+        rawDurTicks = stepTicks + 1;
+    } else if (stepMode == ARP_STEP_MODE_SLAP) {
+        rawDurTicks = (int) roundf((float) rawDurTicks * 0.25f);
+        if (rawDurTicks < 2) {
+            rawDurTicks = 2;
+        } else if (rawDurTicks > 7) {
+            rawDurTicks = 7;
+        }
+    }
+
+    int subDiv = 1;
+    float totalBlocks = 0.0f;
+    float subBlocks = 0.0f;
+    float densityScale = 1.0f;
+    if (ratchetMode > 0) {
+        // Keep ratchet spacing >= 42 audio blocks (~28 ms at 1500 Hz) so transients
+        // do not stack into audio-rate buzz.
+        const float minSubBlocks = 42.0f;
+        float blocksPerTick = (params_.engineArp1.clock == CLOCK_EXTERNAL)
+            ? extBlocksPerTick_
+            : ((ticksEveryNCalls_ > 2.0f) ? ticksEveryNCalls_ : 31.25f);
+        totalBlocks = (float) stepTicks * blocksPerTick * arpSwingStepScale_;
+        int maxSubDiv = (int) floorf(totalBlocks / minSubBlocks);
+        subDiv = ratchetMode + 1;
+        if (subDiv > maxSubDiv) {
+            subDiv = maxSubDiv;
+        }
+        if (subDiv < 2) {
+            ratchetMode = 0;
+        } else {
+            subBlocks = totalBlocks / (float) subDiv;
+            densityScale = getRatchetDensityScale(subBlocks);
+        }
+    }
+
+    uint8_t firstHitVel = velocity;
+    if (ratchetMode > 0) {
+        float firstScale = (ratchetSign > 0) ? (0.25f * densityScale) : densityScale;
+        int scaled = (int) roundf((float) velocity * firstScale);
+        firstHitVel = (uint8_t) ((scaled < 1) ? 1 : scaled);
+    }
+    preenNoteOn(note, firstHitVel);
+
+    if (ratchetMode > 0) {
+        // Ratchet subdivisions of the current arpeggiator step (stepTicks):
+        // 1..7 -> x2..x8 subdivisions (and up to x12 when Mult > 1.0), bounded by minSubBlocks.
+        arpRatchetTotalBlocks_ = totalBlocks;
+        arpRatchetSubBlocks_ = subBlocks;
+        float gateRatio = (stepTicks > 0) ? ((float) rawDurTicks / (float) stepTicks) : 0.75f;
+        if (gateRatio < 0.35f) {
+            gateRatio = 0.35f;
+        } else if (gateRatio > 0.85f) {
+            gateRatio = 0.85f;
+        }
+        arpRatchetGateBlocks_ = arpRatchetSubBlocks_ * gateRatio;
+        if (arpRatchetGateBlocks_ < 10.0f) {
+            arpRatchetGateBlocks_ = 10.0f;
+        }
+        if (arpRatchetGateBlocks_ > (arpRatchetSubBlocks_ - 4.0f)) {
+            arpRatchetGateBlocks_ = arpRatchetSubBlocks_ - 4.0f;
+        }
+        arpRatchetElapsedBlocks_ = 0.0f;
+        arpRatchetSubElapsed_ = 0.0f;
+        if (arpRatchetCount_ < 8) {
+            arpRatchetNotes_[arpRatchetCount_++] = note;
+        }
+        arpRatchetVelocity_ = baseVelocity;
+        arpRatchetHitIndex_ = 0;
+        arpRatchetSubDiv_ = (uint8_t) subDiv;
+        arpRatchetSign_ = ratchetSign;
+        arpRatchetGateOpen_ = true;
+        arpRatchetActive_ = true;
+        return;
+    }
+
+    int durTicks = rawDurTicks - 1;
+    if (arpSwingStepScale_ < 1.0f && durTicks > 1) {
+        durTicks = (int) roundf((float) durTicks * arpSwingStepScale_);
+    }
+    if (durTicks < 1) {
+        durTicks = 1;
+    } else if (durTicks > 192) {
+        durTicks = 192;
+    }
+    event_scheduler_.Schedule(note, 0, (uint8_t) durTicks, 0);
 }
 
 void Timbre::SendLater(uint8_t note, uint8_t velocity, uint8_t when, uint8_t tag) {
@@ -2757,6 +1419,10 @@ void Timbre::SendScheduledNotes() {
 }
 
 void Timbre::FlushQueue() {
+    stopArpRatchet();
+    arpStrumCount_ = 0;
+    arpPendingStepMode_ = ARP_STEP_MODE_NORM;
+    arpSwingStepScale_ = 1.0f;
     while (event_scheduler_.size()) {
         SendScheduledNotes();
     }
@@ -2779,18 +1445,123 @@ void Timbre::Tick() {
 
     SendScheduledNotes();
 
-    if (tick_ >= midi_clock_tick_per_step[(int) params_.engineArp2.division]) {
+    int stepTicks = getArpStepTicks();
+    if (tick_ >= stepTicks) {
         tick_ = 0;
+        arpStrumCount_ = 0;
+
         uint16_t pattern = getArpeggiatorPattern();
+        uint16_t accentMask = getArpeggiatorAccentMask();
+        int patternLen = getArpeggiatorPatternLength();
+        uint16_t endMask = (uint16_t) (1u << (patternLen - 1));
+        if (bitmask_ == 0 || bitmask_ > endMask) {
+            bitmask_ = 1;
+        }
+        int curPatternStep = 0;
+        {
+            uint16_t m = bitmask_;
+            while ((m & 1u) == 0 && curPatternStep < 15) {
+                m >>= 1;
+                curPatternStep++;
+            }
+        }
+        int nextPatternStep = (curPatternStep + 1 < patternLen) ? (curPatternStep + 1) : 0;
+
+        int grooveIdx = 0, humanize = 0;
+        getArpSwingParams(&params_, &grooveIdx, &humanize);
+        bool curSwung = isArpSwingStep(curPatternStep, grooveIdx);
+        bool nextSwung = isArpSwingStep(nextPatternStep, grooveIdx);
+
+        float swingNorm = params_.midiNote1Curve.unused1 * 0.01f;
+        if (swingNorm < 0.0f) {
+            swingNorm = 0.0f;
+        } else if (swingNorm > 0.50f) {
+            swingNorm = 0.50f;
+        }
+        if (swingNorm > 0.0f) {
+            float curOffset = curSwung ? swingNorm : 0.0f;
+            float nextOffset = nextSwung ? swingNorm : 0.0f;
+            arpSwingStepScale_ = 1.0f + nextOffset - curOffset;
+        } else {
+            arpSwingStepScale_ = 1.0f;
+        }
+        float swingVelScale = (curSwung && swingNorm > 0.0f)
+            ? (1.0f - swingNorm * getArpSwingVelAttenCoeff(grooveIdx))
+            : 1.0f;
+
+        uint16_t swingDelay = 0;
+        float blocksPerTick = (params_.engineArp1.clock == CLOCK_EXTERNAL)
+            ? extBlocksPerTick_
+            : ((ticksEveryNCalls_ > 2.0f) ? ticksEveryNCalls_ : 31.25f);
+        float stepBlocks = (float) stepTicks * blocksPerTick;
+        if (curSwung && swingNorm > 0.0f) {
+            int d = (int) roundf(swingNorm * stepBlocks);
+            swingDelay = (uint16_t) ((d < 1) ? 1 : d);
+        }
+        if (humanize > 0 && curPatternStep > 0) {
+            int hd = (int) roundf(fabsf(noise[0]) * stepBlocks * ((float) humanize * 0.0030f));
+            if (hd > 0) {
+                int maxTotal = (int) stepBlocks - 4;
+                int totalDelay = (int) swingDelay + hd;
+                if (maxTotal > 1 && totalDelay > maxTotal) {
+                    totalDelay = maxTotal;
+                }
+                swingDelay = (uint16_t) totalDelay;
+            }
+        }
+        int humnVel = (humanize > 0) ? (int) roundf(noise[1] * ((float) humanize * 0.40f)) : 0;
+        const uint8_t effectivePart = getEffectiveCptPart();
         uint8_t has_arpeggiator_note = (bitmask_ & pattern) ? 255 : 0;
-        const int num_notes = note_stack_.size();
+        bool has_accent = (bitmask_ & accentMask) != 0;
+        int stepMode = getArpeggiatorStepMode();
+
+        updateArpAboveAnchor();
+
+        uint8_t poolIndices[16];
+        const int num_notes = buildCounterpointPool(note_stack_, poolIndices);
         const int direction = params_.engineArp1.direction;
 
+        onArpStepTriggered((uint8_t) curPatternStep);
+
+        if (num_notes == 0) {
+            stopArpRatchet();
+            uint8_t activeNote = getVoicingActiveNote();
+            if (event_scheduler_.size() == 0 && activeNote != 0) {
+                preenNoteOff((char) activeNote, false);
+            }
+        }
         if (num_notes && has_arpeggiator_note) {
-            if (ARPEGGIO_DIRECTION_CHORD != direction) {
-                StepArpeggio();
+            if (swingDelay == 0) {
+                stopArpRatchet();
+            }
+            arpPendingStepMode_ = (uint8_t) stepMode;
+            if (voiceNumber_[0] >= 0) {
+                voices_[voiceNumber_[0]]->arpStepSeqNoteOn();
+            }
+            if (ARPEGGIO_DIRECTION_CHORD != direction && ARPEGGIO_DIRECTION_STRIDE != direction && stepMode != ARP_STEP_MODE_CHORD) {
+                StepArpeggio((uint8_t) num_notes);
                 int step, transpose = 0;
-                if (current_direction_ > 0) {
+                if (direction == ARPEGGIO_DIRECTION_CONVERGE) {
+                    int pos = current_step_;
+                    step = (pos & 1) ? ((num_notes - 1) - (pos >> 1)) : (pos >> 1);
+                } else if (direction == ARPEGGIO_DIRECTION_DIVERGE) {
+                    int revPos = (num_notes - 1) - current_step_;
+                    step = (revPos & 1) ? ((num_notes - 1) - (revPos >> 1)) : (revPos >> 1);
+                } else if (direction == ARPEGGIO_DIRECTION_THUMB && num_notes > 2) {
+                    step = (current_step_ & 1) ? (1 + (current_step_ >> 1)) : 0;
+                } else if (direction == ARPEGGIO_DIRECTION_PINKY && num_notes > 2) {
+                    step = (current_step_ & 1) ? (num_notes - 1) : (current_step_ >> 1);
+                } else if (direction == ARPEGGIO_DIRECTION_LEAP) {
+                    if (num_notes > 2) {
+                        int half = (num_notes + 1) >> 1;
+                        step = (current_step_ & 1) ? (half + (current_step_ >> 1)) : (current_step_ >> 1);
+                        if (step >= num_notes) {
+                            step = num_notes - 1;
+                        }
+                    } else {
+                        step = current_step_;
+                    }
+                } else if (current_direction_ > 0) {
                     step = start_step_ + current_step_;
                     if (step >= num_notes) {
                         step -= num_notes;
@@ -2803,34 +1574,266 @@ void Timbre::Tick() {
                         transpose = -12;
                     }
                 }
-                const NoteEntry &noteEntry = ARPEGGIO_DIRECTION_PLAYED == direction ? note_stack_.played_note(step) : note_stack_.sorted_note(step);
-
-                uint8_t note = noteEntry.note;
-                uint8_t velocity = noteEntry.velocity;
-                note += 12 * current_octave_;
-                if (__canTranspose(direction))
-                    note += transpose;
-
-                while (note > 127) {
-                    note -= 12;
+                if (step < 0) {
+                    step = 0;
+                } else if (step >= num_notes) {
+                    step = num_notes - 1;
                 }
 
-                SendNote(note, velocity);
+                const NoteEntry &noteEntry = (ARPEGGIO_DIRECTION_PLAYED == direction && effectivePart == CPT_PART_ALL)
+                    ? note_stack_.played_note(poolIndices[step])
+                    : note_stack_.sorted_note(poolIndices[step]);
+
+                uint8_t note = noteEntry.note;
+                int effVel = (int) roundf((float) noteEntry.velocity * swingVelScale) + (has_accent ? 32 : 0) + humnVel;
+                if (effVel < 1) {
+                    effVel = 1;
+                } else if (effVel > 127) {
+                    effVel = 127;
+                }
+                uint8_t velocity = (uint8_t) effVel;
+                int totalTranspose = 12 * (int) current_octave_;
+                if (__canTranspose(direction)) {
+                    totalTranspose += transpose;
+                }
+                if (stepMode == ARP_STEP_MODE_OCT_UP) {
+                    totalTranspose += 12;
+                } else if (stepMode == ARP_STEP_MODE_OCT_DOWN && (int) note + totalTranspose >= 12) {
+                    totalTranspose -= 12;
+                }
+                int rawPitch = (int) note + totalTranspose;
+                while (rawPitch > 127) {
+                    rawPitch -= 12;
+                }
+                if (rawPitch < 0) {
+                    rawPitch = 0;
+                }
+                note = (uint8_t) rawPitch;
+
+                uint8_t arpRule = getCptRuleMode();
+                pushCptRuleHistory(note, velocity);
+                if (arpRule != CPT_RULE_ALL) {
+                    if (arpRule == CPT_RULE_MIRROR) {
+                        int maxOct = (int) params_.engineArp1.octave - 1;
+                        if (maxOct < 0) maxOct = 0;
+                        int mirOct = maxOct - (int) current_octave_;
+                        if (mirOct < 0) mirOct = 0;
+                        int mirTranspose = 12 * mirOct;
+                        if (__canTranspose(direction)) {
+                            mirTranspose -= transpose;
+                        }
+                        if (stepMode == ARP_STEP_MODE_OCT_UP) {
+                            mirTranspose += 12;
+                        } else if (stepMode == ARP_STEP_MODE_OCT_DOWN) {
+                            mirTranspose -= 12;
+                        }
+                        int basePitch = 0;
+                        if (num_notes >= 2) {
+                            int mStep = (num_notes - 1) - step;
+                            basePitch = (int) note_stack_.sorted_note(poolIndices[mStep]).note;
+                        } else {
+                            // Diatonic register-adaptive mirror reflection (snaps to channel-wide detected key)
+                            basePitch = (int) computeArpMirrorSingleNote(noteEntry.note);
+                        }
+                        int mPitch = basePitch + mirTranspose;
+                        while (mPitch > 115) mPitch -= 12;
+                        while (mPitch < 12) mPitch += 12;
+                        note = (uint8_t) mPitch;
+                    }
+                    if (arpRule == CPT_RULE_ACCENT) {
+                        if (!has_accent && noteEntry.velocity < 80) {
+                            if (bitmask_ >= endMask) {
+                                bitmask_ = 1;
+                            } else {
+                                bitmask_ <<= 1;
+                            }
+                            return;
+                        }
+                        int boost = (int) velocity + 24;
+                        velocity = (uint8_t) ((boost > 127) ? 127 : boost);
+                    } else if (arpRule == CPT_RULE_SOFT) {
+                        if (has_accent || noteEntry.velocity >= 64) {
+                            if (bitmask_ >= endMask) {
+                                bitmask_ = 1;
+                            } else {
+                                bitmask_ <<= 1;
+                            }
+                            return;
+                        }
+                    } else if (!applyCptRuleArp(arpRule, step, num_notes, &note, &velocity)) {
+                        if (bitmask_ >= endMask) {
+                            bitmask_ = 1;
+                        } else {
+                            bitmask_ <<= 1;
+                        }
+                        return;
+                    }
+                }
+                setVoicingLastOutputNote(note);
+
+                uint8_t compNote = 0;
+                bool hasDyad = false;
+                if (stepMode == ARP_STEP_MODE_DYAD) {
+                    if (num_notes >= 2) {
+                        int compIdx = (num_notes >= 3) ? ((step + 2) % num_notes) : ((step + 1) & 1);
+                        const NoteEntry &compEntry = (ARPEGGIO_DIRECTION_PLAYED == direction && effectivePart == CPT_PART_ALL)
+                            ? note_stack_.played_note(poolIndices[compIdx])
+                            : note_stack_.sorted_note(poolIndices[compIdx]);
+                        int cn = (int) compEntry.note + 12 * current_octave_ + (__canTranspose(direction) ? transpose : 0);
+                        while (cn > 127) {
+                            cn -= 12;
+                        }
+                        if (cn >= 0 && cn != note) {
+                            compNote = (uint8_t) cn;
+                            hasDyad = true;
+                        }
+                    } else {
+                        compNote = (note <= 120) ? (uint8_t) (note + 7) : (uint8_t) (note - 5);
+                        hasDyad = true;
+                    }
+                }
+
+                if (swingDelay == 0) {
+                    SendNote(note, velocity, stepMode);
+                    if (hasDyad) {
+                        uint8_t compVel = (uint8_t) ((velocity * 7) >> 3);
+                        if (compVel < 1) {
+                            compVel = 1;
+                        }
+                        SendNote(compNote, compVel, stepMode);
+                    }
+                } else {
+                    arpStrumNotes_[0] = note;
+                    arpStrumVelocities_[0] = velocity;
+                    arpStrumDelay_[0] = swingDelay;
+                    arpStrumCount_ = 1;
+                    if (hasDyad) {
+                        uint8_t compVel = (uint8_t) ((velocity * 7) >> 3);
+                        if (compVel < 1) {
+                            compVel = 1;
+                        }
+                        arpStrumNotes_[1] = compNote;
+                        arpStrumVelocities_[1] = compVel;
+                        arpStrumDelay_[1] = (uint16_t) (swingDelay + 3);
+                        arpStrumCount_ = 2;
+                    }
+                }
             } else {
-                for (int i = 0; i < note_stack_.size(); ++i) {
+                uint8_t arpRule = getCptRuleMode();
+                if (arpRule == CPT_RULE_ACCENT && !has_accent) {
+                    bool anyAcc = false;
+                    for (int idx = 0; idx < num_notes; ++idx) {
+                        if (note_stack_.sorted_note(poolIndices[idx]).velocity >= 80) {
+                            anyAcc = true;
+                            break;
+                        }
+                    }
+                    if (!anyAcc) {
+                        if (bitmask_ >= endMask) bitmask_ = 1;
+                        else bitmask_ <<= 1;
+                        return;
+                    }
+                } else if (arpRule == CPT_RULE_SOFT && has_accent) {
+                    if (bitmask_ >= endMask) bitmask_ = 1;
+                    else bitmask_ <<= 1;
+                    return;
+                }
+                uint32_t seed = (uint32_t) chord_cycle_ * 2654435761u;
+                bool strumDown = has_accent
+                    ? (((seed >> 8) % 5u) == 0u)
+                    : (((seed >> 8) & 1u) != 0u);
+                bool highPhase = (chord_cycle_ & 1u) != 0u;
+                chord_cycle_++;
+
+                int chordIndices[16];
+                int chordCount = 0;
+                if (direction == ARPEGGIO_DIRECTION_STRIDE && stepMode != ARP_STEP_MODE_CHORD) {
+                    if (num_notes == 1) {
+                        chordIndices[chordCount++] = poolIndices[0];
+                    } else if (num_notes == 2) {
+                        chordIndices[chordCount++] = poolIndices[highPhase ? 1 : 0];
+                    } else if (!highPhase) {
+                        chordIndices[chordCount++] = poolIndices[0];
+                    } else if (num_notes == 3) {
+                        chordIndices[chordCount++] = poolIndices[1];
+                        chordIndices[chordCount++] = poolIndices[2];
+                    } else {
+                        chordIndices[chordCount++] = poolIndices[num_notes - 2];
+                        chordIndices[chordCount++] = poolIndices[num_notes - 1];
+                    }
+                } else if (num_notes <= 3) {
+                    for (int idx = 0; idx < num_notes && idx < 16; ++idx) {
+                        chordIndices[chordCount++] = poolIndices[idx];
+                    }
+                } else if (!highPhase) {
+                    chordIndices[chordCount++] = poolIndices[0];
+                    chordIndices[chordCount++] = poolIndices[1];
+                } else {
+                    chordIndices[chordCount++] = poolIndices[num_notes - 2];
+                    chordIndices[chordCount++] = poolIndices[num_notes - 1];
+                }
+
+                bool hasRatchet = (stepMode == ARP_STEP_MODE_RATCHET2)
+                    || (voiceNumber_[0] >= 0 && fabsf(voices_[voiceNumber_[0]]->matrix.getDestination(MTX_DEST_ARP_RATCHET)) >= 0.04f);
+                // Tight, organic strum spacing: ~2-5 ms per note (3-7 blocks at 1500 Hz).
+                int baseStrum = has_accent
+                    ? (3 + (int) ((seed >> 2) % 3u))
+                    : (4 + (int) ((seed >> 2) % 4u));
+                int accumDelay = 0;
+
+                for (int idx = 0; idx < chordCount; ++idx) {
+                    int i = strumDown ? chordIndices[chordCount - 1 - idx] : chordIndices[idx];
                     const NoteEntry &noteEntry = note_stack_.sorted_note(i);
-                    SendNote(noteEntry.note, noteEntry.velocity);
+                    int effVel = (int) roundf((float) noteEntry.velocity * swingVelScale) + (has_accent ? 24 : 0) + humnVel;
+                    if (chordCount > 1) {
+                        int velJitter = ((int) ((seed >> (12 + (idx & 3) * 3)) & 7u) - 3) * 2;
+                        effVel += (-4 * idx) + velJitter;
+                    }
+                    if (effVel < 32) {
+                        effVel = 32;
+                    } else if (effVel > 127) {
+                        effVel = 127;
+                    }
+                    uint8_t chordNote = noteEntry.note;
+                    if (stepMode == ARP_STEP_MODE_OCT_UP && chordNote <= 115) {
+                        chordNote += 12;
+                    } else if (stepMode == ARP_STEP_MODE_OCT_DOWN && chordNote >= 12) {
+                        chordNote -= 12;
+                    }
+
+                    if ((swingDelay == 0 && (idx == 0 || hasRatchet)) || arpStrumCount_ >= 8) {
+                        SendNote(chordNote, (uint8_t) effVel, stepMode);
+                    } else {
+                        uint16_t noteDelay = swingDelay;
+                        if (idx > 0 && !hasRatchet) {
+                            int jitter = (int) ((seed >> (4 + (idx & 3) * 2)) & 3u) - 1;
+                            int stepDelay = baseStrum + jitter;
+                            if (stepDelay < 2) {
+                                stepDelay = 2;
+                            }
+                            accumDelay += stepDelay;
+                            if (accumDelay > 48) {
+                                accumDelay = 48;
+                            }
+                            noteDelay = (uint16_t) (swingDelay + accumDelay);
+                        }
+                        arpStrumNotes_[arpStrumCount_] = chordNote;
+                        arpStrumVelocities_[arpStrumCount_] = (uint8_t) effVel;
+                        arpStrumDelay_[arpStrumCount_] = noteDelay;
+                        arpStrumCount_++;
+                    }
                 }
             }
         }
-        bitmask_ <<= 1;
-        if (!bitmask_) {
+        if (bitmask_ >= endMask) {
             bitmask_ = 1;
+        } else {
+            bitmask_ <<= 1;
         }
     }
 }
 
-void Timbre::StepArpeggio() {
+void Timbre::StepArpeggio(uint8_t effectiveNumNotes) {
 
     if (current_octave_ == 127) {
         StartArpeggio();
@@ -2838,7 +1841,10 @@ void Timbre::StepArpeggio() {
     }
 
     int direction = params_.engineArp1.direction;
-    uint8_t num_notes = note_stack_.size();
+    uint8_t num_notes = (effectiveNumNotes > 0) ? effectiveNumNotes : note_stack_.size();
+    if (num_notes == 0) {
+        return;
+    }
     if (direction == ARPEGGIO_DIRECTION_RANDOM) {
         uint8_t random_byte = *(uint8_t*) noise;
         current_octave_ = random_byte & 0xf;
@@ -2849,17 +1855,41 @@ void Timbre::StepArpeggio() {
         while (current_step_ >= num_notes) {
             current_step_ -= num_notes;
         }
+    } else if (direction == ARPEGGIO_DIRECTION_RANDOM_WALK) {
+        uint8_t random_byte = *(uint8_t*) noise;
+        int delta = (random_byte % 3) - 1;
+        int totalNotes = num_notes * (int) params_.engineArp1.octave;
+        int flat = (int) current_octave_ * num_notes + (int) current_step_ + delta;
+        if (flat < 0) {
+            flat = (totalNotes > 1) ? 1 : 0;
+        } else if (flat >= totalNotes) {
+            flat = (totalNotes > 1) ? (totalNotes - 2) : 0;
+        }
+        current_octave_ = (uint8_t) (flat / num_notes);
+        current_step_ = (uint8_t) (flat % num_notes);
+    } else if (direction == ARPEGGIO_DIRECTION_OCTAVE_NOTE) {
+        if (++current_octave_ >= params_.engineArp1.octave) {
+            current_octave_ = 0;
+            ++current_step_;
+        }
+        if (current_step_ >= num_notes) {
+            current_step_ = 0;
+        }
     } else {
-        // NOTE: We always count [0 - num_notes) here; the actual handling of direction is in Tick()
+        // NOTE: We always count [0 - cycleLen) here; the actual handling of direction is in Tick()
+        uint8_t cycleLen = num_notes;
+        if ((direction == ARPEGGIO_DIRECTION_THUMB || direction == ARPEGGIO_DIRECTION_PINKY) && num_notes > 2) {
+            cycleLen = (uint8_t) (2 * (num_notes - 1));
+        }
 
         uint8_t trigger_change = 0;
-        if (++current_step_ >= num_notes) {
+        if (++current_step_ >= cycleLen) {
             current_step_ = 0;
             trigger_change = 1;
         }
 
         // special case the 'ROTATE' and 'SHIFT' modes, they might not change the octave until the cycle is through
-        if (trigger_change && (direction >= ARPEGGIO_DIRECTION_ROTATE_UP)) {
+        if (trigger_change && (direction >= ARPEGGIO_DIRECTION_ROTATE_UP && direction <= ARPEGGIO_DIRECTION_SHIFT_UP_DOWN)) {
             if (++start_step_ >= num_notes)
                 start_step_ = 0;
             else
@@ -2872,8 +1902,8 @@ void Timbre::StepArpeggio() {
                 if (__canChangeDir(direction)) {
                     current_direction_ = -current_direction_;
                     StartArpeggio();
-                    if (num_notes > 1 || params_.engineArp1.octave > 1) {
-                        StepArpeggio();
+                    if (direction != ARPEGGIO_DIRECTION_UP_DOWN_INC && (num_notes > 1 || params_.engineArp1.octave > 1)) {
+                        StepArpeggio(num_notes);
                     }
                 } else {
                     StartArpeggio();
@@ -2894,13 +1924,27 @@ void Timbre::StartArpeggio() {
     }
 }
 
-void Timbre::Start() {
+void Timbre::resetArpPatternState() {
     bitmask_ = 1;
-    recording_ = 0;
-    running_ = 1;
-    tick_ = midi_clock_tick_per_step[(int) params_.engineArp2.division] - 1;
+    chord_cycle_ = 0;
+    arpStrumCount_ = 0;
+    arpPendingStepMode_ = ARP_STEP_MODE_NORM;
+    arpSwingStepScale_ = 1.0f;
+    resetArpVoicingState();
+    for (int k = 0; k < numberOfVoices_; k++) {
+        if (voiceNumber_[k] >= 0) {
+            voices_[voiceNumber_[k]]->arpStartStepSeq();
+        }
+    }
     current_octave_ = 127;
     current_direction_ = __getDirection(params_.engineArp1.direction);
+}
+
+void Timbre::Start() {
+    resetArpPatternState();
+    recording_ = 0;
+    running_ = 1;
+    tick_ = getArpStepTicks() - 1;
 }
 
 void Timbre::arpeggiatorSetHoldPedal(uint8_t value) {
@@ -3140,6 +2184,19 @@ void Timbre::verifyLfoUsed(int encoder, float oldValue, float newValue) {
                 int index = matrixRows[r].dest2 - MTX1_MUL;
                 if (matrixRows[index].source >= MATRIX_SOURCE_LFO1 && matrixRows[index].source <= MATRIX_SOURCE_LFOSEQ2) {
                     lfoUSed_[(int) matrixRows[index].source - MATRIX_SOURCE_LFO1]++;
+                }
+            }
+        }
+    }
+
+    // Keep LFO 1..3 running when referenced as a step trig/ratchet gate in an active StepSeq.
+    for (int s = 0; s < 2; s++) {
+        if (lfoUSed_[5 + s] > 0) {
+            const StepSequencerSteps *seqSteps = (s == 0) ? &params_.lfoSteps1 : &params_.lfoSteps2;
+            for (int k = 0; k < 16; k++) {
+                int mode = ((uint8_t) seqSteps->steps[k] >> 4) & 0x0F;
+                if (mode >= STEPSEQ_MODE_LFO1 && mode <= STEPSEQ_MODE_LFO3) {
+                    lfoUSed_[mode - STEPSEQ_MODE_LFO1]++;
                 }
             }
         }

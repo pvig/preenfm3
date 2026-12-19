@@ -18,6 +18,11 @@
 #include "Osc.h"
 #include "waves.h"
 
+#if defined(__GNUC__) && !defined(DEBUG)
+#pragma GCC push_options
+#pragma GCC optimize ("Ofast", "fast-math")
+#endif
+
 
 #define INV440 .002272727272727f
 
@@ -36,6 +41,77 @@ int Osc::oscValuesCpt = 1;
 
 // User waveforms
 float userWaveform[6][1024] __attribute__((section(".instruction_ram")));
+
+// Band-limited mipmap sub-tables for rich built-in waveforms (orders 10, 5, 2/3, 1)
+float sawMipmaps[4][2048] __attribute__((section(".ram_d1")));
+float squareMipmapsL1L2[2][2048] __attribute__((section(".ram_d1")));
+float squareMipmapsL3L4[2][2048] __attribute__((section(".ram_d2b")));
+float sq4MipmapsL1L2[2][1024] __attribute__((section(".ram_d1")));
+float sq4MipmapsL3L4[2][1024] __attribute__((section(".ram_d2b")));
+float sinZeroMipmaps[4][1024] __attribute__((section(".ram_d3")));
+float sinPosMipmaps[4][1024] __attribute__((section(".instruction_ram")));
+
+float* waveMipmapTables[NUMBER_OF_WAVETABLES][5];
+
+static void buildShapeMipmaps(
+    const float* baseTable,
+    int size,
+    int hLevel3,
+    float* level1,
+    float* level2,
+    float* level3,
+    float* level4)
+{
+    const float invN = 1.0f / (float)size;
+    const float twoInvN = 2.0f * invN;
+    const int sinStep = 2048 / size;
+
+    float dc = 0.0f;
+    for (int n = 0; n < size; n++) {
+        dc += baseTable[n];
+    }
+    dc *= invN;
+    for (int n = 0; n < size; n++) {
+        level1[n] = dc;
+    }
+
+    for (int h = 1; h <= 10; h++) {
+        float a_h = 0.0f;
+        float b_h = 0.0f;
+        const int phaseStep = h * sinStep;
+        int phase = 0;
+        for (int n = 0; n < size; n++) {
+            const float x = baseTable[n];
+            b_h += x * sinTable[phase & 0x7ff];
+            a_h += x * sinTable[(phase + 512) & 0x7ff];
+            phase += phaseStep;
+        }
+        a_h *= twoInvN;
+        b_h *= twoInvN;
+
+        phase = 0;
+        for (int n = 0; n < size; n++) {
+            level1[n] += a_h * sinTable[(phase + 512) & 0x7ff] + b_h * sinTable[phase & 0x7ff];
+            phase += phaseStep;
+        }
+
+        if (h == 1) {
+            for (int n = 0; n < size; n++) {
+                level4[n] = level1[n];
+            }
+        }
+        if (h == hLevel3) {
+            for (int n = 0; n < size; n++) {
+                level3[n] = level1[n];
+            }
+        }
+        if (h == 5) {
+            for (int n = 0; n < size; n++) {
+                level2[n] = level1[n];
+            }
+        }
+    }
+}
 
 struct WaveTable waveTables[NUMBER_OF_WAVETABLES]  = {
         //		OSC_SHAPE_SIN = 0,
@@ -154,19 +230,57 @@ struct WaveTable waveTables[NUMBER_OF_WAVETABLES]  = {
 };
 
 
-void Osc::init(SynthState* synthState, struct OscillatorParams *oscParams, DestinationEnum df) {
+void Osc::init(SynthState* synthState, struct OscillatorParams *oscParams, struct OperatorPhaseRowParams* phaseParamsBase, DestinationEnum df) {
 
     this->synthState_ = synthState;
     silence[0] = 0;
 
     this->destFreq = df;
+    this->destWarp = DESTINATION_NONE;
     this->oscillator = oscParams;
 
+    phaseWarpFallback = 0.0f;
+    phaseWarpParam = &phaseWarpFallback;
+    int opIndex = ((int)df) - ((int)OSC1_FREQ);
+    if ((unsigned int)opIndex < 6u && phaseParamsBase != nullptr) {
+        phaseWarpParam = &phaseParamsBase[opIndex].unused1;
+        destWarp = (DestinationEnum)(((int)OSC1_WARP) + opIndex);
+    }
     if (waveTables[0].precomputedValue <= 0) {
         for (int k=0; k<NUMBER_OF_WAVETABLES; k++) {
             waveTables[k].precomputedValue = (waveTables[k].max + 1) * waveTables[k].useFreq * PREENFM_FREQUENCY_INVERSED;
             waveTables[k].phaseMul = 1.f / (waveTables[k].max + 1);
+            for (int m = 0; m < 5; m++) {
+                waveMipmapTables[k][m] = waveTables[k].table;
+            }
         }
+
+        buildShapeMipmaps(sawTable, 2048, 2, sawMipmaps[0], sawMipmaps[1], sawMipmaps[2], sawMipmaps[3]);
+        for (int m = 0; m < 4; m++) {
+            waveMipmapTables[OSC_SHAPE_SAW][m + 1] = sawMipmaps[m];
+        }
+
+        buildShapeMipmaps(squareTable, 2048, 3, squareMipmapsL1L2[0], squareMipmapsL1L2[1], squareMipmapsL3L4[0], squareMipmapsL3L4[1]);
+        waveMipmapTables[OSC_SHAPE_SQUARE][1] = squareMipmapsL1L2[0];
+        waveMipmapTables[OSC_SHAPE_SQUARE][2] = squareMipmapsL1L2[1];
+        waveMipmapTables[OSC_SHAPE_SQUARE][3] = squareMipmapsL3L4[0];
+        waveMipmapTables[OSC_SHAPE_SQUARE][4] = squareMipmapsL3L4[1];
+
+        buildShapeMipmaps(sinOrZeroTable, 1024, 2, sinZeroMipmaps[0], sinZeroMipmaps[1], sinZeroMipmaps[2], sinZeroMipmaps[3]);
+        for (int m = 0; m < 4; m++) {
+            waveMipmapTables[OSC_SHAPE_SIN_ZERO][m + 1] = sinZeroMipmaps[m];
+        }
+
+        buildShapeMipmaps(sinPosTable, 1024, 2, sinPosMipmaps[0], sinPosMipmaps[1], sinPosMipmaps[2], sinPosMipmaps[3]);
+        for (int m = 0; m < 4; m++) {
+            waveMipmapTables[OSC_SHAPE_SIN_POS][m + 1] = sinPosMipmaps[m];
+        }
+
+        buildShapeMipmaps(sinSquareTable, 1024, 2, sq4MipmapsL1L2[0], sq4MipmapsL1L2[1], sq4MipmapsL3L4[0], sq4MipmapsL3L4[1]);
+        waveMipmapTables[OSC_SHAPE_SIN_SQUARE][1] = sq4MipmapsL1L2[0];
+        waveMipmapTables[OSC_SHAPE_SIN_SQUARE][2] = sq4MipmapsL1L2[1];
+        waveMipmapTables[OSC_SHAPE_SIN_SQUARE][3] = sq4MipmapsL3L4[0];
+        waveMipmapTables[OSC_SHAPE_SIN_SQUARE][4] = sq4MipmapsL3L4[1];
     }
     if (oscValuesCpt == 1) {
         oscValues[0] = oscValues1;
@@ -183,6 +297,11 @@ void Osc::init(SynthState* synthState, struct OscillatorParams *oscParams, Desti
 void Osc::newNote(struct OscState* oscState, float newNoteFrequency, float phase) {
 
     oscState->index = waveTables[(int) oscillator->shape].max * phase;
+    oscState->effectiveWarp = 0.0f;
+    oscState->waveDecimationStepPhase = 0;
+    oscState->waveDecimationHeldSample = 0.0f;
+    oscState->phaseRateScale = 1.0f;
+    oscState->oversample2x = 0;
     switch ((int)oscillator->frequencyType) {
     case OSC_FT_KEYBOARD:
         oscState->mainFrequency = newNoteFrequency * oscillator->frequencyMul * (1.0f + oscillator->detune * .05f) * (synthState_->mixerState.tuning_ * INV440);
@@ -218,28 +337,26 @@ void Osc::glideToNote(struct OscState* oscState, float newNoteFrequency) {
 
 
 float Osc::getNoteRealFrequencyEstimation(struct OscState* oscState, float newNoteFrequency) {
-    float realNoteFrequencyEstimation = 0;
+    float realNoteFrequencyEstimation = 0.0f;
     switch ((int)oscillator->frequencyType) {
     case OSC_FT_KEYBOARD:
-        realNoteFrequencyEstimation = newNoteFrequency *  oscillator->frequencyMul * (1.0f + oscillator->detune * .05f) * (synthState_->mixerState.tuning_ * INV440);
+        realNoteFrequencyEstimation = newNoteFrequency * oscillator->frequencyMul * (1.0f + oscillator->detune * .05f) * (synthState_->mixerState.tuning_ * INV440);
+        break;
     case OSC_FT_FIXE:
         realNoteFrequencyEstimation = oscState->mainFrequency;
+        break;
     case OSC_FT_KEYHZ:
-        realNoteFrequencyEstimation = newNoteFrequency *  oscillator->frequencyMul * (synthState_->mixerState.tuning_ * INV440) + oscillator->detune;
+        realNoteFrequencyEstimation = newNoteFrequency * oscillator->frequencyMul * (synthState_->mixerState.tuning_ * INV440) + oscillator->detune;
+        break;
     }
-    if (unlikely(realNoteFrequencyEstimation < 1)) {
-        return 1;
+    if (unlikely(realNoteFrequencyEstimation < 1.0f)) {
+        return 1.0f;
     } else {
         return realNoteFrequencyEstimation;
     }
 }
 
-
-void Osc::glideStep(struct OscState* oscState, float phase) {
-    oscState->mainFrequency = oscState->fromFrequency * (1 - phase) + oscState->nextFrequency * phase;
-}
-
-float exp2_harm[] = {
+const float exp2_harm[] = {
         /*-51.2*/ 0.051952368508924235,
         /*-51.1*/ 0.05225332551803182, /*-51*/ 0.052556025953357156, /*-50.9*/ 0.05286047991446555, /*-50.8*/ 0.05316669755942848, /*-50.7*/ 0.05347468910516262,
         /*-50.6*/ 0.05378446482777063, /*-50.5*/ 0.05409603506288395, /*-50.4*/ 0.05440941020600775, /*-50.3*/ 0.05472460071286783, /*-50.2*/ 0.05504161709975927,
@@ -446,3 +563,257 @@ float exp2_harm[] = {
         /*49.9*/ 17.85595428208357, /*50*/ 17.959392772949972, /*50.1*/ 18.063430476898098, /*50.2*/ 18.16807086513404, /*50.3*/ 18.27331742897234,
         /*50.4*/ 18.37917367995256, /*50.5*/ 18.485643149956363, /*50.6*/ 18.592729391325435, /*50.7*/ 18.700435976979936, /*50.8*/ 18.80876650053774,
         /*50.9*/ 18.917724576434363, /*51*/ 19.027313840043536, /*51.1*/ 19.137537947798467 };
+
+
+float* Osc::getNextBlock(struct OscState *oscState)  {
+
+    int shape = (int) oscillator->shape;
+    if (unlikely(shape == OSC_SHAPE_OFF)) {
+        static const float zeroOscBlock[BLOCK_SIZE] = { 0.0f };
+        oscState->index = 0.0f;
+        return (float *) zeroOscBlock;
+    }
+    int max = waveTables[shape].max;
+    float warp = oscState->effectiveWarp;
+    bool warpEnabled = warp != 0.0f;
+    float *wave = getWaveTableMipmap(shape, warpEnabled ? oscState->frequency * (1.0f + fabsf(warp)) : oscState->frequency);
+    float freq = (oscState->frequency * waveTables[shape].precomputedValue + waveTables[shape].floatToAdd) * oscState->phaseRateScale;
+    bool waveDecimationEnabled = oscState->waveDecimationEnabled != 0;
+    float fIndex = oscState->index;
+    if (unlikely(freq < 0.0f)) {
+        int shift = ((int)(-32.0f * freq) | max) + 1;
+        fIndex += (float)shift;
+    }
+    int iIndex;
+    float* oscValuesToFill = oscValues[oscValuesCpt];
+    oscValuesCpt++;
+    oscValuesCpt &= 0x3;
+
+    if (unlikely(waveDecimationEnabled)) {
+        float freq2 = freq + freq;
+        int k = 0;
+        if (oscState->waveDecimationStepPhase != 0) {
+            oscValuesToFill[k++] = oscState->waveDecimationHeldSample;
+            oscState->waveDecimationStepPhase = 0;
+        }
+
+        if (warpEnabled) {
+            int size = max + 1;
+            int halfSize = size >> 1;
+            float slopeFirstHalf = 1.0f + warp;
+            float slopeSecondHalf = 1.0f - warp;
+            float secondHalfOffset = ((float)size) * warp;
+            for (; k + 1 < BLOCK_SIZE; k += 2) {
+                fIndex += freq2;
+                iIndex = ((int)fIndex) & max;
+                iIndex = getWarpedIndexFast(iIndex, max, halfSize, slopeFirstHalf, slopeSecondHalf, secondHalfOffset);
+                float sample = quantizeWaveSample(oscState, wave[iIndex]);
+                oscState->waveDecimationHeldSample = sample;
+                oscValuesToFill[k] = sample;
+                oscValuesToFill[k + 1] = sample;
+            }
+            if (k < BLOCK_SIZE) {
+                fIndex += freq2;
+                iIndex = ((int)fIndex) & max;
+                iIndex = getWarpedIndexFast(iIndex, max, halfSize, slopeFirstHalf, slopeSecondHalf, secondHalfOffset);
+                float sample = quantizeWaveSample(oscState, wave[iIndex]);
+                oscState->waveDecimationHeldSample = sample;
+                oscValuesToFill[k] = sample;
+                oscState->waveDecimationStepPhase = 1;
+            }
+        } else {
+            for (; k + 1 < BLOCK_SIZE; k += 2) {
+                fIndex += freq2;
+                iIndex = ((int)fIndex) & max;
+                float sample = quantizeWaveSample(oscState, wave[iIndex]);
+                oscState->waveDecimationHeldSample = sample;
+                oscValuesToFill[k] = sample;
+                oscValuesToFill[k + 1] = sample;
+            }
+            if (k < BLOCK_SIZE) {
+                fIndex += freq2;
+                iIndex = ((int)fIndex) & max;
+                float sample = quantizeWaveSample(oscState, wave[iIndex]);
+                oscState->waveDecimationHeldSample = sample;
+                oscValuesToFill[k] = sample;
+                oscState->waveDecimationStepPhase = 1;
+            }
+        }
+        iIndex = (int)fIndex;
+        oscState->index = (fIndex - iIndex) + (iIndex & max);
+        return oscValuesToFill;
+    }
+
+    if (likely(!warpEnabled)) {
+        for (int k = 0; k < 32; ) {
+            fIndex += freq;
+            oscValuesToFill[k++] = sampleLinearPositive(wave, fIndex, max);
+
+            fIndex += freq;
+            oscValuesToFill[k++] = sampleLinearPositive(wave, fIndex, max);
+
+            fIndex += freq;
+            oscValuesToFill[k++] = sampleLinearPositive(wave, fIndex, max);
+
+            fIndex += freq;
+            oscValuesToFill[k++] = sampleLinearPositive(wave, fIndex, max);
+        }
+
+        iIndex = (int)fIndex;
+        oscState->index = (fIndex - iIndex) + (iIndex & max);
+        return oscValuesToFill;
+    }
+
+    int size = max + 1;
+    float fHalfSize = (float)(size >> 1);
+    float invHalfSize = 2.0f * waveTables[shape].phaseMul;
+    float warpScale = warp * (2.0f / 3.0f) * ((float)size);
+
+    for (int k = 0; k < 32; ) {
+        fIndex += freq;
+        iIndex = (int)fIndex;
+        float fPhase = (float)(iIndex & max) + (fIndex - (float)iIndex);
+        oscValuesToFill[k++] = sampleWarpedLinear(wave, fPhase, max, fHalfSize, invHalfSize, warpScale);
+
+        fIndex += freq;
+        iIndex = (int)fIndex;
+        fPhase = (float)(iIndex & max) + (fIndex - (float)iIndex);
+        oscValuesToFill[k++] = sampleWarpedLinear(wave, fPhase, max, fHalfSize, invHalfSize, warpScale);
+
+        fIndex += freq;
+        iIndex = (int)fIndex;
+        fPhase = (float)(iIndex & max) + (fIndex - (float)iIndex);
+        oscValuesToFill[k++] = sampleWarpedLinear(wave, fPhase, max, fHalfSize, invHalfSize, warpScale);
+
+        fIndex += freq;
+        iIndex = (int)fIndex;
+        fPhase = (float)(iIndex & max) + (fIndex - (float)iIndex);
+        oscValuesToFill[k++] = sampleWarpedLinear(wave, fPhase, max, fHalfSize, invHalfSize, warpScale);
+    }
+
+    iIndex = (int)fIndex;
+    oscState->index = (fIndex - iIndex) + (iIndex & max);
+    return oscValuesToFill;
+}
+
+// Feedback-capable block renderer used by feedback operator paths.
+float* Osc::getNextBlockWithFeedbackAndEnveloppe(struct OscState *oscState, float feedback, float& env, float envInc, float freqMultiplier, float* lastValue) {
+    int shape = (int) oscillator->shape;
+    int max = waveTables[shape].max;
+    float warp = oscState->effectiveWarp;
+    float *wave = getWaveTableMipmap(shape, (warp != 0.0f) ? oscState->frequency * (1.0f + fabsf(warp)) : oscState->frequency);
+    float freq = (oscState->frequency * waveTables[shape].precomputedValue + waveTables[shape].floatToAdd) * oscState->phaseRateScale;
+    float dcPole = oscState->oversample2x ? 0.997625f : 0.99525f;
+    float fIndex = oscState->index;
+    if (unlikely(freq < 0.0f)) {
+        int shift = ((int)(-32.0f * freq) | max) + 1;
+        fIndex += (float)shift;
+    }
+    int iIndex;
+    float* oscValuesToFill = oscValues[4];
+
+    bool warpEnabled = warp != 0.0f;
+    bool decimationEnabled = oscState->waveDecimationEnabled != 0;
+
+    lastValue[2] = .95f * lastValue[2] + feedback * .05f;
+    float phaseModulationAmplitude = lastValue[2] * ((float) max) * .5f;
+
+    float localLastValue0 = lastValue[0];
+    float localLastValue1 = lastValue[1];
+
+    // Optimisation to avoid multiple freqMultiplier in the loop
+    float localEnvM = env * freqMultiplier;
+    float envIncM   = envInc   * freqMultiplier;
+    if (likely(!warpEnabled)) {
+        if (unlikely(decimationEnabled)) {
+            float decimationScale = oscState->waveDecimationScale;
+            localEnvM *= oscState->waveDecimationInvScale;
+            envIncM *= oscState->waveDecimationInvScale;
+            for (int k = 0; k < 32; k++) {
+                fIndex += freq;
+                iIndex = ((int)fIndex) & max;
+
+                float phaseModulationOffset = localLastValue0 * phaseModulationAmplitude;
+                int index = (iIndex + (int)phaseModulationOffset) & max;
+
+                float newValue = wave[index];
+                localLastValue0 = newValue - localLastValue1 + dcPole * localLastValue0;
+                localLastValue1 = newValue;
+
+                int q = (int)(localLastValue0 * decimationScale);
+                oscValuesToFill[k] = (float)q * localEnvM;
+                localEnvM += envIncM;
+            }
+        } else {
+            for (int k = 0; k < 32; k++) {
+                fIndex += freq;
+                float modIndex = fIndex + localLastValue0 * phaseModulationAmplitude;
+                float newValue = sampleLinear(wave, modIndex, max);
+                localLastValue0 = newValue - localLastValue1 + dcPole * localLastValue0;
+                localLastValue1 = newValue;
+
+                oscValuesToFill[k] = localLastValue0 * localEnvM;
+                localEnvM += envIncM;
+            }
+        }
+    } else {
+        int size = max + 1;
+        int halfSize = size >> 1;
+        float fHalfSize = (float)halfSize;
+        float invHalfSize = 2.0f * waveTables[shape].phaseMul;
+        float warpScale = warp * (2.0f / 3.0f) * ((float)size);
+        float slopeFirstHalf = 1.0f + warp;
+        float slopeSecondHalf = 1.0f - warp;
+        float secondHalfOffset = ((float)size) * warp;
+        if (unlikely(decimationEnabled)) {
+            float decimationScale = oscState->waveDecimationScale;
+            localEnvM *= oscState->waveDecimationInvScale;
+            envIncM *= oscState->waveDecimationInvScale;
+            for (int k = 0; k < 32; k++) {
+                fIndex += freq;
+                iIndex = ((int)fIndex) & max;
+
+                int warpedIndex = getWarpedIndexFast(iIndex, max, halfSize, slopeFirstHalf, slopeSecondHalf, secondHalfOffset);
+
+                float phaseModulationOffset = localLastValue0 * phaseModulationAmplitude;
+                int index = (warpedIndex + (int)phaseModulationOffset) & max;
+
+                float newValue = wave[index];
+                localLastValue0 = newValue - localLastValue1 + dcPole * localLastValue0;
+                localLastValue1 = newValue;
+
+                int q = (int)(localLastValue0 * decimationScale);
+                oscValuesToFill[k] = (float)q * localEnvM;
+                localEnvM += envIncM;
+            }
+        } else {
+            for (int k = 0; k < 32; k++) {
+                fIndex += freq;
+                iIndex = (int)fIndex;
+                float fPhase = (float)(iIndex & max) + (fIndex - (float)iIndex);
+                float warpedPhase = warpPhaseSmooth(fPhase, fHalfSize, invHalfSize, warpScale);
+
+                float modIndex = warpedPhase + localLastValue0 * phaseModulationAmplitude;
+                float newValue = sampleLinear(wave, modIndex, max);
+                localLastValue0 = newValue - localLastValue1 + dcPole * localLastValue0;
+                localLastValue1 = newValue;
+
+                oscValuesToFill[k] = localLastValue0 * localEnvM;
+                localEnvM += envIncM;
+            }
+        }
+    }
+    lastValue[0] = localLastValue0;
+    lastValue[1] = localLastValue1;
+
+    // update env
+    env += envInc * 32;
+
+    iIndex = (int)fIndex;
+    oscState->index = (fIndex - iIndex) + (iIndex & max);
+    return oscValuesToFill;
+}
+
+    #if defined(__GNUC__) && !defined(DEBUG)
+    #pragma GCC pop_options
+    #endif

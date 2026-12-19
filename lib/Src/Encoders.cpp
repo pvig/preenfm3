@@ -44,8 +44,9 @@ Encoders::Encoders() {
      E: 1110 = 00
      F: 1111 = 00
      */
-    uint8_t actionToCopy[2][16] = { { 0, 0, 0, 0, 2, 0, 0, 1, 1, 0, 0, 2, 0, 0, 0, 0 }, /* N12 */
-                                { 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0 } /* N24 */
+    static const uint8_t actionToCopy[2][16] = {
+        { 0, 0, 0, 0, 2, 0, 0, 1, 1, 0, 0, 2, 0, 0, 0, 0 }, /* N12 */
+        { 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0 }  /* N24 */
     };
 
     for (int i = 0; i < 2; i++) {
@@ -55,12 +56,12 @@ Encoders::Encoders() {
     }
 
     for (int k = 0; k < NUMBER_OF_ENCODERS; k++) {
-        encoderBit1_[k] = 1 << (encoderPins[k * 2] - 1);
-        encoderBit2_[k] = 1 << (encoderPins[k * 2 + 1] - 1);
+        encoderBit1_[k] = 1U << (encoderPins[k * 2] - 1);
+        encoderBit2_[k] = 1U << (encoderPins[k * 2 + 1] - 1);
     }
 
     for (int k = 0; k < NUMBER_OF_BUTTONS_MAX; k++) {
-        buttonBit_[k] = 1 << (buttonPins[k] - 1);
+        buttonBit_[k] = 1U << (buttonPins[k] - 1);
     }
 
 
@@ -89,22 +90,32 @@ void Encoders::clearState() {
     actions_.clear();
 }
 
-uint32_t Encoders::getRegisterBits(uint8_t encoderPush) {
-    // Copy the values in the HC165 registers
-    HAL_GPIO_WritePin(HC165_LOAD_GPIO_Port, HC165_LOAD_Pin, GPIO_PIN_RESET);
-    HAL_GPIO_WritePin(HC165_LOAD_GPIO_Port, HC165_LOAD_Pin, GPIO_PIN_SET);
+static inline void hc165PulseDelay() {
+    // Keep HC165 LOAD/CLK pulse comfortably above 25ns on 480MHz STM32H7
+    for (volatile int d = 0; d < 8; ++d) {
+    }
+}
 
-    // Analyse the new value
-    int registerBits = 0;
+uint32_t Encoders::getRegisterBits(uint8_t encoderPush) {
+    // Latch current values into the HC165 shift registers via direct BSRR access
+    PFM_CLEAR_PIN(HC165_LOAD_GPIO_Port, HC165_LOAD_Pin);
+    hc165PulseDelay();
+    PFM_SET_PIN(HC165_LOAD_GPIO_Port, HC165_LOAD_Pin);
+
+    uint32_t registerBits = 0u;
     int numberOfPins = encoderPush == 0 ? 24 : 32;
     for (int i = 0; i < numberOfPins; i++) {
-        HAL_GPIO_WritePin(HC165_CLK_GPIO_Port, HC165_CLK_Pin, GPIO_PIN_RESET);
-        registerBits |= (HAL_GPIO_ReadPin(HC165_DATA_GPIO_Port, HC165_DATA_Pin) << i);
-        HAL_GPIO_WritePin(HC165_CLK_GPIO_Port, HC165_CLK_Pin, GPIO_PIN_SET);
+        PFM_CLEAR_PIN(HC165_CLK_GPIO_Port, HC165_CLK_Pin);
+        hc165PulseDelay();
+        if ((HC165_DATA_GPIO_Port->IDR & (uint32_t) HC165_DATA_Pin) != 0u) {
+            registerBits |= (1U << i);
+        }
+        PFM_SET_PIN(HC165_CLK_GPIO_Port, HC165_CLK_Pin);
+        hc165PulseDelay();
     }
-    // User selected pushed ancoder and he doesn't have pushed encoders
-    if (numberOfPins == 32 && (registerBits & 0xFF000000) == 0) {
-        registerBits |= 0xFF000000;
+    // User selected pushed encoder and doesn't have pushed encoders
+    if (numberOfPins == 32 && (registerBits & 0xFF000000u) == 0u) {
+        registerBits |= 0xFF000000u;
     }
     return registerBits;
 }
@@ -147,22 +158,23 @@ void Encoders::checkStatus(uint8_t encoderType, uint8_t encoderPush) {
             encoderState_[k] |= 2;
         }
 
-        if (unlikely(actionEnc[encoderState_[k]] == 1 && lastMove_[k] != LAST_MOVE_DEC)) {
+        uint8_t encAct = actionEnc[encoderState_[k]];
+        if (unlikely(encAct == 1 && lastMove_[k] != LAST_MOVE_DEC)) {
             if (firstButtonDown_ == -1) {
-                actions_.insert((EncoderAction){ ENCODER_TURNED, k, tickSpeed_[k] * inversedEnc, 0, 0});
+                actions_.insert((EncoderAction){ ENCODER_TURNED, k, (int8_t)(tickSpeed_[k] * inversedEnc), 0, 0});
             } else {
-                actions_.insert((EncoderAction){ ENCODER_TURNED_WHILE_BUTTON_PRESSED, k, tickSpeed_[k] * inversedEnc, firstButtonDown_, 0});
+                actions_.insert((EncoderAction){ ENCODER_TURNED_WHILE_BUTTON_PRESSED, k, (int8_t)(tickSpeed_[k] * inversedEnc), (uint8_t)firstButtonDown_, 0});
                 buttonUsedFromSomethingElse_[firstButtonDown_] = true;
             }
 
             tickSpeed_[k] += 3;
             lastMove_[k] = LAST_MOVE_INC;
             timerAction_[k] = 60;
-        } else if (unlikely(actionEnc[encoderState_[k]] == 2 && lastMove_[k] != LAST_MOVE_INC)) {
+        } else if (unlikely(encAct == 2 && lastMove_[k] != LAST_MOVE_INC)) {
             if (firstButtonDown_ == -1) {
-                actions_.insert((EncoderAction){ ENCODER_TURNED, k, - tickSpeed_[k] * inversedEnc, 0, 0});
+                actions_.insert((EncoderAction){ ENCODER_TURNED, k, (int8_t)(-tickSpeed_[k] * inversedEnc), 0, 0});
             } else {
-                actions_.insert((EncoderAction){ ENCODER_TURNED_WHILE_BUTTON_PRESSED, k, -tickSpeed_[k] * inversedEnc, firstButtonDown_, 0});
+                actions_.insert((EncoderAction){ ENCODER_TURNED_WHILE_BUTTON_PRESSED, k, (int8_t)(-tickSpeed_[k] * inversedEnc), (uint8_t)firstButtonDown_, 0});
                 buttonUsedFromSomethingElse_[firstButtonDown_] = true;
             }
             tickSpeed_[k] += 3;
@@ -197,12 +209,12 @@ void Encoders::checkStatus(uint8_t encoderType, uint8_t encoderPush) {
                     firstButtonDown_ = k;
                     buttonUsedFromSomethingElse_[k] = false;
                 } else {
-                    actions_.insert((EncoderAction){ ENCODER_TWO_BUTTON_PRESSED, 0, 0, firstButtonDown_, k});
+                    actions_.insert((EncoderAction){ ENCODER_TWO_BUTTON_PRESSED, 0, 0, (uint8_t)firstButtonDown_, k});
                     buttonUsedFromSomethingElse_[firstButtonDown_] = true;
                     buttonUsedFromSomethingElse_[k] = true;
                 }
             } else {
-                if (buttonTimer_[k] > 350 && !buttonUsedFromSomethingElse_[k]) {
+                if (buttonTimer_[k] > 200 && !buttonUsedFromSomethingElse_[k]) {
                     actions_.insert((EncoderAction){ ENCODER_LONG_BUTTON_PRESSED, 0, 0, k, 0});
                     buttonUsedFromSomethingElse_[k] = true;
                 }
@@ -251,13 +263,13 @@ void Encoders::checkStatusUpDown(uint8_t encoderType, uint8_t encoderPush) {
         }
 
         if (unlikely(actionEnc[encoderState_[k]] == 1 && lastMove_[k] != LAST_MOVE_DEC)) {
-            actions_.insert((EncoderAction){ ENCODER_TURNED, k, tickSpeed_[k] * inversedEnc, 0, 0});
+            actions_.insert((EncoderAction){ ENCODER_TURNED, k, (int8_t)(tickSpeed_[k] * inversedEnc), 0, 0});
 
             tickSpeed_[k] += 3;
             lastMove_[k] = LAST_MOVE_INC;
             timerAction_[k] = 40;
         } else if (unlikely(actionEnc[encoderState_[k]] == 2 && lastMove_[k] != LAST_MOVE_INC)) {
-            actions_.insert((EncoderAction){ ENCODER_TURNED, k, - tickSpeed_[k] * inversedEnc, 0, 0});
+            actions_.insert((EncoderAction){ ENCODER_TURNED, k, (int8_t)(-tickSpeed_[k] * inversedEnc), 0, 0});
             tickSpeed_[k] += 3;
             lastMove_[k] = LAST_MOVE_DEC;
             timerAction_[k] = 40;

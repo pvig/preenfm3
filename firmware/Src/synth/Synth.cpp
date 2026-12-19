@@ -16,9 +16,18 @@
  */
 
 #include "stm32h7xx_hal.h"
+
+#if defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wsequence-point"
+#endif
+
 #include "Synth.h"
 #include "Menu.h"
 #include "Sequencer.h"
+#include "MidiDecoder.h"
+#include <math.h>
+
+extern MidiDecoder midiDecoder;
 
 extern RNG_HandleTypeDef hrng;
 extern float noise[32];
@@ -41,6 +50,18 @@ float sqrt3(const float x)
   u.x = x;
   u.i = (1 << 29) + (u.i >> 1) - (1 << 22);
   return u.x;
+}
+
+// Per-(timbre, note) reference count for multi-sequencer MIDI channel convergence (0 bytes DTCMRAM)
+static uint8_t seqTimbreNoteRef[NUMBER_OF_TIMBRES][128] __attribute__((section(".ram_d3")));
+
+static void clearSeqNoteRef(int timbre) {
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    for (int n = 0; n < 128; ++n) {
+        seqTimbreNoteRef[timbre][n] = 0;
+    }
 }
 
 void Synth::init(SynthState *synthState) {
@@ -70,10 +91,15 @@ void Synth::init(SynthState *synthState) {
         instrumentCompressor_[t].setSampleRate(PREENFM_FREQUENCY / 32.0f);
         instrumentCompressor_[t].setRatio(1.0f);
         instrumentCompressor_[t].setThresh(1000.0f);
-        instrumentCompressor_[t].setAttack(10.0);
-        instrumentCompressor_[t].setRelease(100.0);
+        instrumentCompressor_[t].setKnee(0.0f);
+        instrumentCompressor_[t].setMakeup(0.0f);
+        instrumentCompressor_[t].setAttack(10.0f);
+        instrumentCompressor_[t].setRelease(100.0f);
     }
 
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        clearSeqNoteRef(t);
+    }
     // Cpu usage
     cptCpuUsage_ = 0;
     totalCyclesUsedInSynth_ = 0;
@@ -84,30 +110,138 @@ void Synth::init(SynthState *synthState) {
 }
 
 void Synth::noteOn(int timbre, char note, char velocity) {
-    if (synthState_->fullState.synthMode == SYNTH_MODE_SEQUENCER) {
-        sequencer_->insertNote(timbre, note, velocity);
+    if (sequencer_->handleKeyTransposeNote((uint8_t) timbre, (uint8_t) note, true)) {
+        return;
     }
     timbres_[timbre].noteOn(note, velocity);
 
 }
 
 void Synth::noteOff(int timbre, char note) {
-    if (synthState_->fullState.synthMode == SYNTH_MODE_SEQUENCER) {
-        sequencer_->insertNote(timbre, note, 0);
+    if (sequencer_->handleKeyTransposeNote((uint8_t) timbre, (uint8_t) note, false)) {
+        return;
     }
     timbres_[timbre].noteOff(note);
 }
 
 void Synth::noteOnFromSequencer(uint8_t timbre, int16_t note, uint8_t velocity) {
-    if (likely(note > 0 & note < 127)) {
-        timbres_[timbre].noteOn(note, velocity);
+    if (unlikely(timbre >= NUMBER_OF_TIMBRES || note <= 0 || note >= 127)) {
+        return;
+    }
+    uint8_t n = (uint8_t) note;
+    uint8_t srcCh = synthState_->mixerState.instrumentState_[timbre].midiChannel;
+    if (srcCh == 0) {
+        // Omni source track: route only to its own timbre to avoid triggering all 6 timbres unintentionally
+        const MixerInstrumentState &inst = synthState_->mixerState.instrumentState_[timbre];
+        if (inst.numberOfVoices > 0 && n >= inst.firstNote && n <= inst.lastNote) {
+            if (seqTimbreNoteRef[timbre][n] > 0u) {
+                timbres_[timbre].noteOff((char) n);
+            }
+            if (seqTimbreNoteRef[timbre][n] < 255u) {
+                seqTimbreNoteRef[timbre][n]++;
+            }
+            timbres_[timbre].noteOn((char) n, (char) velocity);
+        }
+        return;
+    }
+
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        const MixerInstrumentState &inst = synthState_->mixerState.instrumentState_[t];
+        if (inst.numberOfVoices == 0) {
+            continue;
+        }
+        if (inst.midiChannel != srcCh && inst.midiChannel != 0) {
+            continue;
+        }
+        if (n < inst.firstNote || n > inst.lastNote) {
+            continue;
+        }
+        if (seqTimbreNoteRef[t][n] > 0u) {
+            timbres_[t].noteOff((char) n);
+        }
+        if (seqTimbreNoteRef[t][n] < 255u) {
+            seqTimbreNoteRef[t][n]++;
+        }
+        timbres_[t].noteOn((char) n, (char) velocity);
     }
 }
 
 void Synth::noteOffFromSequencer(uint8_t timbre, int16_t note) {
-    if (likely(note > 0 & note < 127)) {
-        timbres_[timbre].noteOff(note);
+    if (unlikely(timbre >= NUMBER_OF_TIMBRES || note <= 0 || note >= 127)) {
+        return;
     }
+    uint8_t n = (uint8_t) note;
+    uint8_t srcCh = synthState_->mixerState.instrumentState_[timbre].midiChannel;
+    if (srcCh == 0) {
+        if (seqTimbreNoteRef[timbre][n] > 0u) {
+            seqTimbreNoteRef[timbre][n]--;
+        }
+        if (seqTimbreNoteRef[timbre][n] == 0u) {
+            timbres_[timbre].noteOff((char) n);
+        }
+        return;
+    }
+
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        const MixerInstrumentState &inst = synthState_->mixerState.instrumentState_[t];
+        if (inst.midiChannel != srcCh && inst.midiChannel != 0) {
+            continue;
+        }
+        if (seqTimbreNoteRef[t][n] > 0u) {
+            seqTimbreNoteRef[t][n]--;
+            if (seqTimbreNoteRef[t][n] == 0u) {
+                timbres_[t].noteOff((char) n);
+            }
+        }
+    }
+}
+
+void Synth::ccFromSequencer(uint8_t timbre, uint8_t cc, uint8_t value) {
+    midiDecoder.applyCCFromSequencer(timbre, cc, value);
+}
+
+bool Synth::ccFloatFromSequencer(uint8_t timbre, uint8_t cc, float normValue) {
+    return midiDecoder.applyMatrixCCFloatFromSequencer(timbre, cc, normValue);
+}
+
+void Synth::sendMidiCCOut(uint8_t cc, uint8_t value) {
+    midiDecoder.sendGlobalMidiCCOut(cc, value);
+}
+
+bool Synth::isArpDetached() const {
+    return (synthState_ != 0 && synthState_->fullState.midiConfigValue[MIDICONFIG_ARPEGGIATOR_IN_PRESET] == 0);
+}
+
+bool Synth::isTimbreActive(uint8_t timbre) const {
+    return (timbre < NUMBER_OF_TIMBRES && synthState_ != 0
+            && synthState_->mixerState.instrumentState_[timbre].numberOfVoices > 0);
+}
+
+void Synth::getTimbreArpState(uint8_t timbre, uint8_t out[7]) {
+    if (timbre >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    const OneSynthParams *p = timbres_[timbre].getParamRaw();
+    out[0] = (uint8_t) (p->engineArp1.clock + 0.5f);
+    out[1] = (uint8_t) (p->engineArp1.direction + 0.5f);
+    out[2] = (uint8_t) (p->engineArp1.octave + 0.5f);
+    out[3] = (uint8_t) (p->engineArp2.pattern + 0.5f);
+    out[4] = (uint8_t) (p->engineArp2.division + 0.5f);
+    out[5] = (uint8_t) (p->engineArp2.duration + 0.5f);
+    out[6] = (uint8_t) (p->engineArp2.latche + 0.5f);
+}
+
+void Synth::setTimbreArpState(uint8_t timbre, const uint8_t in[7]) {
+    if (timbre >= NUMBER_OF_TIMBRES || !isArpDetached()) {
+        return;
+    }
+    setNewValueFromMidi(timbre, ROW_ARPEGGIATOR1, ENCODER_ARPEGGIATOR_CLOCK, (float) in[0]);
+    setNewValueFromMidi(timbre, ROW_ARPEGGIATOR1, ENCODER_ARPEGGIATOR_DIRECTION, (float) in[1]);
+    setNewValueFromMidi(timbre, ROW_ARPEGGIATOR1, ENCODER_ARPEGGIATOR_OCTAVE, (float) in[2]);
+    setNewValueFromMidi(timbre, ROW_ARPEGGIATOR2, ENCODER_ARPEGGIATOR_PATTERN, (float) in[3]);
+    setNewValueFromMidi(timbre, ROW_ARPEGGIATOR2, ENCODER_ARPEGGIATOR_DIVISION, (float) in[4]);
+    setNewValueFromMidi(timbre, ROW_ARPEGGIATOR2, ENCODER_ARPEGGIATOR_DURATION, (float) in[5]);
+    setNewValueFromMidi(timbre, ROW_ARPEGGIATOR2, ENCODER_ARPEGGIATOR_LATCH, (float) in[6]);
 }
 
 void Synth::midiClockContinue(int songPosition, bool tellSequencer) {
@@ -157,6 +291,9 @@ void Synth::setHoldPedal(int timbre, int value) {
 }
 
 void Synth::allNoteOffQuick(int timbre) {
+    clearSeqNoteRef(timbre);
+    timbres_[timbre].held_note_stack_.Clear();
+    timbres_[timbre].voice_allocator_.Clear();
     int numberOfVoices = this->synthState_->mixerState.instrumentState_[timbre].numberOfVoices;
     for (int k = 0; k < numberOfVoices; k++) {
         // voice number k of timbre
@@ -173,6 +310,9 @@ void Synth::stopArpegiator(int timbre) {
 
 
 void Synth::allNoteOff(int timbre) {
+    clearSeqNoteRef(timbre);
+    timbres_[timbre].held_note_stack_.Clear();
+    timbres_[timbre].voice_allocator_.ClearNotes();
     int numberOfVoices = this->synthState_->mixerState.instrumentState_[timbre].numberOfVoices;
     for (int k = 0; k < numberOfVoices; k++) {
         // voice number k of timbre
@@ -184,6 +324,9 @@ void Synth::allNoteOff(int timbre) {
 }
 
 void Synth::allSoundOff(int timbre) {
+    clearSeqNoteRef(timbre);
+    timbres_[timbre].held_note_stack_.Clear();
+    timbres_[timbre].voice_allocator_.Clear();
     int numberOfVoices = this->synthState_->mixerState.instrumentState_[timbre].numberOfVoices;
     for (int k = 0; k < numberOfVoices; k++) {
         // voice number k of timbre
@@ -193,6 +336,11 @@ void Synth::allSoundOff(int timbre) {
 }
 
 void Synth::allSoundOff() {
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        clearSeqNoteRef(t);
+        timbres_[t].held_note_stack_.Clear();
+        timbres_[t].voice_allocator_.Clear();
+    }
     for (int k = 0; k < MAX_NUMBER_OF_VOICES; k++) {
         voices_[k].killNow();
     }
@@ -207,41 +355,49 @@ bool Synth::isPlaying() {
     return false;
 }
 
+static inline void mixMonoToChannel(int32_t *dest, const int32_t *endDest, const float *source, float halfMult, int offset) {
+    dest += offset;
+    while (dest < endDest) {
+        float sL = source[0];
+        float sR = source[1];
+        source += 2;
+        *dest += (int32_t) ((sL + sR) * halfMult);
+        dest += 2;
+    }
+}
+
 void Synth::mixAndPan(int32_t *dest, float *source, float &pan, float sampleMultipler) {
     float sampleR, sampleL;
-    if (likely(pan == 0)) {
+    if (likely(pan == 0.0f)) {
         for (int s = 0; s < BLOCK_SIZE; s++) {
             sampleL = *(source++);
             sampleR = *(source++);
 
-            *dest++ += sampleR * sampleMultipler;
-            *dest++ += sampleL * sampleMultipler;
+            *dest++ += (int32_t) (sampleR * sampleMultipler);
+            *dest++ += (int32_t) (sampleL * sampleMultipler);
         }
-        // No need for final calcul
         return;
-    } else if (likely(pan > 0)) {
-        float oneMinusPan = 1 - pan;
+    } else if (likely(pan > 0.0f)) {
+        float panMult = pan * sampleMultipler;
+        float oneMinusPanMult = (1.0f - pan) * sampleMultipler;
         for (int s = 0; s < BLOCK_SIZE; s++) {
             sampleL = *(source++);
             sampleR = *(source++);
 
-            *dest++ += (sampleR + sampleL * pan) * sampleMultipler;
-            *dest++ += sampleL * oneMinusPan * sampleMultipler;
+            *dest++ += (int32_t) (sampleR * sampleMultipler + sampleL * panMult);
+            *dest++ += (int32_t) (sampleL * oneMinusPanMult);
         }
-    } else if (pan < 0) {
-        float onePlusPan = 1 + pan;
-        float minusPan = -pan;
+    } else {
+        float onePlusPanMult = (1.0f + pan) * sampleMultipler;
+        float minusPanMult = -pan * sampleMultipler;
         for (int s = 0; s < BLOCK_SIZE; s++) {
             sampleL = *(source++);
             sampleR = *(source++);
-            *dest++ += sampleR * onePlusPan * sampleMultipler;
-            *dest++ += (sampleL + sampleR * minusPan) * sampleMultipler;
+            *dest++ += (int32_t) (sampleR * onePlusPanMult);
+            *dest++ += (int32_t) (sampleL * sampleMultipler + sampleR * minusPanMult);
         }
     }
-    //     final calcul
-    //     pan never become null because of smoothing
-    int closeToZero = pan * 100000;
-    if (closeToZero == 0) {
+    if (fabsf(pan) < 1e-5f) {
         pan = 0.0f;
     }
 }
@@ -256,11 +412,12 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
     CYCLE_MEASURE_START(cycles_all_)
     ;
 
-    // We consider the random number is always ready here...
+    // Direct hardware RNG register read (lock-free, no polling loop in Audio ISR)
     uint32_t random32bit;
-    if (unlikely(HAL_RNG_GenerateRandomNumber(&hrng, &random32bit) != HAL_OK)) {
-        // Recreate on rnd from previous pass
-        random32bit = noise[31] * 0x7fffffff;
+    if (likely((hrng.Instance->SR & RNG_SR_DRDY) != 0u)) {
+        random32bit = hrng.Instance->DR;
+    } else {
+        random32bit = (uint32_t) (noise[31] * 2147483647.0f);
     }
 
     noise[0] = (random32bit & 0xffff) * .000030518f - 1.0f; // value between -1 and 1.
@@ -308,13 +465,21 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
     FxBus* fxBus = &this->synthState_->mixerState.fxBus_;
     fxBus->mixSumInit();
 
+    bool timbreActive[NUMBER_OF_TIMBRES];
     for (int timbre = 0; timbre < NUMBER_OF_TIMBRES; timbre++) {
         // numberOfVoices = 0; => timbre is disabled
         if (this->synthState_->mixerState.instrumentState_[timbre].numberOfVoices == 0) {
+            if (timbres_[timbre].isZeroFadeActive()) {
+                timbres_[timbre].stepZeroFade(false);
+                timbreActive[timbre] = true;
+            } else {
+                timbreActive[timbre] = false;
+            }
             continue;
         }
+        timbreActive[timbre] = true;
         //Gate and mixer are per timbre
-        if (abs(smoothVolume_[timbre] - synthState_->mixerState.instrumentState_[timbre].volume) < .0005f) {
+        if (fabsf(smoothVolume_[timbre] - synthState_->mixerState.instrumentState_[timbre].volume) < .0005f) {
             smoothVolume_[timbre] = synthState_->mixerState.instrumentState_[timbre].volume;
         } else {
             smoothVolume_[timbre] = smoothVolume_[timbre] * .9f
@@ -326,9 +491,9 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
         timbres_[timbre].gateFx();
         timbres_[timbre].fxAfterBlock();
 
-        // Smooth pan to avoid audio noise
+        // Smooth pan to avoid audio noise (pre-scaled constant avoids float division)
         smoothPan_[timbre] = smoothPan_[timbre] * .95f
-            + ((float) synthState_->mixerState.instrumentState_[timbre].pan / 63.0f) * .05f;
+            + (float) synthState_->mixerState.instrumentState_[timbre].pan * (0.05f / 63.0f);
 
         float *sampleFromTimbre = timbres_[timbre].getSampleBlock();
 
@@ -336,8 +501,20 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
         // It allows to retrieve the volume in DB
         instrumentCompressor_[timbre].processPfm3(sampleFromTimbre);
 
+        // Dynamics processing: Compressor + Matched Saturation
+        int dynMode = this->synthState_->mixerState.instrumentState_[timbre].compressorType;
+        switch (dynMode) {
+            case 1: FxBus::applyWarmSaturation(sampleFromTimbre, SATURATION_WARM, timbre); break;
+            case 2: FxBus::applyWarmSaturation(sampleFromTimbre, SATURATION_PUNCH, timbre); break;
+            case 3: FxBus::applyWarmSaturation(sampleFromTimbre, SATURATION_TUBE, timbre); break;
+            case 4: FxBus::applyWarmSaturation(sampleFromTimbre, SATURATION_DRIVE, timbre); break;
+            case 5: FxBus::applyWarmSaturation(sampleFromTimbre, SATURATION_OVERDRIVE, timbre); break;
+            case 6: FxBus::applyWarmSaturation(sampleFromTimbre, SATURATION_FUZZ, timbre); break;
+            default: break;
+        }
+
         // Send to bus fx, to mix with other timbres
-        fxBus->mixAdd(timbres_[timbre].getSampleBlock(), synthState_->mixerState.instrumentState_[timbre].send, synthState_->mixerState.reverbLevel_);
+        fxBus->mixAdd(sampleFromTimbre, synthState_->mixerState.instrumentState_[timbre].send, synthState_->mixerState.reverbLevel_);
     }
 
     // fxBus - mixing block process
@@ -354,109 +531,86 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
     }
 
     for (int timbre = 0; timbre < NUMBER_OF_TIMBRES; timbre++) {
+        if (!timbreActive[timbre]) {
+            continue;
+        }
         float *sampleFromTimbre = timbres_[timbre].getSampleBlock();
 
         // Max is 0x7fffff * [-1:1]
         //float sampleMultipler = (float) 0x7fffff;
         float sampleMultipler = panTable[(int)((1 - synthState_->mixerState.instrumentState_[timbre].send) * 255)] * (float) 0x7fffff;
 
+        float halfMult = 0.5f * sampleMultipler;
         switch (synthState_->mixerState.instrumentState_[timbre].out) {
-            // 0 => out1+out2, 1 => out1, 2=> out2
-            // 3 => out3+out4, 4 => out3, 5=> out4
-            // 6 => out5+out6, 7 => out5, 8=> out8
+            // 0 => out1, 1 => out1+out2, 2 => out2
+            // 3 => out3, 4 => out3+out4, 5 => out4
+            // 6 => out5, 7 => out5+out6, 8 => out6
             case 0:
-                cb1 = buffer1;
-                while (cb1 < endcb1) {
-                    cb1++;
-                    *cb1++ += (int32_t) ((*sampleFromTimbre++ + *sampleFromTimbre++) * .5f * sampleMultipler);
-                }
+                mixMonoToChannel(buffer1, endcb1, sampleFromTimbre, halfMult, 1);
                 break;
             case 1:
                 mixAndPan(buffer1, sampleFromTimbre, smoothPan_[timbre], sampleMultipler);
                 break;
             case 2:
-                cb1 = buffer1;
-                while (cb1 < endcb1) {
-                    *cb1++ += (int32_t) ((*sampleFromTimbre++ + *sampleFromTimbre++) * .5f * sampleMultipler);
-                    cb1++;
-                }
+                mixMonoToChannel(buffer1, endcb1, sampleFromTimbre, halfMult, 0);
                 break;
             case 3:
-                cb2 = buffer2;
-                while (cb2 < endcb2) {
-                    cb2++;
-                    *cb2++ += (int32_t) ((*sampleFromTimbre++ + *sampleFromTimbre++) * .5f * sampleMultipler);
-                }
+                mixMonoToChannel(buffer2, endcb2, sampleFromTimbre, halfMult, 1);
                 break;
             case 4:
                 mixAndPan(buffer2, sampleFromTimbre, smoothPan_[timbre], sampleMultipler);
                 break;
             case 5:
-                cb2 = buffer2;
-                while (cb2 < endcb2) {
-                    *cb2++ += (int32_t) ((*sampleFromTimbre++ + *sampleFromTimbre++) * .5f * sampleMultipler);
-                    cb2++;
-                }
+                mixMonoToChannel(buffer2, endcb2, sampleFromTimbre, halfMult, 0);
                 break;
             case 6:
-                cb3 = buffer3;
-                while (cb3 < endcb3) {
-                    cb3++;
-                    *cb3++ += (int32_t) ((*sampleFromTimbre++ + *sampleFromTimbre++) * .5f * sampleMultipler);
-                }
+                mixMonoToChannel(buffer3, endcb3, sampleFromTimbre, halfMult, 1);
                 break;
             case 7:
                 mixAndPan(buffer3, sampleFromTimbre, smoothPan_[timbre], sampleMultipler);
                 break;
             case 8:
-                cb3 = buffer3;
-                while (cb3 < endcb3) {
-                    *cb3++ += (int32_t) ((*sampleFromTimbre++ + *sampleFromTimbre++) * .5f * sampleMultipler);
-                    cb3++;
-                }
+                mixMonoToChannel(buffer3, endcb3, sampleFromTimbre, halfMult, 0);
                 break;
         }
     }
     /*
-     * Let's check the clipping
+     * Let's check the clipping (single load/store per sample in local registers)
      */
     cb1 = buffer1;
     cb2 = buffer2;
     cb3 = buffer3;
 
     while (cb1 < endcb1) {
-        if (unlikely(*cb1 > 0x7FFFFF)) {
-            *cb1 = 0x7FFFFF;
+        int32_t v1 = *cb1;
+        if (unlikely(v1 > 0x7FFFFF)) {
+            v1 = 0x7FFFFF;
+            outputSaturated |= 0b001;
+        } else if (unlikely(v1 < -0x7FFFFF)) {
+            v1 = -0x7FFFFF;
             outputSaturated |= 0b001;
         }
-        if (unlikely(*cb1 < -0x7FFFFF)) {
-            *cb1 = -0x7FFFFF;
-            outputSaturated |= 0b001;
-        }
-        *cb1 <<= 8;
-        cb1++;
+        *cb1++ = v1 << 8;
 
-        if (unlikely(*cb2 > 0x7FFFFF)) {
-            *cb2 = 0x7FFFFF;
+        int32_t v2 = *cb2;
+        if (unlikely(v2 > 0x7FFFFF)) {
+            v2 = 0x7FFFFF;
+            outputSaturated |= 0b010;
+        } else if (unlikely(v2 < -0x7FFFFF)) {
+            v2 = -0x7FFFFF;
             outputSaturated |= 0b010;
         }
-        if (unlikely(*cb2 < -0x7FFFFF)) {
-            *cb2 = -0x7FFFFF;
-            outputSaturated |= 0b010;
-        }
-        *cb2 <<= 8;
-        cb2++;
+        *cb2++ = v2 << 8;
 
-        if (unlikely(*cb3 > 0x7FFFFF)) {
-            *cb3 = 0x7FFFFF;
+        int32_t v3 = *cb3;
+        if (unlikely(v3 > 0x7FFFFF)) {
+            v3 = 0x7FFFFF;
+            outputSaturated |= 0b100;
+        } else if (unlikely(v3 < -0x7FFFFF)) {
+            v3 = -0x7FFFFF;
             outputSaturated |= 0b100;
         }
-        if (unlikely(*cb3 < -0x7FFFFF)) {
-            *cb3 = -0x7FFFFF;
-            outputSaturated |= 0b100;
-        }
-        *cb3 <<= 8;
-        cb3++;
+        *cb3++ = v3 << 8;
     }
 
     CYCLE_MEASURE_END();
@@ -647,8 +801,12 @@ void Synth::newParamValue(int timbre, int currentRow, int encoder, ParameterDisp
         case ROW_LFOOSC1 ... ROW_LFOOSC3:
         case ROW_LFOENV1 ... ROW_LFOENV2:
         case ROW_LFOSEQ1 ... ROW_LFOSEQ2:
+        case ROW_LFO_ENV_CURVES:
             // timbres[timbre].lfo[currentRow - ROW_LFOOSC1]->valueChanged(encoder);
             timbres_[timbre].lfoValueChange(currentRow, encoder, newValue);
+            if ((currentRow == ROW_LFOSEQ1 || currentRow == ROW_LFOSEQ2) && encoder == ENCODER_STEPSEQ_MODE) {
+                timbres_[timbre].verifyLfoUsed(ENCODER_MATRIX_SOURCE, 0.0f, 1.0f);
+            }
             break;
         case ROW_PERFORMANCE1:
             timbres_[timbre].setMatrixSource((enum SourceEnum) (MATRIX_SOURCE_CC1 + encoder), newValue);
@@ -676,6 +834,11 @@ void Synth::newParamValue(int timbre, int currentRow, int encoder, ParameterDisp
             break;
         case ROW_ENV6_CURVE:
             timbres_[timbre].env6_.applyCurves();
+            break;
+        case ROW_ENGINE_PRIORITY:
+            if (encoder == ENCODER_ENGINE_VOICE_PRIORITY) {
+                timbres_[timbre].updateVoicePriorityMode();
+            }
             break;
 
     }
@@ -717,6 +880,10 @@ void Synth::newMixerValue(uint8_t valueType, uint8_t timbre, float oldValue, flo
             timbres_[timbre].resetArpeggiator();
             allNoteOff(timbre);
             break;
+        case MIXER_VALUE_CPT_PART:
+        case MIXER_VALUE_CPT_RULE:
+            timbres_[timbre].updateCounterpointMode();
+            break;
         case MIXER_VALUE_NUMBER_OF_VOICES:
             // If unison stop sound !
             if (timbres_[timbre].isUnisonMode()) {
@@ -729,45 +896,102 @@ void Synth::newMixerValue(uint8_t valueType, uint8_t timbre, float oldValue, flo
                 for (int v = (int) oldValue; v < (int) newValue; v++) {
                     timbres_[timbre].setVoiceNumber(v, getFreeVoice());
                 }
+                timbres_[timbre].numberOfVoicesChanged(newValue);
             } else {
+                float removedL = 0.0f;
+                float removedR = 0.0f;
+                if ((int) newValue == 0) {
+                    const float *tb = timbres_[timbre].getSampleBlock();
+                    removedL = tb[BLOCK_SIZE * 2 - 2];
+                    removedR = tb[BLOCK_SIZE * 2 - 1];
+                } else {
+                    float gain = smoothVolume_[timbre] * 0.2f;
+                    for (int v = (int) newValue; v < (int) oldValue; v++) {
+                        int voiceIdx = timbres_[timbre].voiceNumber_[v];
+                        if (voiceIdx >= 0 && voices_[voiceIdx].isPlaying()) {
+                            const float *vb = voices_[voiceIdx].getSampleBlock();
+                            removedL += vb[BLOCK_SIZE * 2 - 2] * gain;
+                            removedR += vb[BLOCK_SIZE * 2 - 1] * gain;
+                        }
+                    }
+                }
+                if (removedL != 0.0f || removedR != 0.0f) {
+                    timbres_[timbre].addRemovalFade(removedL, removedR);
+                }
+                timbres_[timbre].numberOfVoicesChanged(newValue);
                 for (int v = (int) newValue; v < (int) oldValue; v++) {
-                    voices_[timbres_[timbre].voiceNumber_[v]].killNow();
+                    int voiceIdx = timbres_[timbre].voiceNumber_[v];
+                    if (voiceIdx >= 0) {
+                        voices_[voiceIdx].killNow();
+                    }
                     timbres_[timbre].setVoiceNumber(v, -1);
                 }
             }
-
-            timbres_[timbre].numberOfVoicesChanged(newValue);
             break;
         case MIXER_VALUE_COMPRESSOR:
             switch ((int) newValue) {
-                // No
+                // 0: Off
                 case 0:
                     instrumentCompressor_[timbre].setRatio(1.0f);
-                    // Must never be reached
                     instrumentCompressor_[timbre].setThresh(1000.0f);
-                    instrumentCompressor_[timbre].setAttack(10.0);
-                    instrumentCompressor_[timbre].setRelease(100.0);
+                    instrumentCompressor_[timbre].setKnee(0.0f);
+                    instrumentCompressor_[timbre].setMakeup(0.0f);
+                    instrumentCompressor_[timbre].setAttack(10.0f);
+                    instrumentCompressor_[timbre].setRelease(100.0f);
                     break;
+                // 1: Glue (SSL-style VCA Bus Glue + Warm console saturation)
                 case 1:
-                    // Slow2
-                    instrumentCompressor_[timbre].setRatio(.33f);
-                    instrumentCompressor_[timbre].setThresh(-12.0f);
-                    instrumentCompressor_[timbre].setAttack(100.0);
-                    instrumentCompressor_[timbre].setRelease(1000.0);
+                    instrumentCompressor_[timbre].setRatio(0.58f);
+                    instrumentCompressor_[timbre].setThresh(-17.5f);
+                    instrumentCompressor_[timbre].setKnee(10.0f);
+                    instrumentCompressor_[timbre].setMakeup(2.5f);
+                    instrumentCompressor_[timbre].setAttack(30.0f);
+                    instrumentCompressor_[timbre].setRelease(550.0f);
                     break;
+                // 2: Punch (Percussive VCA comp + Punch / Distressor saturation)
                 case 2:
-                    // Medium2
-                    instrumentCompressor_[timbre].setRatio(.33f);
-                    instrumentCompressor_[timbre].setThresh(-12.0f);
-                    instrumentCompressor_[timbre].setAttack(8.0);
-                    instrumentCompressor_[timbre].setRelease(200.0);
+                    instrumentCompressor_[timbre].setRatio(0.10f);
+                    instrumentCompressor_[timbre].setThresh(-24.0f);
+                    instrumentCompressor_[timbre].setKnee(2.0f);
+                    instrumentCompressor_[timbre].setMakeup(8.5f);
+                    instrumentCompressor_[timbre].setAttack(30.0f);
+                    instrumentCompressor_[timbre].setRelease(50.0f);
                     break;
+                // 3: Tube (Opto Leveler + Tube triode saturation)
                 case 3:
-                    // Fast4
-                    instrumentCompressor_[timbre].setRatio(.33f);
-                    instrumentCompressor_[timbre].setThresh(-12.0f);
-                    instrumentCompressor_[timbre].setAttack(1.0);
-                    instrumentCompressor_[timbre].setRelease(50.0);
+                    instrumentCompressor_[timbre].setRatio(0.22f);
+                    instrumentCompressor_[timbre].setThresh(-18.0f);
+                    instrumentCompressor_[timbre].setKnee(8.0f);
+                    instrumentCompressor_[timbre].setMakeup(4.5f);
+                    instrumentCompressor_[timbre].setAttack(12.0f);
+                    instrumentCompressor_[timbre].setRelease(140.0f);
+                    break;
+                // 4: Limit (Transparent Maximizer + Soft-Knee Safety Limiter)
+                case 4:
+                    instrumentCompressor_[timbre].setRatio(0.10f);
+                    instrumentCompressor_[timbre].setThresh(-14.0f);
+                    instrumentCompressor_[timbre].setKnee(6.0f);
+                    instrumentCompressor_[timbre].setMakeup(3.5f);
+                    instrumentCompressor_[timbre].setAttack(0.5f);
+                    instrumentCompressor_[timbre].setRelease(180.0f);
+                    break;
+                // 5: Drive (Dynamic Preamp / Tape Overdrive + Open Leveler)
+                case 5:
+                    instrumentCompressor_[timbre].setRatio(0.28f);
+                    instrumentCompressor_[timbre].setThresh(-20.0f);
+                    instrumentCompressor_[timbre].setKnee(6.0f);
+                    instrumentCompressor_[timbre].setMakeup(5.5f);
+                    instrumentCompressor_[timbre].setAttack(16.0f);
+                    instrumentCompressor_[timbre].setRelease(110.0f);
+                    break;
+                // 6: Fuzz (Parallel Studio Fuzz / Pentode Grit + Punchy Comp)
+                case 6:
+                    instrumentCompressor_[timbre].setRatio(0.12f);
+                    instrumentCompressor_[timbre].setThresh(-22.0f);
+                    instrumentCompressor_[timbre].setKnee(4.0f);
+                    instrumentCompressor_[timbre].setMakeup(6.5f);
+                    instrumentCompressor_[timbre].setAttack(10.0f);
+                    instrumentCompressor_[timbre].setRelease(80.0f);
                     break;
             }
             break;
@@ -829,6 +1053,8 @@ void Synth::setNewMixerValueFromMidi(int timbre, int mixerValue, float newValue)
             break;
         }
         case MIXER_VALUE_SEND: {
+            if (newValue < 0.0f) newValue = 0.0f;
+            else if (newValue > 1.0f) newValue = 1.0f;
             float oldValue = this->synthState_->mixerState.instrumentState_[timbre].send;
             this->synthState_->mixerState.instrumentState_[timbre].send = newValue;
             if (oldValue != newValue) {
@@ -836,12 +1062,160 @@ void Synth::setNewMixerValueFromMidi(int timbre, int mixerValue, float newValue)
             }
             break;
        }
+        case MIXER_VALUE_COMPRESSOR: {
+            int compProfile = (int) newValue;
+            if (compProfile < 0) compProfile = 0;
+            if (compProfile > 6) compProfile = 6;
+            float oldValue = (float) this->synthState_->mixerState.instrumentState_[timbre].compressorType;
+            this->synthState_->mixerState.instrumentState_[timbre].compressorType = compProfile;
+            newMixerValue(MIXER_VALUE_COMPRESSOR, timbre, oldValue, (float) compProfile);
+            if (oldValue != (float) compProfile) {
+                this->synthState_->propagateNewMixerValueFromExternal(timbre, mixerValue, oldValue, (float) compProfile);
+            }
+            break;
+        }
+        case MIXER_VALUE_CPT_PART: {
+            int v = (int) (newValue + 0.5f);
+            if (v < 0) v = 0;
+            else if (v >= CPT_PART_COUNT) v = CPT_PART_COUNT - 1;
+            float oldValue = (float) this->synthState_->mixerState.instrumentState_[timbre].cptPart;
+            this->synthState_->mixerState.instrumentState_[timbre].cptPart = (uint8_t) v;
+            newMixerValue(MIXER_VALUE_CPT_PART, timbre, oldValue, (float) v);
+            if (oldValue != (float) v) {
+                this->synthState_->propagateNewMixerValueFromExternal(timbre, mixerValue, oldValue, (float) v);
+            }
+            break;
+        }
+        case MIXER_VALUE_CPT_RULE: {
+            int v = (int) (newValue + 0.5f);
+            if (v < 0) v = 0;
+            else if (v >= CPT_RULE_COUNT) v = CPT_RULE_COUNT - 1;
+            float oldValue = (float) this->synthState_->mixerState.instrumentState_[timbre].cptRule;
+            this->synthState_->mixerState.instrumentState_[timbre].cptRule = (uint8_t) v;
+            newMixerValue(MIXER_VALUE_CPT_RULE, timbre, oldValue, (float) v);
+            if (oldValue != (float) v) {
+                this->synthState_->propagateNewMixerValueFromExternal(timbre, mixerValue, oldValue, (float) v);
+            }
+            break;
+        }
+        case MIXER_VALUE_GLOBAL_SETTINGS_3: {
+            if (timbre == 0) {
+                int revPreset = (int) (newValue + 0.5f);
+                if (revPreset < 0) revPreset = 0;
+                else if (revPreset > 18) revPreset = 18;
+                float oldValue = (float) this->synthState_->mixerState.reverbPreset_;
+                this->synthState_->mixerState.reverbPreset_ = (uint8_t) revPreset;
+                this->synthState_->mixerState.fxBus_.presetChanged(revPreset);
+                if (oldValue != (float) revPreset) {
+                    this->synthState_->propagateNewMixerValueFromExternal(0, MIXER_VALUE_GLOBAL_SETTINGS_3, oldValue, (float) revPreset);
+                }
+            } else if (timbre == 1) {
+                if (newValue < 0.0f) newValue = 0.0f;
+                else if (newValue > 1.0f) newValue = 1.0f;
+                float oldValue = this->synthState_->mixerState.reverbLevel_;
+                this->synthState_->mixerState.reverbLevel_ = newValue;
+                if (oldValue != newValue) {
+                    this->synthState_->propagateNewMixerValueFromExternal(1, MIXER_VALUE_GLOBAL_SETTINGS_3, oldValue, newValue);
+                }
+            }
+            break;
+        }
     }
 }
 
 
 void Synth::setNewSeqValueFromMidi(uint8_t timbre, uint8_t seqValue, uint8_t newValue) {
     sequencer_->setNewSeqValueFromMidi(timbre, seqValue, newValue);
+}
+
+void Synth::setNewArpEuclideanSeedFromMidi(int timbre, int newValue) {
+    if (newValue < 0) {
+        newValue = 0;
+    } else if (newValue > 15) {
+        newValue = 15;
+    }
+    struct OneSynthParams *params = this->timbres_[timbre].getParamRaw();
+    int oldSeed = getArpEuclideanSeed(params);
+    if (oldSeed != newValue) {
+        setArpEuclideanSeed(params, newValue);
+        this->synthState_->propagateNewParamValueFromExternal(timbre, ROW_ARPEGGIATOR3, 3, NULL, (float) oldSeed,
+            (float) newValue);
+    }
+}
+
+void Synth::setNewArpUserPatternLengthFromMidi(int timbre, int userIdx, int newValue) {
+    if (userIdx < 0 || userIdx >= ARPEGGIATOR_USER_PATTERN_COUNT) {
+        return;
+    }
+    if (newValue < 1 || newValue > 16) {
+        newValue = 16;
+    }
+    struct OneSynthParams *params = this->timbres_[timbre].getParamRaw();
+    int oldLen = getArpUserPatternLength(params, userIdx);
+    if (oldLen != newValue) {
+        setArpUserPatternLength(params, userIdx, newValue);
+        if ((int) params->engineArp2.pattern == ARPEGGIATOR_PRESET_PATTERN_COUNT + userIdx) {
+            this->synthState_->propagateNewParamValueFromExternal(timbre, ROW_ARPEGGIATOR3, 3, NULL,
+                (float) oldLen, (float) newValue);
+        }
+    }
+}
+
+void Synth::setNewArpUserStepStateFromMidi(int timbre, int userIdx, int step, int newState) {
+    if (userIdx < 0 || userIdx >= ARPEGGIATOR_USER_PATTERN_COUNT || step < 0 || step >= 16) {
+        return;
+    }
+    if (newState < 0) {
+        newState = 0;
+    } else if (newState > 2) {
+        newState = 2;
+    }
+    struct OneSynthParams *params = this->timbres_[timbre].getParamRaw();
+    arp_pattern_t pattern = params->engineArpUserPatterns.patterns[userIdx];
+    uint16_t mask = ARP_PATTERN_GETMASK(pattern);
+    uint16_t accent = ARP_PATTERN_GETACCENT(pattern);
+    uint16_t bit = (uint16_t) (0x1u << step);
+
+    int oldState = ((mask & bit) == 0) ? 0 : (((accent & bit) != 0) ? 2 : 1);
+    if (oldState != newState) {
+        if (newState == 0) {
+            mask &= ~bit;
+            accent &= ~bit;
+        } else if (newState == 1) {
+            mask |= bit;
+            accent &= ~bit;
+        } else {
+            mask |= bit;
+            accent |= bit;
+        }
+        ARP_PATTERN_SETMASK(pattern, mask);
+        ARP_PATTERN_SETACCENT(pattern, accent);
+        params->engineArpUserPatterns.patterns[userIdx] = pattern;
+        if ((int) params->engineArp2.pattern == ARPEGGIATOR_PRESET_PATTERN_COUNT + userIdx) {
+            this->synthState_->propagateNewParamValueFromExternal(timbre, ROW_ARPEGGIATOR3, 1, NULL,
+                (float) oldState, (float) newState);
+        }
+    }
+}
+
+void Synth::setNewArpUserStepModeFromMidi(int timbre, int userIdx, int step, int newMode) {
+    if (userIdx < 0 || userIdx >= ARPEGGIATOR_USER_PATTERN_COUNT || step < 0 || step >= 16) {
+        return;
+    }
+    if (newMode < 0) {
+        newMode = 0;
+    } else if (newMode >= ARP_STEP_MODE_COUNT) {
+        newMode = ARP_STEP_MODE_COUNT - 1;
+    }
+    struct OneSynthParams *params = this->timbres_[timbre].getParamRaw();
+    int oldMode = getArpUserStepMode(params, userIdx, step);
+    if (oldMode != newMode) {
+        setArpUserStepMode(params, userIdx, step, newMode);
+        if ((int) params->engineArp2.pattern == ARPEGGIATOR_PRESET_PATTERN_COUNT + userIdx) {
+            this->synthState_->propagateNewParamValueFromExternal(timbre, ROW_ARPEGGIATOR3, 2, NULL,
+                (float) oldMode, (float) newMode);
+        }
+    }
 }
 
 void Synth::setNewStepValueFromMidi(int timbre, int whichStepSeq, int step, int newValue) {
@@ -868,6 +1242,46 @@ void Synth::setNewStepValueFromMidi(int timbre, int whichStepSeq, int step, int 
     }
 }
 
+void Synth::setNewStepModeFromMidi(int timbre, int whichStepSeq, int step, int newMode) {
+    if (whichStepSeq < 0 || whichStepSeq > 1 || step < 0 || step > 15 || newMode < 0 || newMode >= STEPSEQ_MODE_COUNT) {
+        return;
+    }
+
+    int oldMode = this->timbres_[timbre].getSeqStepMode(whichStepSeq, step);
+    if (oldMode != newMode) {
+        int oldStep = this->synthState_->stepSelect[whichStepSeq];
+        this->synthState_->stepSelect[whichStepSeq] = step;
+        if (oldStep != step) {
+            this->synthState_->propagateNewParamValueFromExternal(timbre, ROW_LFOSEQ1 + whichStepSeq, 2, NULL, oldStep,
+                step);
+        }
+        this->timbres_[timbre].setSeqStepMode(whichStepSeq, step, newMode);
+        this->timbres_[timbre].verifyLfoUsed(ENCODER_MATRIX_SOURCE, 0.0f, 1.0f);
+        this->synthState_->propagateNewParamValueFromExternal(timbre, ROW_LFOSEQ1 + whichStepSeq, ENCODER_STEPSEQ_MODE,
+            NULL, oldMode, newMode);
+    }
+}
+
+void Synth::setNewStepSeqLoopLengthFromMidi(int timbre, int whichStepSeq, int length) {
+    if (whichStepSeq < 0 || whichStepSeq > 1 || length < 0 || length > 16) {
+        return;
+    }
+
+    int targetLen = (length == 0) ? 16 : length;
+    StepSequencerParams *seqParams = (whichStepSeq == 0)
+        ? &this->timbres_[timbre].getParamRaw()->lfoSeq1
+        : &this->timbres_[timbre].getParamRaw()->lfoSeq2;
+    int oldLen = (int) seqParams->loopLength;
+    if (oldLen < 1 || oldLen > 16) {
+        oldLen = 16;
+    }
+    if (oldLen != targetLen) {
+        seqParams->loopLength = (float) targetLen;
+        this->synthState_->propagateNewParamValueFromExternal(timbre, ROW_LFOSEQ1 + whichStepSeq, ENCODER_STEPSEQ_LEN,
+            NULL, oldLen, targetLen);
+    }
+}
+
 void Synth::setNewSymbolInPresetName(int timbre, int index, char newchar) {
     this->timbres_[timbre].getParamRaw()->presetName[index] = newchar;
 }
@@ -875,5 +1289,45 @@ void Synth::setNewSymbolInPresetName(int timbre, int index, char newchar) {
 void Synth::setCurrentInstrument(int value) {
     if (value >= 1 && value <= (NUMBER_OF_TIMBRES + 1)) {
         this->synthState_->setCurrentInstrument(value);
+    }
+}
+
+void Synth::setEnvelopeCurvePointFromMidi(int timbre, int envNum, int pointNum, float value) {
+    // Pour chaque enveloppe du timbre, applique la modification sur le segment concerné
+    // envNum : 0=env1, 1=env2, ... 5=env6
+    // pointNum : 0=attack, 1=decay, 2=sustain, 3=release
+    float newValue = value;
+    int row = -1;
+    int encoder = -1;
+    // Applique la modification et prépare le row/encoder pour l'UI
+    switch (envNum) {
+        case 0:
+            timbres_[timbre].env1_.setSegmentCurve(pointNum, value);
+            row = ROW_ENV1_CURVE;
+            break;
+        case 1:
+            timbres_[timbre].env2_.setSegmentCurve(pointNum, value);
+            row = ROW_ENV2_CURVE;
+            break;
+        case 2:
+            timbres_[timbre].env3_.setSegmentCurve(pointNum, value);
+            row = ROW_ENV3_CURVE;
+            break;
+        case 3:
+            timbres_[timbre].env4_.setSegmentCurve(pointNum, value);
+            row = ROW_ENV4_CURVE;
+            break;
+        case 4:
+            timbres_[timbre].env5_.setSegmentCurve(pointNum, value);
+            row = ROW_ENV5_CURVE;
+            break;
+        case 5:
+            timbres_[timbre].env6_.setSegmentCurve(pointNum, value);
+            row = ROW_ENV6_CURVE;
+            break;
+    }
+    encoder = ENCODER_ENV_A_CURVE + pointNum; // Utilise l'index du point (A, D, S, R)
+    if (this->synthState_ != nullptr && row != -1) {
+        this->synthState_->propagateNewParamValueFromExternal(timbre, row, encoder, nullptr, newValue, newValue);
     }
 }

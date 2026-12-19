@@ -16,6 +16,7 @@
  */
 
 #include "PreenFMFileType.h"
+#include "SynthState.h"
 
 __attribute__((section(".ram_d2b"))) char storageBuffer[PROPERTY_FILE_SIZE];
 __attribute__((section(".ram_d2b"))) static FIL file;
@@ -45,6 +46,8 @@ const char* PreenFMFileType::getFileName(FILE_ENUM file) {
             return PROPERTIES_NAME;
         case MIDI_CONTROLLER_STATE:
             return MIDI_CONTROLLER_STATE_NAME;
+        default:
+            return "";
     }
 }
 
@@ -67,7 +70,7 @@ const char* PreenFMFileType::getFullName(const char *fileName) {
 }
 
 int PreenFMFileType::remove(FILE_ENUM file) {
-    f_unlink(getFileName(file));
+    return f_unlink(getFileName(file));
 }
 
 int PreenFMFileType::load(FILE_ENUM file, int seek, void *bytes, int size) {
@@ -90,7 +93,7 @@ int PreenFMFileType::load(const char *fileName, int seek, void *bytes, int size)
         if (fatFSResult == FR_OK) {
             UINT byteRead;
             fatFSResult = f_read(&file, bytes, size, &byteRead);
-            if (fatFSResult == FR_OK && byteRead == size) {
+            if (fatFSResult == FR_OK && byteRead == (UINT)size) {
                 toReturn = byteRead;
             }
         }
@@ -122,7 +125,7 @@ int PreenFMFileType::saveData(FIL &file, void *bytes, uint32_t size) {
     int toReturn = 0;
     UINT byteWritten;
     FRESULT fatFSResult = f_write(&file, bytes, size, &byteWritten);
-    if (fatFSResult == FR_OK && byteWritten == size) {
+    if (fatFSResult == FR_OK && byteWritten == (UINT)size) {
         toReturn = byteWritten;
     }
     return toReturn;
@@ -144,7 +147,7 @@ int PreenFMFileType::save(const char *fileName, int seek, void *bytes, int size)
         if (fatFSResult == FR_OK) {
             UINT byteWritten;
             fatFSResult = f_write(&file, bytes, size, &byteWritten);
-            if (fatFSResult == FR_OK && byteWritten == size) {
+            if (fatFSResult == FR_OK && byteWritten == (UINT)size) {
                 toReturn = byteWritten;
             }
         }
@@ -307,8 +310,8 @@ void PreenFMFileType::convertParamsToFlash(const struct OneSynthParams *params, 
     fsu_->copyFloat((float*) &params->engine1, (float*) &flashMemory->engine1, 4);
     fsu_->copyFloat((float*) &params->engine2, (float*) &flashMemory->engine2, 4);
 
-    // VERSION : 1.0
-    flashMemory->engine2.pfm3Version = 1.0f;
+    // SET VERSION
+    flashMemory->engine2.pfm3Version = PFM3_PATCH_VERSION;
 
 
     if (saveArp) {
@@ -322,7 +325,7 @@ void PreenFMFileType::convertParamsToFlash(const struct OneSynthParams *params, 
         flashMemory->engineArp2.division = 12;
         flashMemory->engineArp2.duration = 14;
         flashMemory->engineArp2.latche = 0;
-        for (int p = 0; p < ARRAY_SIZE(flashMemory->engineArpUserPatterns.patterns); ++p)
+        for (int p = 0; p < (int)ARRAY_SIZE(flashMemory->engineArpUserPatterns.patterns); ++p)
             flashMemory->engineArpUserPatterns.patterns[p] = 0;
     }
 
@@ -332,7 +335,11 @@ void PreenFMFileType::convertParamsToFlash(const struct OneSynthParams *params, 
     flashMemory->flashEngineIm1.modulationIndex4 = params->engineIm2.modulationIndex4;
     flashMemory->flashEngineIm2.modulationIndex5 = params->engineIm3.modulationIndex5;
     flashMemory->flashEngineIm2.modulationIndex6 = params->engineIm3.modulationIndex6;
-    flashMemory->flashEngineIm2.notUsed1 = 0.0f;
+    // Store (curve + 1) in flashEngineIm2 so legacy 0-filled patches default to CURVE_TYPE_LIN.
+    flashMemory->flashEngineIm2.lfoEnvCurves.env1AtkCurve = (uint8_t) (params->lfoEnvCurves.env1AtkCurve + 0.5f) + 1;
+    flashMemory->flashEngineIm2.lfoEnvCurves.env1RelCurve = (uint8_t) (params->lfoEnvCurves.env1RelCurve + 0.5f) + 1;
+    flashMemory->flashEngineIm2.lfoEnvCurves.env2AtkCurve = (uint8_t) (params->lfoEnvCurves.env2AtkCurve + 0.5f) + 1;
+    flashMemory->flashEngineIm2.lfoEnvCurves.env2RelCurve = (uint8_t) (params->lfoEnvCurves.env2RelCurve + 0.5f) + 1;
     flashMemory->flashEngineIm2.notUsed2 = 0.0f;
 
     flashMemory->flashEngineVeloIm1.modulationIndexVelo1 = params->engineIm1.modulationIndexVelo1;
@@ -341,8 +348,9 @@ void PreenFMFileType::convertParamsToFlash(const struct OneSynthParams *params, 
     flashMemory->flashEngineVeloIm1.modulationIndexVelo4 = params->engineIm2.modulationIndexVelo4;
     flashMemory->flashEngineVeloIm2.modulationIndexVelo5 = params->engineIm3.modulationIndexVelo5;
     flashMemory->flashEngineVeloIm2.modulationIndexVelo6 = params->engineIm3.modulationIndexVelo6;
-    flashMemory->flashEngineVeloIm2.notUsed1 = 0.0f;
-    flashMemory->flashEngineVeloIm2.notUsed1 = 0.0f;
+    // Stored in flashEngineVeloIm2 so FlashSynthParams fits within ALIGNED_PATCH_SIZE.
+    flashMemory->flashEngineVeloIm2.voicePriority = params->enginePriority.voicePriority;
+    flashMemory->flashEngineVeloIm2.notUsed2 = 0.0f;
 
     fsu_->copyFloat((float*) &params->engineMix1, (float*) &flashMemory->engineMix1, 4 * 3);
     fsu_->copyFloat((float*) &params->effect1, (float*) &flashMemory->effect, 4);
@@ -382,10 +390,25 @@ void PreenFMFileType::convertParamsToFlash(const struct OneSynthParams *params, 
     fsu_->copyFloat((float*) &params->lfoEnv1, (float*) &flashMemory->lfoEnv1, 4);
     fsu_->copyFloat((float*) &params->lfoEnv2, (float*) &flashMemory->lfoEnv2, 4);
     fsu_->copyFloat((float*) &params->lfoSeq1, (float*) &flashMemory->lfoSeq1, 4 * 2);
+    flashMemory->lfoSyncModes.lfo1 = params->lfoSyncModes.lfo1;
+    flashMemory->lfoSyncModes.lfo2 = params->lfoSyncModes.lfo2;
+    flashMemory->lfoSyncModes.lfo3 = params->lfoSyncModes.lfo3;
 
-    fsu_->copyFloat((float*) &params->midiNote1Curve, (float*) &flashMemory->midiNote1Curve, 4);
-    fsu_->copyFloat((float*) &params->midiNote2Curve, (float*) &flashMemory->midiNote2Curve, 4);
-    fsu_->copyFloat((float*) &params->lfoPhases, (float*) &flashMemory->lfoPhases, 4);
+    fsu_->copyFloat((float*) &params->midiNote1Curve, (float*) &flashMemory->midiNote1Curve, saveArp ? 4 : 3);
+    fsu_->copyFloat((float*) &params->midiNote2Curve, (float*) &flashMemory->midiNote2Curve, saveArp ? 4 : 3);
+    fsu_->copyFloat((float*) &params->lfoPhases, (float*) &flashMemory->lfoPhases, saveArp ? 4 : 3);
+    if (!saveArp) {
+        flashMemory->midiNote1Curve.unused1 = 0.0f;
+        flashMemory->midiNote2Curve.unused1 = 0.0f;
+        flashMemory->lfoPhases.unused1 = 0.0f;
+    }
+    const OperatorPhaseRowParams* phaseParams = &params->phaseOp1;
+    for (int i = 0; i < 6; i++) {
+        flashMemory->phaseOp[i].phase = phaseParams[i].phase;
+        flashMemory->phaseOp[i].warp = phaseParams[i].unused1;
+    }
+    // Store (decimation + 1) so 0-filled slots default to FM_DECIMATION_FULL instead of 1-bit.
+    flashMemory->engineDecimation = params->engineDecimation.decimation + 1.0f;
 
 
     for (int s = 0; s < 16; s++) {
@@ -405,6 +428,13 @@ inline int iszero(void *ptr, int bytes) {
     return 1;
 }
 
+static inline float decodeLfoEnvCurve(uint8_t raw) {
+    if (raw == 0 || raw > CURVE_TYPE_MAX) {
+        return (float) CURVE_TYPE_LIN;
+    }
+    return (float) (raw - 1);
+}
+
 void PreenFMFileType::convertFlashToParams(const struct FlashSynthParams *flashMemory, struct OneSynthParams *params, bool loadArp) {
     // First engine line
     fsu_->copyFloat((float*) &flashMemory->engine1, (float*) &params->engine1, 4);
@@ -421,12 +451,20 @@ void PreenFMFileType::convertFlashToParams(const struct FlashSynthParams *flashM
     params->engineIm2.modulationIndex4 = flashMemory->flashEngineIm1.modulationIndex4;
     params->engineIm3.modulationIndex5 = flashMemory->flashEngineIm2.modulationIndex5;
     params->engineIm3.modulationIndex6 = flashMemory->flashEngineIm2.modulationIndex6;
+    params->lfoEnvCurves.env1AtkCurve = decodeLfoEnvCurve(flashMemory->flashEngineIm2.lfoEnvCurves.env1AtkCurve);
+    params->lfoEnvCurves.env1RelCurve = decodeLfoEnvCurve(flashMemory->flashEngineIm2.lfoEnvCurves.env1RelCurve);
+    params->lfoEnvCurves.env2AtkCurve = decodeLfoEnvCurve(flashMemory->flashEngineIm2.lfoEnvCurves.env2AtkCurve);
+    params->lfoEnvCurves.env2RelCurve = decodeLfoEnvCurve(flashMemory->flashEngineIm2.lfoEnvCurves.env2RelCurve);
     params->engineIm1.modulationIndexVelo1 = flashMemory->flashEngineVeloIm1.modulationIndexVelo1;
     params->engineIm1.modulationIndexVelo2 = flashMemory->flashEngineVeloIm1.modulationIndexVelo2;
     params->engineIm2.modulationIndexVelo3 = flashMemory->flashEngineVeloIm1.modulationIndexVelo3;
     params->engineIm2.modulationIndexVelo4 = flashMemory->flashEngineVeloIm1.modulationIndexVelo4;
     params->engineIm3.modulationIndexVelo5 = flashMemory->flashEngineVeloIm2.modulationIndexVelo5;
     params->engineIm3.modulationIndexVelo6 = flashMemory->flashEngineVeloIm2.modulationIndexVelo6;
+    params->enginePriority.voicePriority = flashMemory->flashEngineVeloIm2.voicePriority;
+    params->enginePriority.unused1 = 0.0f;
+    params->enginePriority.unused2 = 0.0f;
+    params->enginePriority.unused3 = 0.0f;
 
     fsu_->copyFloat((float*) &flashMemory->engineMix1, (float*) &params->engineMix1, 4 * 3);
     fsu_->copyFloat((float*) &flashMemory->effect, (float*) &params->effect1, 4);
@@ -489,10 +527,53 @@ void PreenFMFileType::convertFlashToParams(const struct FlashSynthParams *flashM
     fsu_->copyFloat((float*) &flashMemory->lfoEnv1, (float*) &params->lfoEnv1, 4);
     fsu_->copyFloat((float*) &flashMemory->lfoEnv2, (float*) &params->lfoEnv2, 4);
     fsu_->copyFloat((float*) &flashMemory->lfoSeq1, (float*) &params->lfoSeq1, 4 * 2);
+    float patchVersion = flashMemory->engine2.pfm3Version;
 
-    fsu_->copyFloat((float*) &flashMemory->lfoPhases, (float*) &params->lfoPhases, 4);
-    fsu_->copyFloat((float*) &flashMemory->midiNote1Curve, (float*) &params->midiNote1Curve, 4);
-    fsu_->copyFloat((float*) &flashMemory->midiNote2Curve, (float*) &params->midiNote2Curve, 4);
+    if (patchVersion < 1.7f) {
+        // Legacy (< 1.7) patches stored 16-byte OperatorPhaseRowParams at phaseOp;
+        // phaseOp6 overlapped the version trailer and engineDecimation/lfoSyncModes exceeded 1024 bytes.
+        const OperatorPhaseRowParams* legacyPhase = (const OperatorPhaseRowParams*) flashMemory->phaseOp;
+        OperatorPhaseRowParams* phaseParamsToRestore = &params->phaseOp1;
+        for (int i = 0; i < 5; i++) {
+            phaseParamsToRestore[i].phase = legacyPhase[i].phase;
+            phaseParamsToRestore[i].unused1 = legacyPhase[i].unused1;
+            phaseParamsToRestore[i].unused2 = 0.0f;
+            phaseParamsToRestore[i].unused3 = 0.0f;
+        }
+        phaseParamsToRestore[5].phase = 0.0f;
+        phaseParamsToRestore[5].unused1 = 0.0f;
+        phaseParamsToRestore[5].unused2 = 0.0f;
+        phaseParamsToRestore[5].unused3 = 0.0f;
+
+        params->engineDecimation.decimation = FM_DECIMATION_FULL;
+        LfoParams* lfoParams = &params->lfoOsc1;
+        params->lfoSyncModes.lfo1 = lfoParams[0].freq < 100.0f ? (float)LFO_SYNC_INTERNAL : (float)LFO_SYNC_EXTERNAL;
+        params->lfoSyncModes.lfo2 = lfoParams[1].freq < 100.0f ? (float)LFO_SYNC_INTERNAL : (float)LFO_SYNC_EXTERNAL;
+        params->lfoSyncModes.lfo3 = lfoParams[2].freq < 100.0f ? (float)LFO_SYNC_INTERNAL : (float)LFO_SYNC_EXTERNAL;
+        params->lfoSyncModes.unused1 = 0.0f;
+    } else {
+        params->lfoSyncModes.lfo1 = flashMemory->lfoSyncModes.lfo1;
+        params->lfoSyncModes.lfo2 = flashMemory->lfoSyncModes.lfo2;
+        params->lfoSyncModes.lfo3 = flashMemory->lfoSyncModes.lfo3;
+        params->lfoSyncModes.unused1 = 0.0f;
+
+        OperatorPhaseRowParams* phaseParamsToRestore = &params->phaseOp1;
+        for (int i = 0; i < 6; i++) {
+            phaseParamsToRestore[i].phase = flashMemory->phaseOp[i].phase;
+            phaseParamsToRestore[i].unused1 = flashMemory->phaseOp[i].warp;
+            phaseParamsToRestore[i].unused2 = 0.0f;
+            phaseParamsToRestore[i].unused3 = 0.0f;
+        }
+        float rawDecim = flashMemory->engineDecimation;
+        params->engineDecimation.decimation = (rawDecim == 0.0f) ? (float) FM_DECIMATION_FULL : (rawDecim - 1.0f);
+    }
+
+    fsu_->copyFloat((float*) &flashMemory->lfoPhases, (float*) &params->lfoPhases, loadArp ? 4 : 3);
+    fsu_->copyFloat((float*) &flashMemory->midiNote1Curve, (float*) &params->midiNote1Curve, loadArp ? 4 : 3);
+    fsu_->copyFloat((float*) &flashMemory->midiNote2Curve, (float*) &params->midiNote2Curve, loadArp ? 4 : 3);
+    params->engineDecimation.unused1 = 0.0f;
+    params->engineDecimation.unused2 = 0.0f;
+    params->engineDecimation.unused3 = 0.0f;
 
     for (int s = 0; s < 16; s++) {
         params->lfoSteps1.steps[s] = flashMemory->lfoSteps1.steps[s];
@@ -555,6 +636,49 @@ void PreenFMFileType::convertFlashToParams(const struct FlashSynthParams *flashM
         params->midiNote2Curve.breakNote = 60;
     }
 
+    // For presets saved before dedicated sync-mode storage existed,
+    // initialize sync mode from internal/external LFO frequency only.
+    // Keep keybRamp unchanged to preserve existing KSync behavior.
+    if (patchVersion < 1.4f) {
+        LfoParams* lfoParams = &params->lfoOsc1;
+        float* syncModes = &params->lfoSyncModes.lfo1;
+        for (int i = 0; i < 3; i++) {
+            syncModes[i] = lfoParams[i].freq < 100.0f ? (float)LFO_SYNC_INTERNAL : (float)LFO_SYNC_EXTERNAL;
+        }
+        params->lfoSyncModes.unused1 = 0.0f;
+    }
+
+    // Clamp sync mode values for safety.
+    float* syncModes = &params->lfoSyncModes.lfo1;
+    for (int i = 0; i < 3; i++) {
+        if (syncModes[i] < (float)LFO_SYNC_INTERNAL) {
+            syncModes[i] = (float)LFO_SYNC_INTERNAL;
+        } else if (syncModes[i] > (float)LFO_SYNC_ONESHOT_EXTERNAL_8) {
+            syncModes[i] = (float)LFO_SYNC_ONESHOT_EXTERNAL_8;
+        }
+    }
+
+    // For presets saved before warp existed, start from neutral warp.
+    struct OperatorPhaseRowParams* phaseParams = &params->phaseOp1;
+    if (patchVersion < 1.5f) {
+        for (int i = 0; i < 6; i++) {
+            phaseParams[i].unused1 = 0.0f;
+        }
+    }
+
+    // Clamp operator phase-warp values from reserved storage slot.
+    for (int i = 0; i < 6; i++) {
+        float warp = phaseParams[i].unused1;
+        if (!(warp == warp)) {
+            warp = 0.0f;
+        } else if (warp > 4.0f) {
+            warp = 4.0f;
+        } else if (warp < -4.0f) {
+            warp = -4.0f;
+        }
+        phaseParams[i].unused1 = warp;
+    }
+
     // Fixe poly Mono depending on pfm3Version :
     uint32_t version = (uint32_t)(params->engine2.pfm3Version + .1f);
     if (version == 0) {
@@ -577,6 +701,38 @@ void PreenFMFileType::convertFlashToParams(const struct FlashSynthParams *flashM
             params->engine2.glideType = GLIDE_TYPE_OFF;
         }
     }
+
+    // Decimation range changed in patch version 1.3.
+    if (patchVersion < 1.3f) {
+        params->engineDecimation.decimation = FM_DECIMATION_FULL;
+    }
+
+    // Legacy presets (< 1.6) may contain 20..24-bit values where 21..24 must clamp to 19-bit.
+    // From 1.6 onward, 21 is FM_DECIMATION_HQ2X. Legacy HQ (20) remaps to Full (19).
+    float maxDecimation = (patchVersion < 1.6f) ? (float) FM_DECIMATION_HQ : (float) FM_DECIMATION_HQ2X;
+    if (params->engineDecimation.decimation > maxDecimation
+        && params->engineDecimation.decimation <= 24.0f) {
+        params->engineDecimation.decimation = FM_DECIMATION_19BIT;
+    }
+
+    if (params->engineDecimation.decimation == (float) FM_DECIMATION_HQ) {
+        params->engineDecimation.decimation = FM_DECIMATION_FULL;
+    }
+
+    if (!(params->engineDecimation.decimation >= FM_DECIMATION_1BIT
+          && params->engineDecimation.decimation <= maxDecimation)) {
+        params->engineDecimation.decimation = FM_DECIMATION_FULL;
+    }
+
+    // Sanitize voice priority mode (older presets default to 0 = VOICE_PRIORITY_LAST_KEY).
+    float voicePriority = params->enginePriority.voicePriority;
+    if (!(voicePriority == voicePriority) || voicePriority < (float) VOICE_PRIORITY_LAST_KEY
+        || voicePriority >= (float) VOICE_PRIORITY_COUNT) {
+        params->enginePriority.voicePriority = (float) VOICE_PRIORITY_BASS_PROTECT;
+    }
+
+    params->engine2.pfm3Version = PFM3_PATCH_VERSION; // fix done, patch is now fm3 compatible
+
 }
 
 int PreenFMFileType::bankBaseLength(const char *bankName) {

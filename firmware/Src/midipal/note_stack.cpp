@@ -29,7 +29,7 @@ void NoteStack::NoteOn(uint8_t note, uint8_t velocity) {
     // In case of saturation, remove the least recently played note from the
     // stack.
     if (size_ == kNoteStackSize) {
-        uint8_t least_recent_note;
+        uint8_t least_recent_note = note;
         for (uint8_t i = 1; i <= kNoteStackSize; ++i) {
             if (pool_[i].next_ptr == 0) {
                 least_recent_note = pool_[i].note;
@@ -39,7 +39,7 @@ void NoteStack::NoteOn(uint8_t note, uint8_t velocity) {
         NoteOff(least_recent_note);
     }
     // Now we are ready to insert the new note. Find a free slot to insert it.
-    uint8_t free_slot;
+    uint8_t free_slot = 1;
     for (uint8_t i = 1; i <= kNoteStackSize; ++i) {
         if (pool_[i].note == kFreeSlot) {
             free_slot = i;
@@ -99,16 +99,15 @@ void NoteStack::NoteOff(uint8_t note) {
 
 void NoteStack::Clear() {
     size_ = 0;
-    //  memset(pool_ + 1, 0, sizeof(NoteEntry) * kNoteStackSize);
-    //  memset(sorted_ptr_ + 1, 0, kNoteStackSize);
-    for (int k = 1; k < kNoteStackSize; k++) {
+    for (int k = 1; k <= kNoteStackSize; k++) {
         pool_[k].note = 0;
         pool_[k].velocity = 0;
         pool_[k].next_ptr = 0;
         sorted_ptr_[k] = 0;
     }
     root_ptr_ = 0;
-    for (uint8_t i = 0; i <= kNoteStackSize; ++i) {
+    for (uint8_t i = 1; i <= kNoteStackSize; ++i) {
         pool_[i].note = kFreeSlot;
     }
+    pool_[0].note = kFreeSlot;
 }

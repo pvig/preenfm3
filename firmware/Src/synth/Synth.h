@@ -48,11 +48,21 @@ public:
     void setSequencer(Sequencer *sequencer) {
         this->sequencer_ = sequencer;
     }
+    Sequencer* getSequencer() {
+        return this->sequencer_;
+    }
 
     void noteOn(int timbre, char note, char velocity);
     void noteOff(int timbre, char note);
     void noteOnFromSequencer(uint8_t timbre, int16_t note, uint8_t velocity);
     void noteOffFromSequencer(uint8_t timbre, int16_t note);
+    void ccFromSequencer(uint8_t timbre, uint8_t cc, uint8_t value);
+    bool ccFloatFromSequencer(uint8_t timbre, uint8_t cc, float normValue);
+    void sendMidiCCOut(uint8_t cc, uint8_t value);
+    bool isArpDetached() const;
+    bool isTimbreActive(uint8_t timbre) const;
+    void getTimbreArpState(uint8_t timbre, uint8_t out[7]);
+    void setTimbreArpState(uint8_t timbre, const uint8_t in[7]);
     void stopArpegiator(int timbre);
     void allNoteOff(int timbre);
     void allNoteOffQuick(int timbre);
@@ -120,9 +130,16 @@ public:
     }
 
     void setNewValueFromMidi(int timbre, int row, int encoder, float newValue);
+    void setEnvelopeCurvePointFromMidi(int timbre, int envNum, int pointNum, float value);
     void setNewMixerValueFromMidi(int timbre, int mixerValue, float newValue);
     void setNewSeqValueFromMidi(uint8_t timbre, uint8_t seqValue, uint8_t newValue);
     void setNewStepValueFromMidi(int timbre, int whichStepSeq, int step, int value);
+    void setNewStepModeFromMidi(int timbre, int whichStepSeq, int step, int mode);
+    void setNewStepSeqLoopLengthFromMidi(int timbre, int whichStepSeq, int length);
+    void setNewArpEuclideanSeedFromMidi(int timbre, int newValue);
+    void setNewArpUserPatternLengthFromMidi(int timbre, int userIdx, int newValue);
+    void setNewArpUserStepStateFromMidi(int timbre, int userIdx, int step, int newState);
+    void setNewArpUserStepModeFromMidi(int timbre, int userIdx, int step, int newMode);
     void setNewSymbolInPresetName(int timbre, int index, char newchar);
     void loadPreenFMPatchFromMidi(int timbre, int bank, int bankLSB, int patchNumber);
     void setHoldPedal(int timbre, int value);

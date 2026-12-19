@@ -327,6 +327,14 @@ void SequenceBank::removeDefaultSequence() {
     remove(DEFAULT_SEQUENCE);
 }
 
+void SequenceBank::initSequence() {
+    if (sequencer != 0) {
+        sequencer->stop();
+        sequencer->reset(true);
+        sequencer->setSequenceName((char *) "Init");
+    }
+}
+
 
 bool SequenceBank::saveSequencerData(FIL* file) {
 	uint32_t seqStateSize;

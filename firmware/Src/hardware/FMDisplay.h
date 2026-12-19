@@ -26,12 +26,15 @@
 extern const char* lfoSeqMidiClock[];
 extern const char* lfoOscMidiClock[];
 
+#ifndef MIN
 #define MIN(X, Y) (((X) < (Y)) ? (X) : (Y))
+#endif
 #define CUSTOM_CHAR_NOTE (char)7
 
 
 extern struct ModulationIndex modulationIndex[ALGO_END][6];
 extern arp_pattern_t lut_res_arpeggiator_patterns[ARPEGGIATOR_PRESET_PATTERN_COUNT];
+extern const uint16_t lut_res_arpeggiator_ties[ARPEGGIATOR_PRESET_PATTERN_COUNT];
 
 extern int getLength(const char *str);
 
@@ -59,6 +62,7 @@ enum ParameterDisplayType {
     DISPLAY_TYPE_STEP_SEQ2,
     DISPLAY_TYPE_STEP_SEQ_BPM,
     DISPLAY_TYPE_LFO_KSYN,
+    DISPLAY_TYPE_LFO_DELAY,
     DISPLAY_TYPE_ARP_PATTERN,
     DISPLAY_TYPE_SCALA_SCALE
 };

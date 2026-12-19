@@ -87,6 +87,8 @@ void FMDisplay3::refreshAllScreenByStep() {
         case SYNTH_MODE_SEQUENCER:
             displaySequencer_->refreshSequencerByStep(currentTimbre_, refreshStatus_, endRefreshStatus_);
             break;
+        default:
+            break;
     }
 
     if (refreshStatus_ > 0) {
@@ -172,6 +174,9 @@ void FMDisplay3::newMixerValueFromExternal(int timbre, int mixerValueType, float
  */
 
 void FMDisplay3::newSynthMode(FullState *fullState) {
+    endRefreshStatus_ = 0;
+    tft_->clearActions();
+    tft_->restartRefreshTft();
 
     switch (fullState->synthMode) {
         case SYNTH_MODE_MIXER:
@@ -179,6 +184,9 @@ void FMDisplay3::newSynthMode(FullState *fullState) {
             break;
         case SYNTH_MODE_EDIT_PFM3:
             refreshStatus_ = 21;
+            // Force immediate oscilloscope refresh on EDIT entry so phase marker is visible
+            // before any parameter change occurs.
+            this->refreshOscilloBG();
             break;
         case SYNTH_MODE_MENU:
             displayMenu_->setPreviousSynthMode(fullState->synthModeBeforeMenu);
@@ -187,6 +195,8 @@ void FMDisplay3::newSynthMode(FullState *fullState) {
         case SYNTH_MODE_SEQUENCER:
             refreshStatus_ = 21;
             displaySequencer_->cleanCurrentState();
+            break;
+        default:
             break;
     }
 }
@@ -242,7 +252,9 @@ void FMDisplay3::midiClock(bool show) {
             tft_->setCharBackgroundColor(COLOR_DARK_BLUE);
             break;
         case SYNTH_MODE_SEQUENCER:
-            tft_->setCharBackgroundColor(COLOR_DARK_YELLOW);
+            tft_->setCharBackgroundColor((TFT_COLOR) displaySequencer_->getBannerColor());
+            break;
+        default:
             break;
     }
     tft_->setCharColor(COLOR_WHITE);
@@ -275,13 +287,16 @@ void FMDisplay3::noteOn(int timbre, bool show) {
             tft_->setCharBackgroundColor(COLOR_DARK_BLUE);
             break;
         case SYNTH_MODE_SEQUENCER:
-            tft_->setCharBackgroundColor(COLOR_DARK_YELLOW);
+            tft_->setCharBackgroundColor((TFT_COLOR) displaySequencer_->getBannerColor());
+            break;
+        default:
             break;
     }
     tft_->setCharColor(COLOR_WHITE);
 
+    bool wasOff = (noteOnCounter_[timbre] == 0);
     if (show) {
-        if (noteOnCounter_[timbre] == 0) {
+        if (wasOff) {
             tft_->printSmallChar((char) ('0' + timbre + 1));
         }
         noteOnCounter_[timbre] = 2;
@@ -290,12 +305,7 @@ void FMDisplay3::noteOn(int timbre, bool show) {
     }
     if (likely(this->synthState_->fullState.synthMode == SYNTH_MODE_SEQUENCER)) {
         // special case for SEQUENCER
-        if (show) {
-            if (noteOnCounter_[timbre] == 0) {
-                displaySequencer_->noteOn(timbre, show);
-            }
-            noteOnCounter_[timbre] = 2;
-        } else {
+        if (!show || wasOff) {
             displaySequencer_->noteOn(timbre, show);
         }
     }

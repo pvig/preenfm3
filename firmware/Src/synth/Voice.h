@@ -28,12 +28,16 @@
  \param [in]    sat  Bit position to saturate to (0..31)
  \return             Saturated value
  */
+#ifdef __INTELLISENSE__
+#define __USAT(ARG1,ARG2) ((uint32_t)(ARG1))
+#elif !defined(__USAT)
 #define __USAT(ARG1,ARG2) \
 ({                          \
   uint32_t __RES, __ARG1 = (ARG1); \
   asm ("usat %0, %1, %2" : "=r" (__RES) :  "I" (ARG2), "r" (__ARG1) ); \
   __RES; \
  })
+#endif
 
 class Timbre;
 
@@ -51,13 +55,12 @@ public:
     void endNoteOrBeginNextOne();
     void setNewEffectParam(int encoder);
 
-    void noteOnWithoutPop(short note, float newNoteFrequency, short velocity, uint32_t index, float phase = 0.25f);
-    void noteOn(short note, float newNoteFrequency, short velocity, uint32_t index, float phase = 0.25f);
-    void glideToNote(short newNote, float newNoteFrequency);
+    void noteOnWithoutPop(short note, float newNoteFrequency, short velocity, float phase = 0.25f);
+    void noteOn(short note, float newNoteFrequency, short velocity, float phase = 0.25f);
+    void glideToNote(float newNoteFrequency);
     void killNow();
     void noteOff();
     void noteOffQuick();
-    void glideFirstNoteOff();
     void glide();
 
     bool isReleased() {
@@ -69,9 +72,6 @@ public:
     bool isNewNotePending() {
         return this->newNotePending;
     }
-    uint32_t getIndex() {
-        return this->index;
-    }
     char getNote() {
         return this->note;
     }
@@ -82,12 +82,6 @@ public:
         return this->noteFrequency;
     }
     float getNoteRealFrequencyEstimation(float newNoteFrequency);
-    char getNextPendingNote() {
-        return this->pendingNote;
-    }
-    char getNextGlidingNote() {
-        return this->nextGlidingNote;
-    }
     bool isHoldedByPedal() {
         return this->holdedByPedal;
     }
@@ -103,8 +97,84 @@ public:
         return gliding;
     }
 
+    inline void updateWaveDecimationMode(int mode) {
+        if (likely(mode == lastDecimationMode_)) {
+            return;
+        }
+        lastDecimationMode_ = (int8_t)mode;
+
+        bool enabled = true;
+        uint8_t oversample2x = 0;
+        float rateScale = 1.0f;
+        uint8_t bits = 1;
+
+        if (mode <= FM_DECIMATION_1BIT) {
+            bits = 1;
+        } else if (mode == FM_DECIMATION_HQ2X) {
+            enabled = false;
+            oversample2x = 1;
+            rateScale = 0.5f;
+            bits = 19;
+        } else if (mode >= FM_DECIMATION_FULL) {
+            enabled = false;
+            bits = 19;
+        } else {
+            bits = (uint8_t)(mode + 1);
+        }
+
+        oversample2x_ = oversample2x;
+
+        oscState1_.waveDecimationEnabled = enabled;
+        oscState2_.waveDecimationEnabled = enabled;
+        oscState3_.waveDecimationEnabled = enabled;
+        oscState4_.waveDecimationEnabled = enabled;
+        oscState5_.waveDecimationEnabled = enabled;
+        oscState6_.waveDecimationEnabled = enabled;
+
+        oscState1_.oversample2x = oversample2x;
+        oscState2_.oversample2x = oversample2x;
+        oscState3_.oversample2x = oversample2x;
+        oscState4_.oversample2x = oversample2x;
+        oscState5_.oversample2x = oversample2x;
+        oscState6_.oversample2x = oversample2x;
+
+        oscState1_.phaseRateScale = rateScale;
+        oscState2_.phaseRateScale = rateScale;
+        oscState3_.phaseRateScale = rateScale;
+        oscState4_.phaseRateScale = rateScale;
+        oscState5_.phaseRateScale = rateScale;
+        oscState6_.phaseRateScale = rateScale;
+
+        oscState1_.waveDecimationBits = bits;
+        oscState2_.waveDecimationBits = bits;
+        oscState3_.waveDecimationBits = bits;
+        oscState4_.waveDecimationBits = bits;
+        oscState5_.waveDecimationBits = bits;
+        oscState6_.waveDecimationBits = bits;
+
+        float scale = (float)(1u << bits);
+        float invScale = 1.0f / scale;
+
+        oscState1_.waveDecimationScale = scale;
+        oscState2_.waveDecimationScale = scale;
+        oscState3_.waveDecimationScale = scale;
+        oscState4_.waveDecimationScale = scale;
+        oscState5_.waveDecimationScale = scale;
+        oscState6_.waveDecimationScale = scale;
+
+        oscState1_.waveDecimationInvScale = invScale;
+        oscState2_.waveDecimationInvScale = invScale;
+        oscState3_.waveDecimationInvScale = invScale;
+        oscState4_.waveDecimationInvScale = invScale;
+        oscState5_.waveDecimationInvScale = invScale;
+        oscState6_.waveDecimationInvScale = invScale;
+    }
+
     void updateAllModulationIndexes() {
-        int numberOfIMs = algoInformation[(int) (currentTimbre->getParamRaw()->engine1.algo)].im;
+        int algo = (int)(currentTimbre->getParamRaw()->engine1.algo);
+        int numberOfIMs = algoInformation[algo].im;
+        int decimationMode = (int) (currentTimbre->getParamRaw()->engineDecimation.decimation + 0.1f);
+        updateWaveDecimationMode(decimationMode);
 
         // Feedback range is [0:1] compared to [0:16] of other modulation, let's divide the modulation impact by 16 (* 0.0625)
         feedbackModulation = currentTimbre->getParamRaw()->engineIm3.modulationIndex6 + this->velIm6
@@ -114,7 +184,6 @@ public:
         } else if (unlikely(feedbackModulation > 1.0f)) {
             feedbackModulation = 1.0f;
         }
-
         modulationIndex1 = currentTimbre->getParamRaw()->engineIm1.modulationIndex1 + matrix.getDestination(INDEX_MODULATION1)
             + matrix.getDestination(INDEX_ALL_MODULATION) + this->velIm1;
         if (unlikely(modulationIndex1 < 0.0f)) {
@@ -149,7 +218,7 @@ public:
     }
 
     void updateAllMixOscsAndPans() {
-        float inv65535 = .0000152587890625; // 1/ 65535
+        float inv65535 = .0000152587890625f; // 1/ 65535
         int pan;
         int numberOfMix = algoInformation[(int) (currentTimbre->getParamRaw()->engine1.algo)].mix;
         // add a LP on mix when MPE to mitigate noise dur to midi CC being [0-127]
@@ -161,7 +230,7 @@ public:
         if (likely(notMPE)) {
             mix1 = __USAT((int)(mix1 * 65536) , 16) * inv65535;
         } else {
-            mix1 = __USAT((int)((mix1 * .05 + mix1Previous * .95) * 65536) , 16) * inv65535;
+            mix1 = __USAT((int)((mix1 * .05f + mix1Previous * .95f) * 65536) , 16) * inv65535;
             mix1Previous = mix1;
         }
         float pan1 = currentTimbre->getParamRaw()->engineMix1.panOsc1 + matrix.getDestination(PAN_OSC1) + matrix.getDestination(ALL_PAN) + 1.0f;
@@ -178,7 +247,7 @@ public:
         if (likely(notMPE)) {
             mix2 = __USAT((int)(mix2 * 65535) , 16) * inv65535;
         } else {
-            mix2 = __USAT((int)((mix2 * .05 + mix2Previous * .95) * 65535) , 16) * inv65535;
+            mix2 = __USAT((int)((mix2 * .05f + mix2Previous * .95f) * 65535) , 16) * inv65535;
             mix2Previous = mix2;
         }
         float pan2 = currentTimbre->getParamRaw()->engineMix1.panOsc2 + matrix.getDestination(PAN_OSC2) + matrix.getDestination(ALL_PAN) + 1.0f;
@@ -194,7 +263,7 @@ public:
         if (likely(notMPE)) {
             mix3 = __USAT((int)(mix3 * 65535) , 16) * inv65535;
         } else {
-            mix3 = __USAT((int)((mix3 * .05 + mix3Previous * .95) * 65535) , 16) * inv65535;
+            mix3 = __USAT((int)((mix3 * .05f + mix3Previous * .95f) * 65535) , 16) * inv65535;
             mix3Previous = mix3;
         }
         float pan3 = currentTimbre->getParamRaw()->engineMix2.panOsc3 + matrix.getDestination(PAN_OSC3) + matrix.getDestination(ALL_PAN) + 1.0f;
@@ -211,7 +280,7 @@ public:
         if (likely(notMPE)) {
             mix4 = __USAT((int)(mix4 * 65535) , 16) * inv65535;
         } else {
-            mix4 = __USAT((int)((mix4 * .05 + mix4Previous * .95) * 65535) , 16) * inv65535;
+            mix4 = __USAT((int)((mix4 * .05f + mix4Previous * .95f) * 65535) , 16) * inv65535;
             mix4Previous = mix4;
         }
         float pan4 = currentTimbre->getParamRaw()->engineMix2.panOsc4 + matrix.getDestination(PAN_OSC4) + matrix.getDestination(ALL_PAN) + 1.0f;
@@ -227,7 +296,7 @@ public:
         if (likely(notMPE)) {
             mix5 = __USAT((int)(mix5 * 65535) , 16) * inv65535;
         } else {
-            mix5 = __USAT((int)((mix5 * .05 + mix5Previous * .95) * 65535) , 16) * inv65535;
+            mix5 = __USAT((int)((mix5 * .05f + mix5Previous * .95f) * 65535) , 16) * inv65535;
             mix5Previous = mix5;
         }
 
@@ -240,7 +309,7 @@ public:
         if (likely(notMPE)) {
             mix6 = __USAT((int)(mix6 * 65535) , 16) * inv65535;
         } else {
-            mix6 = __USAT((int)((mix6 * .05 + mix6Previous * .95) * 65535) , 16) * inv65535;
+            mix6 = __USAT((int)((mix6 * .05f + mix6Previous * .95f) * 65535) , 16) * inv65535;
             mix6Previous = mix6;
         }
 
@@ -270,11 +339,52 @@ public:
         if (likely(currentTimbre->isLfoUsed(4))) {
             lfoEnv2[0].noteOn();
         }
-        if (likely(currentTimbre->isLfoUsed(5))) {
-            lfoStepSeq[0].noteOn();
+        if (!currentTimbre->isArpeggiatorActive()) {
+            if (likely(currentTimbre->isLfoUsed(5))) {
+                lfoStepSeq[0].noteOn();
+            }
+            if (likely(currentTimbre->isLfoUsed(6))) {
+                lfoStepSeq[1].noteOn();
+            }
         }
-        if (likely(currentTimbre->isLfoUsed(6))) {
+    }
+
+    void arpStartStepSeq() {
+        lfoStepSeq[0].arpStart();
+        lfoStepSeq[1].arpStart();
+    }
+
+    void arpStepSeqNoteOn() {
+        bool updated = false;
+        if (currentTimbre->isLfoUsed(5) && lfoStepSeq[0].isStepOnNote()) {
+            lfoStepSeq[0].noteOn();
+            updated = true;
+        }
+        if (currentTimbre->isLfoUsed(6) && lfoStepSeq[1].isStepOnNote()) {
             lfoStepSeq[1].noteOn();
+            updated = true;
+        }
+        if (updated) {
+            this->matrix.computeAllDestinations();
+        }
+    }
+
+    void syncStepSeqFrom(const Voice *refVoice) {
+        if (refVoice != this) {
+            lfoStepSeq[0].syncFrom(refVoice->lfoStepSeq[0]);
+            lfoStepSeq[1].syncFrom(refVoice->lfoStepSeq[1]);
+        }
+    }
+
+    void updateArpModulatorsInMatrix() {
+        if (!isPlaying()) {
+            if (currentTimbre->isLfoUsed(5)) {
+                this->lfoStepSeq[0].nextValueInMatrix();
+            }
+            if (currentTimbre->isLfoUsed(6)) {
+                this->lfoStepSeq[1].nextValueInMatrix();
+            }
+            this->matrix.computeAllDestinations();
         }
     }
 
@@ -331,6 +441,17 @@ public:
             }
 
             this->matrix.computeAllDestinations();
+            int numberOfOscs = algoInformation[(int)(currentTimbre->getParamRaw()->engine1.algo)].osc;
+            currentTimbre->osc1_.updateWarpWithMatrix(&oscState1_, &matrix);
+            currentTimbre->osc2_.updateWarpWithMatrix(&oscState2_, &matrix);
+            currentTimbre->osc3_.updateWarpWithMatrix(&oscState3_, &matrix);
+            if (numberOfOscs > 3) {
+                currentTimbre->osc4_.updateWarpWithMatrix(&oscState4_, &matrix);
+                if (numberOfOscs > 4) {
+                    currentTimbre->osc5_.updateWarpWithMatrix(&oscState5_, &matrix);
+                    currentTimbre->osc6_.updateWarpWithMatrix(&oscState6_, &matrix);
+                }
+            }
             updateAllModulationIndexes();
         }
     }
@@ -348,6 +469,8 @@ public:
             this->lfoStepSeq[1].valueChanged(j);
 
         }
+        this->lfoEnv[0].applyCurves();
+        this->lfoEnv2[0].applyCurves();
         v0L = v1L = 0.0f;
         v0R = v1R = 0.0f;
     }
@@ -369,6 +492,10 @@ public:
             case ROW_LFOSEQ2:
                 lfoStepSeq[currentRow - ROW_LFOSEQ1].valueChanged(encoder);
                 break;
+            case ROW_LFO_ENV_CURVES:
+                lfoEnv[0].applyCurves();
+                lfoEnv2[0].applyCurves();
+                break;
         }
     }
 
@@ -376,19 +503,14 @@ public:
         return sampleBlock;
     }
 
-    bool isNewGlide() {
-        return newGlide;
-    }
-
 private:
-    // private function for BP filter
-    void recomputeBPValues(float q, float fSquare);
+    // Reinitialize all operator oscillators with per-operator phase offsets.
+    void applyOperatorStartPhases(float mainFrequency);
 
     // voice status
     bool released;
     bool playing;
     bool isFullOfZero;
-    uint32_t index;
     char note;
     char midiVelocity;
     float noteFrequency;
@@ -399,7 +521,8 @@ private:
     float freqAi, freqAo;
     float freqBi, freqBo;
     // Harm freq shifting
-    float freqHarm, targetFreqHarm;
+    float freqHarm, targetFreqHarm, baseFreqHarm, noteAddScaleRatio;
+    int lastNoteAdd;
 
     EnvData envState1_;
     EnvData envState2_;
@@ -421,7 +544,6 @@ private:
     char pendingNote;
     char pendingNoteVelocity;
     float pendingNoteFrequency;
-    unsigned int nextIndex;
     float phase_;
     
     float prevPhase;
@@ -429,13 +551,48 @@ private:
     // Gliding ?
     bool gliding;
     float glidePhase;
-    char nextGlidingNote;
-    float nextGlidingNoteFrequency;
-    bool newGlide; // Firs gliding note in "Always" mode
     // Used by 'glide always'
     float nextMainFrequency;
     // Used when note Off is received during Quick Release
     uint8_t noteAlreadyFinished;
+    int8_t lastDecimationMode_;
+    uint8_t oversample2x_;
+    uint8_t fxNoteTrigger_;
+
+    void runAlgoBlock(int osMode, float invStep, float dcPole, bool allowEndNote);
+    void decimateHalfBand2x(const float* firstHalf, float* secondHalfAndOut);
+
+    inline __attribute__((always_inline)) void prepareEnvBlock(
+        Env& env,
+        struct EnvData& envState,
+        float& valueMem,
+        float& outValue,
+        float& outInc,
+        int envIdx,
+        int osMode,
+        float invStep)
+    {
+        if (osMode == 2) {
+            outValue = valueMem;
+            outInc = envIncScratch_[envIdx];
+            valueMem = envEndScratch_[envIdx];
+            return;
+        }
+        outValue = valueMem;
+        float envNext = env.getNextAmpExp(&envState);
+        outInc = (envNext - outValue) * invStep;
+        if (osMode == 1) {
+            envEndScratch_[envIdx] = envNext;
+            envIncScratch_[envIdx] = outInc;
+            valueMem = outValue + 32.0f * outInc;
+        } else {
+            valueMem = envNext;
+        }
+    }
+
+    static float envEndScratch_[6];
+    static float envIncScratch_[6];
+    float (*decimHistory_)[6];
 
 
     // env Value
@@ -479,8 +636,6 @@ private:
     float v0L, v1L, v2L, v3L, v4L, v5L, v6L, v7L, v8L;
     float v0R, v1R, v2R, v3R, v4R, v5R, v6R, v7R, v8R;
     float fxPhase;
-    // save float fxParam1 to detect modification
-    float fxParam1PlusMatrix;
 
     static float mpeBitchBend[6];
 

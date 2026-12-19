@@ -81,6 +81,14 @@
 #define BUTTON_ENCODER_5 16
 #define BUTTON_ENCODER_6 17
 
+#ifndef PFM3_VERSIONS_H_
+#define PFM3_VERSIONS_H_
+
+// Patch/preset format version
+#define PFM3_PATCH_VERSION 1.7f
+
+#endif /* PFM3_VERSIONS_H_ */
+
 
 struct RowEncoder {
     uint8_t row;
@@ -143,6 +151,8 @@ enum {
     BUTTONID_MENU_SETTINGS,
     BUTTONID_PERFORMANCE,
     BUTTONID_ENV_1,
+    // Dedicated state bucket for the Operator Osc page (Osc <-> Phase states).
+    BUTTONID_OP_OSC,
     NUMBER_OF_BUTTONIDS
 };
 
@@ -218,11 +228,21 @@ enum {
     ROW_ENV5_CURVE,
     ROW_ENV6_CURVE,
     ROW_EFFECT2,
+    // Operator phase rows (one 4-float row per operator for UI/editor indexing).
+    ROW_OP_PHASE1,
+    ROW_OP_PHASE2,
+    ROW_OP_PHASE3,
+    ROW_OP_PHASE4,
+    ROW_OP_PHASE5,
+    ROW_OP_PHASE6,
+    ROW_ENGINE_DECIMATION,
+    ROW_ENGINE_PRIORITY,
+    ROW_LFO_ENV_CURVES,
     ROW_NONE
 };
 
-#define NUMBER_OF_ROWS (ROW_EFFECT2+1)
-#define NUMBER_OF_ROWS_FOR_EDITOR (ROW_ENGINE2+1)
+#define NUMBER_OF_ROWS (ROW_LFO_ENV_CURVES+1)
+#define NUMBER_OF_ROWS_FOR_EDITOR (ROW_LFO_ENV_CURVES+1)
 
 
 enum {
@@ -231,6 +251,7 @@ enum {
     LFO_SEQ_MIDICLOCK,
     LFO_SEQ_MIDICLOCK_TIME_2,
     LFO_SEQ_MIDICLOCK_TIME_4,
+    LFO_SEQ_STEP_ON_NOTE,
 };
 
 #define LFO_FREQ_MAX  99.9f
@@ -260,12 +281,12 @@ extern const struct OneSynthParams preenMainPreset;
 extern const struct OneSynthParams defaultPreset;
 extern const struct OneSynthParams newPresetParams;
 
-extern struct AlgoInformation algoInformation[];
+extern const struct AlgoInformation algoInformation[];
 extern const uint8_t* allAlgos[];
 
 #define OPERATOR_CARRIER 1
 #define OPERATOR_MODULATOR 2
-extern int algoOpInformation[][NUMBER_OF_OPERATORS];
+extern const int algoOpInformation[][NUMBER_OF_OPERATORS];
 
 extern uint8_t sysexTmpMem[];
 extern struct OneSynthParams oneSynthParamsTmp;
@@ -298,6 +319,99 @@ struct Engine2Params {
     float pfm3Version;
 };
 
+enum {
+    FM_DECIMATION_1BIT = 0,
+    FM_DECIMATION_2BIT,
+    FM_DECIMATION_3BIT,
+    FM_DECIMATION_4BIT,
+    FM_DECIMATION_5BIT,
+    FM_DECIMATION_6BIT,
+    FM_DECIMATION_7BIT,
+    FM_DECIMATION_8BIT,
+    FM_DECIMATION_9BIT,
+    FM_DECIMATION_10BIT,
+    FM_DECIMATION_11BIT,
+    FM_DECIMATION_12BIT,
+    FM_DECIMATION_13BIT,
+    FM_DECIMATION_14BIT,
+    FM_DECIMATION_15BIT,
+    FM_DECIMATION_16BIT,
+    FM_DECIMATION_17BIT,
+    FM_DECIMATION_18BIT,
+    FM_DECIMATION_19BIT,
+    FM_DECIMATION_FULL,
+    FM_DECIMATION_HQ,
+    FM_DECIMATION_HQ2X,
+    FM_DECIMATION_CURRENT = FM_DECIMATION_FULL
+};
+
+enum SaturationType {
+    SATURATION_OFF = 0,
+    SATURATION_PUNCH,
+    SATURATION_TUBE,
+    SATURATION_WARM,
+    SATURATION_DRIVE,
+    SATURATION_FUZZ,
+    SATURATION_OVERDRIVE,
+    SATURATION_LAST
+};
+
+enum VoicePriorityMode {
+    VOICE_PRIORITY_LAST_KEY = 0,
+    VOICE_PRIORITY_HIGH_KEY,
+    VOICE_PRIORITY_LOW_KEY,
+    VOICE_PRIORITY_BASS_PROTECT,
+    VOICE_PRIORITY_CYCLIC,
+    VOICE_PRIORITY_COUNT
+};
+
+enum CounterpointPartMode {
+    CPT_PART_ALL = 0,
+    CPT_PART_BASS,
+    CPT_PART_CANTUS,
+    CPT_PART_ALTO,
+    CPT_PART_SOPRANO,
+    CPT_PART_INNER,
+    CPT_PART_OUTER,
+    CPT_PART_UPPER,
+    CPT_PART_LOWER,
+    CPT_PART_EVEN,
+    CPT_PART_ODD,
+    CPT_PART_ABOVE,
+    CPT_PART_DIVISI,
+    CPT_PART_RISE,
+    CPT_PART_FALL,
+    CPT_PART_COUNT
+};
+
+// Orthogonal counterpoint & dynamic rules (Mixer > Voices > Voice rule, stored in upper nibble of cptPart)
+enum CounterpointRule {
+    CPT_RULE_ALL = 0, // Standard behavior: triggers every note/step without pitch or dynamic transformation
+    CPT_RULE_CASCADE, // Harmonic Shift Register: shifts notes along the channel stack (rank r plays lag r; single poly timbre layers last N notes)
+    CPT_RULE_CANON1,  // Canon at 1-note/step delay (lag = 1 from histNotes[])
+    CPT_RULE_CANON2,  // Canon at 2-notes/steps delay (lag = 2 from histNotes[])
+    CPT_RULE_MIRROR,  // Diatonic contrary motion: register-adaptive D reflection snapped to inferred diatonic key; reverses chord pool & octave in arp
+    CPT_RULE_RETRO,   // Retrograde: steps backwards through the 8-note circular history buffer (histNotes[])
+    CPT_RULE_SMOOTH,  // Minimal voice-leading: picks the pool note closest to lastOutputNote (and folds octave leaps within +-6 semitones)
+    CPT_RULE_SOFT,    // Piano dynamic filter: only triggers on soft notes (velocity < 64, and non-accented pattern steps in arp)
+    CPT_RULE_ACCENT,  // Forte accent filter & boost: triggers on firm notes (velocity >= 80, or arp accent steps) with +24 velocity boost
+    CPT_RULE_COUNT
+};
+
+struct EngineDecimationParams {
+    float decimation;
+    float unused1;
+    float unused2;
+    float unused3;
+};
+
+struct EnginePriorityParams {
+    float voicePriority;
+    float unused1;
+    float unused2;
+    float unused3;
+};
+
 //{ "Acti", "Clk ", "BPM ", "Dire" },
 //{ "Ptrn", "Divi", "Dura", "Latc" },
 
@@ -315,11 +429,14 @@ struct EngineArp2 {
     float latche;
 };
 
-/* low 16 bits = pattern mask, high reserved for now */
+/* low 16 bits = pattern mask, high 16 bits = accent mask */
 typedef uint32_t arp_pattern_t;
 #define ARP_PATTERN_GETMASK(x) (uint16_t)( (x) & 0xffff)
-#define ARP_PATTERN_SETMASK(p,m) do { (p) = ((p) & ~0xffff) | ((m) & 0xffff); } while (0)
+#define ARP_PATTERN_SETMASK(p,m) do { (p) = ((p) & ~0xffffu) | ((uint32_t)(m) & 0xffffu); } while (0)
+#define ARP_PATTERN_GETACCENT(x) (uint16_t)( ((x) >> 16) & 0xffff)
+#define ARP_PATTERN_SETACCENT(p,a) do { (p) = ((p) & 0xffffu) | (((uint32_t)(a) & 0xffffu) << 16); } while (0)
 #define ARP_PATTERN(x) ((uint32_t)(x) & 0xffff)
+#define ARP_PATTERN_ACCENT(m,a) (((uint32_t)(m) & 0xffffu) | (((uint32_t)(a) & 0xffffu) << 16))
 #define ARP_MASK_GETNIBBLE(m,i) (((m) >> (i*4)) & 0xf)
 #define ARP_MASK_SETNIBBLE(m,i,v) do {  mask &= ~(0xf << (i*4)); mask |= (v << (i*4)); } while(0)
 
@@ -355,10 +472,18 @@ struct FlashEngineIm1 {
     float modulationIndex4;
 };
 
+struct LfoEnvCurveFlashMemory {
+    uint8_t env1AtkCurve;
+    uint8_t env1RelCurve;
+    uint8_t env2AtkCurve;
+    uint8_t env2RelCurve;
+};
+
 struct FlashEngineIm2 {
     float modulationIndex5;
     float modulationIndex6;
-    float notUsed1;
+    // Packed as (curve + 1) so legacy 0-filled patches default to CURVE_TYPE_LIN.
+    struct LfoEnvCurveFlashMemory lfoEnvCurves;
     float notUsed2;
 };
 
@@ -372,7 +497,8 @@ struct FlashEngineVeloIm1 {
 struct FlashEngineVeloIm2 {
     float modulationIndexVelo5;
     float modulationIndexVelo6;
-    float notUsed1;
+    // Stored here to keep FlashSynthParams binary compatibility within ALIGNED_PATCH_SIZE.
+    float voicePriority;
     float notUsed2;
 };
 
@@ -481,6 +607,13 @@ struct Envelope2LfoParams {
     float loop;
 };
 
+struct LfoEnvCurveParams {
+    float env1AtkCurve;
+    float env1RelCurve;
+    float env2AtkCurve;
+    float env2RelCurve;
+};
+
 struct OscillatorParams {
     float shape; // OSC_SHAPE_*
     float frequencyType; // OSC_FT_*
@@ -502,15 +635,49 @@ struct LfoParams {
     float keybRamp;
 };
 
+struct LfoSyncModes {
+    float lfo1;
+    float lfo2;
+    float lfo3;
+    float unused1;
+};
+
+enum LfoSyncMode {
+    LFO_SYNC_INTERNAL = 0,
+    LFO_SYNC_EXTERNAL = 1,
+    LFO_SYNC_ONESHOT_INTERNAL_1 = 2,
+    LFO_SYNC_ONESHOT_INTERNAL_8 = 9,
+    LFO_SYNC_ONESHOT_EXTERNAL_1 = 10,
+    LFO_SYNC_ONESHOT_EXTERNAL_8 = 17,
+};
+
 struct StepSequencerParams {
     float bpm;
     float gate;
-    float unused1;
+    float loopLength;
     float unused2;
 };
 
 struct StepSequencerSteps {
     char steps[16];
+};
+
+enum StepSeqMode {
+    STEPSEQ_MODE_NORM = 0,
+    STEPSEQ_MODE_GLIDE1,
+    STEPSEQ_MODE_GLIDE2,
+    STEPSEQ_MODE_GLIDE3,
+    STEPSEQ_MODE_MUTE,
+    STEPSEQ_MODE_PASS,
+    STEPSEQ_MODE_LFO1,
+    STEPSEQ_MODE_LFO2,
+    STEPSEQ_MODE_LFO3,
+    STEPSEQ_MODE_RATCHET2,
+    STEPSEQ_MODE_RATCHET3,
+    STEPSEQ_MODE_RATCHET4,
+    STEPSEQ_MODE_ALT2,
+    STEPSEQ_MODE_ALT3,
+    STEPSEQ_MODE_COUNT
 };
 
 struct EffectRowParams {
@@ -539,6 +706,15 @@ struct MidiNoteCurveRowParams {
     float breakNote;
     float curveAfter;
     float unused1;
+};
+
+struct OperatorPhaseRowParams {
+    // Phase offset in degrees [0..360].
+    float phase;
+    // Reserved to keep row width aligned with 4-encoder editor storage.
+    float unused1;
+    float unused2;
+    float unused3;
 };
 
 struct OneSynthParams {
@@ -604,8 +780,383 @@ struct OneSynthParams {
     struct EnvelopeCurveParams env5Curve;
     struct EnvelopeCurveParams env6Curve;
     struct EffectRowParams effect2;
+    // Stored as rows so operator page editing can reuse the standard row*4 indexing path.
+    struct OperatorPhaseRowParams phaseOp1;
+    struct OperatorPhaseRowParams phaseOp2;
+    struct OperatorPhaseRowParams phaseOp3;
+    struct OperatorPhaseRowParams phaseOp4;
+    struct OperatorPhaseRowParams phaseOp5;
+    struct OperatorPhaseRowParams phaseOp6;
+    struct EngineDecimationParams engineDecimation;
+    struct EnginePriorityParams enginePriority;
+    struct LfoEnvCurveParams lfoEnvCurves;
     char presetName[13];
+    // Sync mode per LFO oscillator (Int/Ext/1Si..8Si/1Se..8Se).
+    struct LfoSyncModes lfoSyncModes;
 };
+
+static inline int getArpUserPatternLength(const struct OneSynthParams *params, int userIdx) {
+    if (userIdx < 0 || userIdx >= 4) {
+        return 16;
+    }
+    union { float f; uint32_t u; } conv;
+    conv.f = params->lfoPhases.unused1;
+    int len = (int) ((conv.u >> (userIdx * 4)) & 0x0Fu);
+    return (len == 0) ? 16 : len;
+}
+
+static inline void setArpUserPatternLength(struct OneSynthParams *params, int userIdx, int length) {
+    if (userIdx < 0 || userIdx >= 4) {
+        return;
+    }
+    if (length < 1 || length > 16) {
+        length = 16;
+    }
+    union { float f; uint32_t u; } conv;
+    conv.f = params->lfoPhases.unused1;
+    uint32_t packed = conv.u & 0xFFFFFu;
+    uint32_t shift = (uint32_t) (userIdx * 4);
+    packed &= ~(0x0Fu << shift);
+    packed |= ((uint32_t) (length == 16 ? 0 : length) << shift);
+    conv.u = (packed == 0u) ? 0u : (0x3F800000u | packed);
+    params->lfoPhases.unused1 = conv.f;
+}
+
+static inline int getArpEuclideanSeed(const struct OneSynthParams *params) {
+    union { float f; uint32_t u; } conv;
+    conv.f = params->lfoPhases.unused1;
+    return (int) ((conv.u >> 16) & 0x0Fu);
+}
+
+#define ARP_SWING_GROOVE_COUNT 10
+
+static inline void getArpSwingGrooveDef(int grooveIdx, int *len, uint8_t *mask) {
+    static const uint8_t grooveLens[ARP_SWING_GROOVE_COUNT] = {
+        8, 8, 8, 8, 8, 3, 6, 5, 7, 4
+    };
+    static const uint8_t grooveMasks[ARP_SWING_GROOVE_COUNT] = {
+        0xAAu, // 0: Classic 8th/16th  (0,1,0,1,0,1,0,1)
+        0x44u, // 1: Backbeat 2&4      (0,0,1,0,0,0,1,0)
+        0x88u, // 2: Sparse Offbeat    (0,0,0,1,0,0,0,1)
+        0x62u, // 3: MPC Broken        (0,1,0,0,0,1,1,0)
+        0xACu, // 4: Dilla Push        (0,0,1,1,0,1,0,1)
+        0x06u, // 5: Triplet 3-step    (0,1,1)
+        0x24u, // 6: Waltz 6/8         (0,0,1,0,0,1)
+        0x14u, // 7: 5/8 Swing         (0,0,1,0,1)
+        0x54u, // 8: 7/8 Groove        (0,0,1,0,1,0,1)
+        0x0Cu  // 9: Sync 4/4          (0,0,1,1)
+    };
+    if (grooveIdx < 0 || grooveIdx >= ARP_SWING_GROOVE_COUNT) {
+        grooveIdx = 0;
+    }
+    *len = (int) grooveLens[grooveIdx];
+    *mask = grooveMasks[grooveIdx];
+}
+
+static inline float getArpSwingVelAttenCoeff(int grooveIdx) {
+    int len = 8;
+    uint8_t mask = 0xAAu;
+    getArpSwingGrooveDef(grooveIdx, &len, &mask);
+    int swung = 0;
+    for (int s = 0; s < len; s++) {
+        if ((mask >> s) & 0x1u) {
+            swung++;
+        }
+    }
+    float ratio = (len > 0) ? ((float) swung / (float) len) : 0.5f;
+    float coeff = 1.2f - 1.4f * ratio;
+    if (coeff < 0.30f) {
+        coeff = 0.30f;
+    } else if (coeff > 0.95f) {
+        coeff = 0.95f;
+    }
+    return coeff;
+}
+
+static inline void getArpSwingParams(const struct OneSynthParams *params, int *grooveIdx, int *humanize) {
+    union { float f; uint32_t u; } conv;
+    conv.f = params->midiNote2Curve.unused1;
+    uint32_t p = conv.u & 0x7FFu;
+    int g = (int) (p & 0xFu);
+    if (g >= ARP_SWING_GROOVE_COUNT) {
+        g = 0;
+    }
+    int h = (int) ((p >> 4) & 0x7Fu);
+    if (h > 100) {
+        h = 100;
+    }
+    *grooveIdx = g;
+    *humanize = h;
+}
+
+static inline void setArpSwingParams(struct OneSynthParams *params, int grooveIdx, int humanize) {
+    if (grooveIdx < 0) grooveIdx = 0; else if (grooveIdx >= ARP_SWING_GROOVE_COUNT) grooveIdx = ARP_SWING_GROOVE_COUNT - 1;
+    if (humanize < 0) humanize = 0; else if (humanize > 100) humanize = 100;
+    uint32_t p = ((uint32_t) grooveIdx & 0xFu)
+               | (((uint32_t) humanize & 0x7Fu) << 4);
+    union { float f; uint32_t u; } conv;
+    conv.u = (p == 0u) ? 0u : (0x3F800000u | p);
+    params->midiNote2Curve.unused1 = conv.f;
+}
+
+static inline int isArpSwingStep(int stepIdx, int grooveIdx) {
+    int len = 8;
+    uint8_t mask = 0xAAu;
+    getArpSwingGrooveDef(grooveIdx, &len, &mask);
+    int pos = stepIdx % len;
+    return (mask >> pos) & 0x1u;
+}
+
+static inline void setArpEuclideanSeed(struct OneSynthParams *params, int seed) {
+    if (seed < 0) {
+        seed = 0;
+    } else if (seed > 15) {
+        seed = 15;
+    }
+    union { float f; uint32_t u; } conv;
+    conv.f = params->lfoPhases.unused1;
+    uint32_t packed = (conv.u & 0xFFFFu) | (((uint32_t) seed & 0x0Fu) << 16);
+    conv.u = (packed == 0u) ? 0u : (0x3F800000u | packed);
+    params->lfoPhases.unused1 = conv.f;
+}
+
+static inline uint16_t pickArpEuclideanSteps(const uint8_t *active, int n, int offset, uint16_t usedMask, int target) {
+    uint8_t cand[16];
+    int count = 0;
+    for (int i = 0; i < n; i++) {
+        int s = active[(i + offset) % n];
+        uint16_t bit = (uint16_t) (1u << s);
+        if (!(usedMask & bit)) {
+            cand[count++] = (uint8_t) s;
+        }
+    }
+    if (count == 0) {
+        return 0;
+    }
+    int stepPick = (count >= target * 2) ? (count / target) : 1;
+    uint16_t out = 0;
+    int picked = 0;
+    for (int i = 0; i < count && picked < target; i += stepPick) {
+        out |= (uint16_t) (1u << cand[i]);
+        picked++;
+    }
+    return out;
+}
+
+static inline void computeArpPresetMasks(uint16_t stepMask, uint16_t baseAccent, uint16_t baseTie,
+        int seed, uint16_t *outAccent, uint16_t *outTie, uint16_t *outOctUp, uint16_t *outRatchet2,
+        uint16_t *outOctDown, uint16_t *outDyad, uint16_t *outChord, uint16_t *outSlap) {
+    *outOctUp = 0;
+    *outRatchet2 = 0;
+    if (outOctDown) *outOctDown = 0;
+    if (outDyad) *outDyad = 0;
+    if (outChord) *outChord = 0;
+    if (outSlap) *outSlap = 0;
+    if (seed <= 0) {
+        *outAccent = 0;
+        *outTie = 0;
+        return;
+    }
+    if (seed == 1) {
+        *outAccent = baseAccent;
+        *outTie = baseTie;
+        return;
+    }
+    int rawSeed = seed;
+    seed -= 1;
+
+    uint8_t active[16];
+    int n = 0;
+    int baseK = 0;
+    int baseTies = 0;
+    for (int s = 0; s < 16; s++) {
+        uint16_t bit = (uint16_t) (1u << s);
+        if (stepMask & bit) {
+            active[n++] = (uint8_t) s;
+            if (baseAccent & bit) {
+                baseK++;
+            }
+            if (baseTie & bit) {
+                baseTies++;
+            }
+        }
+    }
+    if (n == 0) {
+        *outAccent = 0;
+        *outTie = 0;
+        return;
+    }
+
+    if (baseK < 1) {
+        baseK = 1;
+    }
+    int k = baseK + ((seed / 4) % 3) - 1;
+    if (k < 1) {
+        k = 1;
+    }
+    if (n > 1 && k >= n) {
+        k = n - 1;
+    }
+
+    int rot = seed % n;
+    uint16_t accMask = 0;
+    for (int i = 0; i < n; i++) {
+        int pos = (i + n - rot) % n;
+        if (((pos * k) % n) < k) {
+            accMask |= (uint16_t) (1u << active[i]);
+        }
+    }
+
+    uint16_t tieMask = 0;
+    if (baseTies > 0) {
+        uint8_t cand[16];
+        int cCount = 0;
+        for (int i = 0; i < n; i++) {
+            int s = active[(i + rot) % n];
+            uint16_t bit = (uint16_t) (1u << s);
+            uint16_t nextBit = (uint16_t) (1u << ((s + 1) & 15));
+            if ((accMask & bit) && !(stepMask & nextBit)) {
+                cand[cCount++] = (uint8_t) s;
+            }
+        }
+        if (cCount == 0) {
+            for (int i = 0; i < n; i++) {
+                int s = active[(i + rot) % n];
+                uint16_t nextBit = (uint16_t) (1u << ((s + 1) & 15));
+                if (!(stepMask & nextBit)) {
+                    cand[cCount++] = (uint8_t) s;
+                }
+            }
+        }
+        if (cCount > 0) {
+            int stepPick = cCount / baseTies;
+            if (stepPick < 1) {
+                stepPick = 1;
+            }
+            int picked = 0;
+            for (int i = 0; i < cCount && picked < baseTies; i += stepPick) {
+                tieMask |= (uint16_t) (1u << cand[i]);
+                picked++;
+            }
+        }
+    }
+
+    *outAccent = accMask;
+    *outTie = tieMask;
+
+    uint16_t usedMask = tieMask;
+    uint16_t octMask = 0;
+    uint16_t octDownMask = 0;
+    uint16_t rtMask = 0;
+    uint16_t dyadMask = 0;
+    uint16_t slapMask = 0;
+    uint16_t chordMask = 0;
+
+    if (rawSeed >= 8 && n > 2) {
+        int target = (rawSeed >= 10 && n >= 6) ? 2 : 1;
+        octMask = pickArpEuclideanSteps(active, n, (rot + 1) % n, usedMask, target);
+        usedMask |= octMask;
+    }
+    if (rawSeed >= 10 && n > 3) {
+        int target = (rawSeed >= 13 && n >= 7) ? 2 : 1;
+        octDownMask = pickArpEuclideanSteps(active, n, (rot + 2) % n, usedMask, target);
+        usedMask |= octDownMask;
+    }
+    if (rawSeed >= 12 && n > 3) {
+        int target = (rawSeed >= 14 && n >= 8) ? 2 : 1;
+        rtMask = pickArpEuclideanSteps(active, n, (rot * 2 + n - 1) % n, usedMask, target);
+        usedMask |= rtMask;
+    }
+    if (rawSeed >= 13 && n > 4) {
+        int target = (rawSeed >= 15 && n >= 8) ? 2 : 1;
+        dyadMask = pickArpEuclideanSteps(active, n, (rot + 3) % n, usedMask, target);
+        usedMask |= dyadMask;
+    }
+    if (rawSeed >= 14 && n > 4) {
+        slapMask = pickArpEuclideanSteps(active, n, (rot * 3 + 1) % n, usedMask, 1);
+        usedMask |= slapMask;
+    }
+    if (rawSeed >= 15 && n > 5) {
+        chordMask = pickArpEuclideanSteps(active, n, (rot + n / 2) % n, usedMask, 1);
+    }
+
+    *outOctUp = octMask;
+    *outRatchet2 = rtMask;
+    if (outOctDown) *outOctDown = octDownMask;
+    if (outDyad) *outDyad = dyadMask;
+    if (outChord) *outChord = chordMask;
+    if (outSlap) *outSlap = slapMask;
+}
+
+static inline int getArpPresetLength(int seed) {
+    static const uint8_t presetLengths[16] = {
+        16, 16, 16, 16, 16, 12, 14, 15,
+        16, 13, 11, 15, 16, 12, 10, 7
+    };
+    if (seed < 0) {
+        seed = 0;
+    } else if (seed > 15) {
+        seed = 15;
+    }
+    return (int) presetLengths[seed];
+}
+
+enum ArpStepMode {
+    ARP_STEP_MODE_NORM = 0,
+    ARP_STEP_MODE_TIE,
+    ARP_STEP_MODE_OCT_UP,
+    ARP_STEP_MODE_RATCHET2,
+    ARP_STEP_MODE_CHORD,
+    ARP_STEP_MODE_SLAP,
+    ARP_STEP_MODE_DYAD,
+    ARP_STEP_MODE_OCT_DOWN,
+    ARP_STEP_MODE_COUNT
+};
+
+static inline int getArpUserStepMode(const struct OneSynthParams *params, int userIdx, int step) {
+    if (userIdx < 0 || userIdx >= 4 || step < 0 || step >= 16) {
+        return ARP_STEP_MODE_NORM;
+    }
+    const struct OperatorPhaseRowParams *phaseRow = &(&params->phaseOp1)[userIdx];
+    union { float f; uint32_t u; } conv;
+    conv.f = (step < 8) ? phaseRow->unused1 : phaseRow->unused2;
+    int shift = (step & 7) * 2;
+    int mode = (int) ((conv.u >> shift) & 0x3u);
+    conv.f = phaseRow->unused3;
+    if ((conv.u >> step) & 0x1u) {
+        mode |= 0x4;
+    }
+    return (mode < ARP_STEP_MODE_COUNT) ? mode : ARP_STEP_MODE_NORM;
+}
+
+static inline void setArpUserStepMode(struct OneSynthParams *params, int userIdx, int step, int mode) {
+    if (userIdx < 0 || userIdx >= 4 || step < 0 || step >= 16) {
+        return;
+    }
+    if (mode < 0 || mode >= ARP_STEP_MODE_COUNT) {
+        mode = ARP_STEP_MODE_NORM;
+    }
+    struct OperatorPhaseRowParams *phaseRow = &(&params->phaseOp1)[userIdx];
+    float *slot = (step < 8) ? &phaseRow->unused1 : &phaseRow->unused2;
+    union { float f; uint32_t u; } conv;
+    conv.f = *slot;
+    uint32_t packed = conv.u & 0xFFFFu;
+    uint32_t shift = (uint32_t) ((step & 7) * 2);
+    packed &= ~(0x3u << shift);
+    packed |= ((uint32_t) (mode & 0x3) << shift);
+    conv.u = (packed == 0u) ? 0u : (0x3F800000u | packed);
+    *slot = conv.f;
+
+    conv.f = phaseRow->unused3;
+    uint32_t highBits = conv.u & 0xFFFFu;
+    if (mode & 0x4) {
+        highBits |= (1u << step);
+    } else {
+        highBits &= ~(1u << step);
+    }
+    conv.u = (highBits == 0u) ? 0u : (0x3F800000u | highBits);
+    phaseRow->unused3 = conv.f;
+}
 
 enum SourceEnum {
     MATRIX_SOURCE_NONE = 0,
@@ -694,12 +1245,28 @@ enum DestinationEnum {
     FILTER2_PARAM1,
     FILTER2_PARAM2,
     FILTER2_AMP,
+    OSC1_PHASE,
+    OSC2_PHASE,
+    OSC3_PHASE,
+    OSC4_PHASE,
+    OSC5_PHASE,
+    OSC6_PHASE,
+    OSC1_WARP,
+    OSC2_WARP,
+    OSC3_WARP,
+    OSC4_WARP,
+    OSC5_WARP,
+    OSC6_WARP,
+    MTX_DEST_NOTE_ADD,
+    LFOSEQ1_LENGTH,
+    LFOSEQ2_LENGTH,
+    MTX_DEST_ARP_NOTE,
+    MTX_DEST_ARP_VEL,
+    MTX_DEST_ARP_GATE,
+    MTX_DEST_ARP_DIV,
+    MTX_DEST_ARP_RATCHET,
     DESTINATION_MAX
 };
-
-int strcmp(const char *s1, const char *s2);
-
-
 
 enum {
     SCALA_MAPPING_KEYB = 0,
@@ -725,7 +1292,9 @@ enum MixerValueType {
     MIXER_VALUE_GLOBAL_SETTINGS_2,
     MIXER_VALUE_GLOBAL_SETTINGS_3,
     MIXER_VALUE_GLOBAL_SETTINGS_4,
-    MIXER_VALUE_GLOBAL_SETTINGS_5
+    MIXER_VALUE_GLOBAL_SETTINGS_5,
+    MIXER_VALUE_CPT_PART,
+    MIXER_VALUE_CPT_RULE
 };
 
 enum SeqValueType {
@@ -733,7 +1302,8 @@ enum SeqValueType {
     SEQ_VALUE_PLAY_INST,
     SEQ_VALUE_RECORD_INST,
     SEQ_VALUE_SEQUENCE_NUMBER,
-    SEQ_VALUE_TRANSPOSE
+    SEQ_VALUE_TRANSPOSE,
+    SEQ_VALUE_SCENE
 };
 
 enum Algorithm {
