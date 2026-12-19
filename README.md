@@ -1,15 +1,15 @@
-# preenfm3
+# preenfm3-Evo
 
-Bootloader and firmware sources for the **preenfm3** FM synthesizer (STM32H7).
+Bootloader and enhanced firmware fork (**preenfm3-Evo**) for the **preenfm3** FM synthesizer (STM32H7).
 
 - Binaries: [Release section](https://github.com/pvig/preenfm3/releases)
 - General documentation: [Official Wiki](https://github.com/Ixox/preenfm3/wiki)
 
 ---
 
-## Features & Enhancements Developed in This Repository
+## Features & Enhancements in preenfm3-Evo
 
-This fork integrates the developments from [gresade/preenfm3](https://github.com/gresade/preenfm3) and adds a considerable amount of refactoring, bug fixes, and optimizations across almost every aspect of the preenfm3 (audio engine, filters, FX bus, sequencer, arpeggiator, modulation system, and web-editor integration).
+**preenfm3-Evo** builds upon [Ixox/preenfm3](https://github.com/Ixox/preenfm3) and [gresade/preenfm3](https://github.com/gresade/preenfm3), adding a considerable amount of refactoring, bug fixes, and optimizations across almost every aspect of the preenfm3 (audio engine, filters, FX bus, sequencer, arpeggiator, modulation system, UI, and web-editor integration).
 
 ### 1. FM Engine, Oscillators & Anti-Aliasing
 
@@ -47,16 +47,35 @@ This fork integrates the developments from [gresade/preenfm3](https://github.com
   - Startup delay (0–4000 ms) on negative `Phase` encoder values with adaptive step resolution.
 - **Matrix & MIDI**: new destinations (`note+`, `o1Ph..o6Ph`, `o1Wr..o6Wr`, etc.) and refactored **MIDI CC / NRPN** mapping for web-editor adaptation.
 
-### 5. Arpeggiator, Step Sequencer & Voice Management
+### 5. Step Sequencer & Performance Workflow
 
-- **Enhanced arpeggiator**: `Oct+` mode, **Ratchet**, **Strumming**, accent masks, Euclidean patterns, `Arp+`, `ArpVl`, `ArpGt`, `ArpDv` parameters, and preset caching.
-- **Step sequencer**: configurable loop length, `Alt2` / `Alt3` step actions, LFO modes, and per-step ratchet.
-- **Voice allocation**: **Bass-protect voice stealing** and configurable per-timbre voice priority.
+- **Polymetric 6-track sequencer**: per-track loop length, clock/speed dividers, `Alt2` / `Alt3` step actions, per-step ratchets, **Sub-step** editing (`Sub`), **CC motion lanes** (`CC` + `RecCC`), and **Live Legato Step Recording**.
+- **Global Scale & Harmony Follow**: global root/scale quantization, global transposition, swing, and per-track harmony follow.
+- **Performance Scenes (`S1`–`S4`)**: 4 recallable performance snapshots with `Imm`/`Beat`/`Bar` quantized switching, hold-to-save, hold+tap copy between slots, speed scaling (`/32` to `x2`), velocity scaling, and scene follow (see [`doc/SEQ_SCENE_RECIPES.md`](doc/SEQ_SCENE_RECIPES.md)).
+- **Normalized navigation & transport safety**: symmetric screen toggles across `Perf`, `Step`, `Sub`, `Track`, `CC`, `Scene`, and `Mute` (see [`doc/SEQ_ACTION_MATRIX.md`](doc/SEQ_ACTION_MATRIX.md)), atomic ISR-safe **Track ReSync** (short press) and **Bar ReSync** (long press), `Stop + Rewind + Panic` (`Hold B6`), and `MENU → Seq → Init` sequence initialization.
+- **Borderless SEQ UI**: unified 4-role button palette (including `COLOR_GOLD`), gold top-edge markers on `Hold`-enabled buttons, yellow underlines and action flashes, per-track polymetric phase progress bars, merged `RecCC`/`Play`/`Mute` state badge, and lightweight sequence note-activity indicators.
 
-### 6. Preset Randomizer & Patch Compatibility
+### 6. Arpeggiator & Voice Management
+
+- **Enhanced arpeggiator**: `Oct+` mode, **Ratchet**, **Strumming**, accent masks, Euclidean patterns, `Arp+`, `ArpVl`, `ArpGt`, `ArpDv` parameters, sequencer integration, and preset caching.
+- **Voice allocation**: **Bass-protect voice stealing** and configurable per-timbre voice priority (see [`doc/VOICE_ROLE_GUIDE.md`](doc/VOICE_ROLE_GUIDE.md)).
+
+### 7. Preset Randomizer & Patch Compatibility
 
 - **Coherent randomizer (`SynthState::randomizePreset`)**: cross-parameter coupling across `Oper`, `EnvT`, `IM`, and `Modl`, mode-appropriate effect and LFO pools (percussive / pad / random), carrier-count output normalization, LFO DC-offset safety, infinite-sustain prevention, and STM32 hardware RNG (`HAL_RNG`).
 - **Patch format `v1.6f`** (updated from `v1.5`): backward-compatible loading of older patches and hardened DX7 SysEx import.
+
+### 8. Performance, Display & Real-Time Optimizations
+
+- **TFT / DMA2D & Encoder Driver (`lib/`)**: DMA2D 8-op micro-burst for small fills (`<= 512 px`), single-blit full-screen `clear()`, DMA2D mode register caching, direct `BSRR`/`IDR` HC165 encoder scanning (replacing ~49k HAL calls/s), faster 400 ms long-press detection, and `RingBuffer` overflow protection.
+- **Audio Engine & Firmware Reliability**: deferred UI `tempoClick()` to the main loop (eliminating `SysTick`/main-loop TFT race conditions), oscilloscope recording gated to edit mode, lock-free hardware RNG reads in the audio ISR, silent-voice and `OSC_SHAPE_OFF` fast-paths, `const` `exp2_harm` table (4 KB RAM freed), silent/unity-gain bypass in `SimpleComp` (skipping `logf`/`expf`), and DMA2D readiness/underflow guards in `FirmwareTftDisplay`.
+
+### Additional Documentation
+
+- [`doc/SEQ_ACTION_MATRIX.md`](doc/SEQ_ACTION_MATRIX.md) — Sequencer button & encoder action matrix
+- [`doc/SEQ_SCENE_RECIPES.md`](doc/SEQ_SCENE_RECIPES.md) — Sequencer performance scene recipes
+- [`doc/AUDIO_ENGINE_IMPROVEMENTS.md`](doc/AUDIO_ENGINE_IMPROVEMENTS.md) — Audio engine & filter architecture notes
+- [`doc/VOICE_ROLE_GUIDE.md`](doc/VOICE_ROLE_GUIDE.md) & [`doc/VOICING_COUNTERPOINT_RECIPES.md`](doc/VOICING_COUNTERPOINT_RECIPES.md) — Voice priority and voicing guides
 
 ---
 
