@@ -92,15 +92,18 @@ void FirmwareTftDisplay::additionalActions() {
             }
             break;
         case 1:
+            if (!PFM_IS_DMA2D_READY()) {
+                break;
+            }
             if (currentAction.param1 <= TFT_NUMBER_OF_WAVEFORM_EXT) {
                 oscilloBgDrawOperatorShape(waveForm[currentAction.param1].waveForms, waveForm[currentAction.param1].size);
-                operatorInQueue--;
+                if (operatorInQueue > 0) operatorInQueue--;
             } else if (currentAction.param1 == TFT_DRAW_ENVELOPPE) {
                 oscilloBgDrawEnvelope();
-                envInQueue--;
+                if (envInQueue > 0) envInQueue--;
             } else if (currentAction.param1 == TFT_DRAW_LFO) {
                 oscilloBgDrawLfo();
-                lfoInQueue--;
+                if (lfoInQueue > 0) lfoInQueue--;
             }
             currentAction.actionType = 0;
             oscilloForceNextDisplay();

@@ -57,7 +57,7 @@ struct OscState {
 
 extern struct WaveTable waveTables[];
 extern float* waveMipmapTables[][5];
-extern float exp2_harm[];
+extern const float exp2_harm[];
 
 
 class Osc : public SynthStateAware

@@ -63,21 +63,23 @@ namespace chunkware_simple
 	    float gain = getGain(detSample);
 
         if (threshdB_ <= 100.0f) {
-            // Linearly interpolate gain across the block in FPU register
-            float incGain = (gain - previousGain_) * INV32;
-            float g = previousGain_;
-            float *p = startBuffer;
-            // Unroll by 2 to pipeline FPU operations and prevent stalls
-            for (int s = 0; s < 16; s++) {
-                g += incGain;
-                p[0] *= g;
-                p[1] *= g;
-                g += incGain;
-                p[2] *= g;
-                p[3] *= g;
-                p += 4;
+            if (gain != 1.0f || previousGain_ != 1.0f) {
+                // Linearly interpolate gain across the block in FPU register
+                float incGain = (gain - previousGain_) * INV32;
+                float g = previousGain_;
+                float *p = startBuffer;
+                // Unroll by 2 to pipeline FPU operations and prevent stalls
+                for (int s = 0; s < 16; s++) {
+                    g += incGain;
+                    p[0] *= g;
+                    p[1] *= g;
+                    g += incGain;
+                    p[2] *= g;
+                    p[3] *= g;
+                    p += 4;
+                }
+                previousGain_ = gain;
             }
-            previousGain_ = gain;
         } else {
             previousGain_ = 1.0f;
         }
@@ -87,8 +89,8 @@ namespace chunkware_simple
     //-------------------------------------------------------------
     INLINE float SimpleComp::getGain(float sample )
     {
-        // convert key to dB
-        float keydB = lin2dB( sample );  // convert linear -> dB
+        // convert key to dB (skip logf on silence)
+        float keydB = (sample <= 1e-5f) ? -100.0f : lin2dB( sample );
 
         // Let's keep the max during 127 calls.
         keydBMaxCpt_++;
@@ -144,6 +146,9 @@ namespace chunkware_simple
         // transfer function
         gr_ = envdB_ * ( ratio_ - 1.0f );   // gain reduction (dB, <= 0)
         float totalGaindB = gr_ + (makeupQuarterdB_ * 0.25f);
+        if (totalGaindB == 0.0f) {
+            return 1.0f;
+        }
         return dB2lin( totalGaindB );       // convert combined gain reduction + make-up -> linear
     }
 

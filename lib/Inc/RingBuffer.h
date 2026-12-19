@@ -34,6 +34,9 @@ public:
 	}
 
 	void insert(T element) {
+	    if (isFull()) {
+	        return;
+	    }
 	    this->buf[this->tail] = element;
 	    this->tail = (this->tail == size-1) ? 0 : this->tail + 1;
 	}

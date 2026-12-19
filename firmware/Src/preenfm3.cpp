@@ -59,7 +59,7 @@ Synth synth;
 Storage sdCard;
 Hexter hexter;
 Sequencer sequencer;
-uint8_t saturatedOutput = 0;
+volatile uint8_t saturatedOutput = 0;
 uint8_t saturatedOutputMem = 0;
 bool saturatedOutputDisplayed = 0;
 int ili9341NumberOfErrorsOnScreen = 0;
@@ -77,6 +77,8 @@ extern "C" {
 #include "preenfm3lib.h"
 
 volatile bool readyForTFT = false;
+volatile bool synthTempoClickPending = false;
+volatile bool displayTempoClickPending = false;
 uint32_t tftCpt = 0;
 uint32_t oscilloMillis = 1;
 uint32_t cpuUsageMillis = 1;
@@ -202,10 +204,17 @@ void preenfm3Loop() {
         previousCpuUsage = 101;
     }
 
-    if (fmDisplay3.needRefresh() && tft.getNumberOfPendingActions() < 48) {
-        while (fmDisplay3.needRefresh() && tft.getNumberOfPendingActions() < 48) {
-            fmDisplay3.refreshAllScreenByStep();
-        }
+    if (unlikely(synthTempoClickPending)) {
+        synthTempoClickPending = false;
+        synthState.tempoClick();
+    }
+    if (unlikely(displayTempoClickPending)) {
+        displayTempoClickPending = false;
+        fmDisplay3.tempoClick();
+    }
+
+    while (fmDisplay3.needRefresh() && tft.getNumberOfPendingActions() < 48) {
+        fmDisplay3.refreshAllScreenByStep();
     }
 
     if (synthState.fullState.synthMode == SYNTH_MODE_EDIT_PFM3) {
@@ -257,7 +266,7 @@ void preenfm3Loop() {
                 }
                 tft.printSmallChar(cpuUsage10);
                 tft.printSmallChar('.');
-                cpuUsage -= cpuUsage10 * 10.0f;
+                cpuUsage -= cpuUsage10 * 10;
                 tft.printSmallChar((int)cpuUsage);
                 tft.printSmallChar('%');
             }
@@ -295,11 +304,15 @@ void preenfm3Tic() {
     // TFT DMA2D opertations
     tft.tic(synthState.fullState.midiConfigValue[MIDICONFIG_TFT_AUTO_REINIT] == 1);
 
-    // Pfm3 Misc tics
+    // Display tempoClick at ~15.6 Hz (64 ms), deferred to main loop so tftActions stays single-producer
+    if ((tftCpt & 0x3f) == 0) {
+        displayTempoClickPending = true;
+    }
+
+    // Pfm3 Misc tics (256 ms)
     switch (tftCpt & 0xff) {
     case 0:
-        synthState.tempoClick();
-        fmDisplay3.tempoClick();
+        synthTempoClickPending = true;
         break;
     case 1:
         ledCpt++;
@@ -330,7 +343,9 @@ void HAL_SAI_TxCpltCallback(SAI_HandleTypeDef *hsai) {
         preenfm3DecodeMidiIn();
 
         saturatedOutput |= synth.buildNewSampleBlock(&waveform1[64], &waveform2[64], &waveform3[64]);
-        tft.oscilloRecord32Samples(timbreSamples);
+        if (synthState.fullState.synthMode == SYNTH_MODE_EDIT_PFM3) {
+            tft.oscilloRecord32Samples(timbreSamples);
+        }
     }
 }
 
@@ -345,7 +360,9 @@ void HAL_SAI_TxHalfCpltCallback(SAI_HandleTypeDef *hsai) {
         preenfm3DecodeMidiIn();
 
         saturatedOutput |= synth.buildNewSampleBlock(waveform1, waveform2, waveform3);
-        tft.oscilloRecord32Samples(timbreSamples);
+        if (synthState.fullState.synthMode == SYNTH_MODE_EDIT_PFM3) {
+            tft.oscilloRecord32Samples(timbreSamples);
+        }
     }
 }
 

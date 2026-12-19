@@ -27,6 +27,7 @@
 float midiNoteScale[2][NUMBER_OF_TIMBRES][128] __attribute__((section(".ram_d1")));
 float Timbre::unisonPhase[14] = { .37f, .11f, .495f, .53f, .03f, .19f, .89f, 0.23f, .71f, .19f, .31f, .43f, .59f, .97f };
 float Timbre::delayBuffer[NUMBER_OF_TIMBRES][delayBufferSize] __attribute__ ((section(".ram_d2b")));
+static uint32_t timbreRenderedMask[NUMBER_OF_TIMBRES] __attribute__ ((section(".ram_d3")));
 
 #define CALLED_PER_SECOND (PREENFM_FREQUENCY / 32.0f)
 
@@ -762,7 +763,10 @@ void Timbre::glide() {
 uint8_t Timbre::voicesNextBlock() {
     uint8_t numberOfPlayingVoices_ = 0;
     if (unlikely(params_.engine1.playMode == PLAY_MODE_UNISON)) {
-        cleanNextBlock();
+        if (unlikely(voiceNumber_[0] < 0 || !voices_[voiceNumber_[0]]->isPlaying())) {
+            timbreRenderedMask[timbreNumber_] = 0u;
+            return 0;
+        }
         // UNISON
         float pansSav[6];
         pansSav[0] = params_.engineMix1.panOsc1;
@@ -787,42 +791,38 @@ uint8_t Timbre::voicesNextBlock() {
         float opPan = - params_.engine2.unisonSpread;
         float opPanInc = 2.0f / numberOfCarrierOp * params_.engine2.unisonSpread;
 
-        if (likely(voiceNumber_[0] >= 0 && voices_[voiceNumber_[0]]->isPlaying())) {
-            for (int vv = 0; vv < numberOfVoices_; vv++) {
-                int v = voiceNumber_[vv];
-                if (unlikely(v < 0)) {
-                    continue;
-                }
-                bool otherSide = false;
-                for (int op = 0; op < 6; op ++) {
-                    if (algoOpInformation[currentAlgo][op] == 1) {
-                        if (otherSide) {
-                            *pans[op] = -opPan;
-                        } else {
-                            *pans[op] = opPan;
-                        }
-                        opPan += opPanInc;
-                        otherSide =! otherSide;
-                    }
-                }
-                voices_[v]->nextBlock();
-
-                if (vv > 0) {
-                    // We accumulate in the first voice buffer
-                    float *source = voices_[v]->getSampleBlock();
-                    float *voice0SampleBlock = voices_[voiceNumber_[0]]->getSampleBlock();
-                    for (int s = 0; s < BLOCK_SIZE; s++) {
-                        *voice0SampleBlock++ += *source++;
-                        *voice0SampleBlock++ += *source++;
-                    }
-                }
-                numberOfPlayingVoices_++;
+        for (int vv = 0; vv < numberOfVoices_; vv++) {
+            int v = voiceNumber_[vv];
+            if (unlikely(v < 0)) {
+                continue;
             }
-            voices_[voiceNumber_[0]]->fxAfterBlock();
+            bool otherSide = false;
+            for (int op = 0; op < 6; op ++) {
+                if (algoOpInformation[currentAlgo][op] == 1) {
+                    if (otherSide) {
+                        *pans[op] = -opPan;
+                    } else {
+                        *pans[op] = opPan;
+                    }
+                    opPan += opPanInc;
+                    otherSide = !otherSide;
+                }
+            }
+            voices_[v]->nextBlock();
 
-        } else if (likely(voiceNumber_[0] >= 0)) {
-            voices_[voiceNumber_[0]]->emptyBuffer();
+            if (vv > 0) {
+                // We accumulate in the first voice buffer
+                float *source = voices_[v]->getSampleBlock();
+                float *voice0SampleBlock = voices_[voiceNumber_[0]]->getSampleBlock();
+                for (int s = 0; s < BLOCK_SIZE; s++) {
+                    *voice0SampleBlock++ += *source++;
+                    *voice0SampleBlock++ += *source++;
+                }
+            }
+            numberOfPlayingVoices_++;
         }
+        voices_[voiceNumber_[0]]->fxAfterBlock();
+        timbreRenderedMask[timbreNumber_] = 1u;
 
         params_.engineMix1.panOsc1 = pansSav[0];
         params_.engineMix1.panOsc2 = pansSav[1];
@@ -831,43 +831,47 @@ uint8_t Timbre::voicesNextBlock() {
         params_.engineMix3.panOsc5 = pansSav[4];
         params_.engineMix3.panOsc6 = pansSav[5];
     } else {
+        uint32_t mask = 0u;
         for (int k = 0; k < numberOfVoices_; k++) {
             int v = voiceNumber_[k];
             if (unlikely(v < 0)) {
                 continue;
             }
-            if (likely(voices_[v]->isPlaying())) {
+            if (voices_[v]->isPlaying()) {
                 voices_[v]->nextBlock();
                 voices_[v]->fxAfterBlock();
+                mask |= (1u << k);
                 numberOfPlayingVoices_++;
-            } else {
-                voices_[v]->emptyBuffer();
             }
         }
+        timbreRenderedMask[timbreNumber_] = mask;
     }
 
     return numberOfPlayingVoices_;
 }
 
 void Timbre::voicesToTimbre(float volumeGain) {
-
-    int numberOfVoicesToCopy = numberOfVoices_;
-    if (unlikely(numberOfVoicesToCopy <= 0 || voiceNumber_[0] < 0)) {
+    uint32_t mask = timbreRenderedMask[timbreNumber_];
+    if (mask == 0u || unlikely(numberOfVoices_ <= 0 || voiceNumber_[0] < 0)) {
         cleanNextBlock();
+        if (unlikely(isZeroFadeActive())) {
+            stepZeroFade(true);
+        }
         return;
     }
 
-    // If unison : all voices have already been added to the first one
-    if (unlikely(params_.engine1.playMode == PLAY_MODE_UNISON)) {
-        numberOfVoicesToCopy = 1;
-    }
+    bool first = true;
+    while (mask != 0u) {
+        int k = __builtin_ctz(mask);
+        mask &= (mask - 1u);
+        bool last = (mask == 0u);
 
-    for (int k = 0; k < numberOfVoicesToCopy; k++) {
         float *timbreBlock = sampleBlock_;
         const float *voiceBlock = voices_[voiceNumber_[k]]->getSampleBlock();
 
-        if (unlikely(k == 0)) {
-            if (unlikely(numberOfVoicesToCopy == 1)) {
+        if (first) {
+            first = false;
+            if (last) {
                 for (int s = 0; s < BLOCK_SIZE; s++) {
                     *timbreBlock++ = *voiceBlock++ * volumeGain;
                     *timbreBlock++ = *voiceBlock++ * volumeGain;
@@ -878,7 +882,7 @@ void Timbre::voicesToTimbre(float volumeGain) {
                     *timbreBlock++ = *voiceBlock++;
                 }
             }
-        } else if (k == numberOfVoicesToCopy - 1) {
+        } else if (last) {
             for (int s = 0; s < BLOCK_SIZE; s++) {
                 *timbreBlock = (*timbreBlock + *voiceBlock++) * volumeGain;
                 timbreBlock++;
@@ -911,10 +915,10 @@ void Timbre::gateFx() {
                 gate = voiceGate;
             }
         }
-    } else {
+    } else if (likely(lastPlayedNote_ >= 0 && lastPlayedNote_ < MAX_NUMBER_OF_VOICES)) {
         gate = voices_[lastPlayedNote_]->matrix.getDestination(MAIN_GATE);
     }
-    if (unlikely(gate > 0 || currentGate_ > 0)) {
+    if (unlikely(gate > 0.0f || currentGate_ > 0.0f)) {
         gate *= .72547132656922730694f; // 0 < gate < 1.0
         if (gate > 1.0f) {
             gate = 1.0f;
@@ -937,7 +941,11 @@ void Timbre::gateFx() {
             *sp = *sp * coef;
             sp++;
         }
-        //    currentGate = gate;
+        if (currentGate_ < 0.0f) {
+            currentGate_ = 0.0f;
+        } else if (currentGate_ > 1.0f) {
+            currentGate_ = 1.0f;
+        }
     }
 }
 

@@ -356,7 +356,7 @@ float Osc::getNoteRealFrequencyEstimation(struct OscState* oscState, float newNo
     }
 }
 
-float exp2_harm[] = {
+const float exp2_harm[] = {
         /*-51.2*/ 0.051952368508924235,
         /*-51.1*/ 0.05225332551803182, /*-51*/ 0.052556025953357156, /*-50.9*/ 0.05286047991446555, /*-50.8*/ 0.05316669755942848, /*-50.7*/ 0.05347468910516262,
         /*-50.6*/ 0.05378446482777063, /*-50.5*/ 0.05409603506288395, /*-50.4*/ 0.05440941020600775, /*-50.3*/ 0.05472460071286783, /*-50.2*/ 0.05504161709975927,
@@ -568,6 +568,11 @@ float exp2_harm[] = {
 float* Osc::getNextBlock(struct OscState *oscState)  {
 
     int shape = (int) oscillator->shape;
+    if (unlikely(shape == OSC_SHAPE_OFF)) {
+        static const float zeroOscBlock[BLOCK_SIZE] = { 0.0f };
+        oscState->index = 0.0f;
+        return (float *) zeroOscBlock;
+    }
     int max = waveTables[shape].max;
     float warp = oscState->effectiveWarp;
     bool warpEnabled = warp != 0.0f;

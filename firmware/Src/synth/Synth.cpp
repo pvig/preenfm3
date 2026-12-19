@@ -355,41 +355,49 @@ bool Synth::isPlaying() {
     return false;
 }
 
+static inline void mixMonoToChannel(int32_t *dest, const int32_t *endDest, const float *source, float halfMult, int offset) {
+    dest += offset;
+    while (dest < endDest) {
+        float sL = source[0];
+        float sR = source[1];
+        source += 2;
+        *dest += (int32_t) ((sL + sR) * halfMult);
+        dest += 2;
+    }
+}
+
 void Synth::mixAndPan(int32_t *dest, float *source, float &pan, float sampleMultipler) {
     float sampleR, sampleL;
-    if (likely(pan == 0)) {
+    if (likely(pan == 0.0f)) {
         for (int s = 0; s < BLOCK_SIZE; s++) {
             sampleL = *(source++);
             sampleR = *(source++);
 
-            *dest++ += sampleR * sampleMultipler;
-            *dest++ += sampleL * sampleMultipler;
+            *dest++ += (int32_t) (sampleR * sampleMultipler);
+            *dest++ += (int32_t) (sampleL * sampleMultipler);
         }
-        // No need for final calcul
         return;
-    } else if (likely(pan > 0)) {
-        float oneMinusPan = 1 - pan;
+    } else if (likely(pan > 0.0f)) {
+        float panMult = pan * sampleMultipler;
+        float oneMinusPanMult = (1.0f - pan) * sampleMultipler;
         for (int s = 0; s < BLOCK_SIZE; s++) {
             sampleL = *(source++);
             sampleR = *(source++);
 
-            *dest++ += (sampleR + sampleL * pan) * sampleMultipler;
-            *dest++ += sampleL * oneMinusPan * sampleMultipler;
+            *dest++ += (int32_t) (sampleR * sampleMultipler + sampleL * panMult);
+            *dest++ += (int32_t) (sampleL * oneMinusPanMult);
         }
-    } else if (pan < 0) {
-        float onePlusPan = 1 + pan;
-        float minusPan = -pan;
+    } else {
+        float onePlusPanMult = (1.0f + pan) * sampleMultipler;
+        float minusPanMult = -pan * sampleMultipler;
         for (int s = 0; s < BLOCK_SIZE; s++) {
             sampleL = *(source++);
             sampleR = *(source++);
-            *dest++ += sampleR * onePlusPan * sampleMultipler;
-            *dest++ += (sampleL + sampleR * minusPan) * sampleMultipler;
+            *dest++ += (int32_t) (sampleR * onePlusPanMult);
+            *dest++ += (int32_t) (sampleL * sampleMultipler + sampleR * minusPanMult);
         }
     }
-    //     final calcul
-    //     pan never become null because of smoothing
-    int closeToZero = pan * 100000;
-    if (closeToZero == 0) {
+    if (fabsf(pan) < 1e-5f) {
         pan = 0.0f;
     }
 }
@@ -404,11 +412,12 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
     CYCLE_MEASURE_START(cycles_all_)
     ;
 
-    // We consider the random number is always ready here...
+    // Direct hardware RNG register read (lock-free, no polling loop in Audio ISR)
     uint32_t random32bit;
-    if (unlikely(HAL_RNG_GenerateRandomNumber(&hrng, &random32bit) != HAL_OK)) {
-        // Recreate on rnd from previous pass
-        random32bit = noise[31] * 0x7fffffff;
+    if (likely((hrng.Instance->SR & RNG_SR_DRDY) != 0u)) {
+        random32bit = hrng.Instance->DR;
+    } else {
+        random32bit = (uint32_t) (noise[31] * 2147483647.0f);
     }
 
     noise[0] = (random32bit & 0xffff) * .000030518f - 1.0f; // value between -1 and 1.
@@ -470,7 +479,7 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
         }
         timbreActive[timbre] = true;
         //Gate and mixer are per timbre
-        if (abs(smoothVolume_[timbre] - synthState_->mixerState.instrumentState_[timbre].volume) < .0005f) {
+        if (fabsf(smoothVolume_[timbre] - synthState_->mixerState.instrumentState_[timbre].volume) < .0005f) {
             smoothVolume_[timbre] = synthState_->mixerState.instrumentState_[timbre].volume;
         } else {
             smoothVolume_[timbre] = smoothVolume_[timbre] * .9f
@@ -482,9 +491,9 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
         timbres_[timbre].gateFx();
         timbres_[timbre].fxAfterBlock();
 
-        // Smooth pan to avoid audio noise
+        // Smooth pan to avoid audio noise (pre-scaled constant avoids float division)
         smoothPan_[timbre] = smoothPan_[timbre] * .95f
-            + ((float) synthState_->mixerState.instrumentState_[timbre].pan / 63.0f) * .05f;
+            + (float) synthState_->mixerState.instrumentState_[timbre].pan * (0.05f / 63.0f);
 
         float *sampleFromTimbre = timbres_[timbre].getSampleBlock();
 
@@ -505,7 +514,7 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
         }
 
         // Send to bus fx, to mix with other timbres
-        fxBus->mixAdd(timbres_[timbre].getSampleBlock(), synthState_->mixerState.instrumentState_[timbre].send, synthState_->mixerState.reverbLevel_);
+        fxBus->mixAdd(sampleFromTimbre, synthState_->mixerState.instrumentState_[timbre].send, synthState_->mixerState.reverbLevel_);
     }
 
     // fxBus - mixing block process
@@ -531,103 +540,77 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
         //float sampleMultipler = (float) 0x7fffff;
         float sampleMultipler = panTable[(int)((1 - synthState_->mixerState.instrumentState_[timbre].send) * 255)] * (float) 0x7fffff;
 
+        float halfMult = 0.5f * sampleMultipler;
         switch (synthState_->mixerState.instrumentState_[timbre].out) {
-            // 0 => out1+out2, 1 => out1, 2=> out2
-            // 3 => out3+out4, 4 => out3, 5=> out4
-            // 6 => out5+out6, 7 => out5, 8=> out8
+            // 0 => out1, 1 => out1+out2, 2 => out2
+            // 3 => out3, 4 => out3+out4, 5 => out4
+            // 6 => out5, 7 => out5+out6, 8 => out6
             case 0:
-                cb1 = buffer1;
-                while (cb1 < endcb1) {
-                    cb1++;
-                    *cb1++ += (int32_t) ((*sampleFromTimbre++ + *sampleFromTimbre++) * .5f * sampleMultipler);
-                }
+                mixMonoToChannel(buffer1, endcb1, sampleFromTimbre, halfMult, 1);
                 break;
             case 1:
                 mixAndPan(buffer1, sampleFromTimbre, smoothPan_[timbre], sampleMultipler);
                 break;
             case 2:
-                cb1 = buffer1;
-                while (cb1 < endcb1) {
-                    *cb1++ += (int32_t) ((*sampleFromTimbre++ + *sampleFromTimbre++) * .5f * sampleMultipler);
-                    cb1++;
-                }
+                mixMonoToChannel(buffer1, endcb1, sampleFromTimbre, halfMult, 0);
                 break;
             case 3:
-                cb2 = buffer2;
-                while (cb2 < endcb2) {
-                    cb2++;
-                    *cb2++ += (int32_t) ((*sampleFromTimbre++ + *sampleFromTimbre++) * .5f * sampleMultipler);
-                }
+                mixMonoToChannel(buffer2, endcb2, sampleFromTimbre, halfMult, 1);
                 break;
             case 4:
                 mixAndPan(buffer2, sampleFromTimbre, smoothPan_[timbre], sampleMultipler);
                 break;
             case 5:
-                cb2 = buffer2;
-                while (cb2 < endcb2) {
-                    *cb2++ += (int32_t) ((*sampleFromTimbre++ + *sampleFromTimbre++) * .5f * sampleMultipler);
-                    cb2++;
-                }
+                mixMonoToChannel(buffer2, endcb2, sampleFromTimbre, halfMult, 0);
                 break;
             case 6:
-                cb3 = buffer3;
-                while (cb3 < endcb3) {
-                    cb3++;
-                    *cb3++ += (int32_t) ((*sampleFromTimbre++ + *sampleFromTimbre++) * .5f * sampleMultipler);
-                }
+                mixMonoToChannel(buffer3, endcb3, sampleFromTimbre, halfMult, 1);
                 break;
             case 7:
                 mixAndPan(buffer3, sampleFromTimbre, smoothPan_[timbre], sampleMultipler);
                 break;
             case 8:
-                cb3 = buffer3;
-                while (cb3 < endcb3) {
-                    *cb3++ += (int32_t) ((*sampleFromTimbre++ + *sampleFromTimbre++) * .5f * sampleMultipler);
-                    cb3++;
-                }
+                mixMonoToChannel(buffer3, endcb3, sampleFromTimbre, halfMult, 0);
                 break;
         }
     }
     /*
-     * Let's check the clipping
+     * Let's check the clipping (single load/store per sample in local registers)
      */
     cb1 = buffer1;
     cb2 = buffer2;
     cb3 = buffer3;
 
     while (cb1 < endcb1) {
-        if (unlikely(*cb1 > 0x7FFFFF)) {
-            *cb1 = 0x7FFFFF;
+        int32_t v1 = *cb1;
+        if (unlikely(v1 > 0x7FFFFF)) {
+            v1 = 0x7FFFFF;
+            outputSaturated |= 0b001;
+        } else if (unlikely(v1 < -0x7FFFFF)) {
+            v1 = -0x7FFFFF;
             outputSaturated |= 0b001;
         }
-        if (unlikely(*cb1 < -0x7FFFFF)) {
-            *cb1 = -0x7FFFFF;
-            outputSaturated |= 0b001;
-        }
-        *cb1 <<= 8;
-        cb1++;
+        *cb1++ = v1 << 8;
 
-        if (unlikely(*cb2 > 0x7FFFFF)) {
-            *cb2 = 0x7FFFFF;
+        int32_t v2 = *cb2;
+        if (unlikely(v2 > 0x7FFFFF)) {
+            v2 = 0x7FFFFF;
+            outputSaturated |= 0b010;
+        } else if (unlikely(v2 < -0x7FFFFF)) {
+            v2 = -0x7FFFFF;
             outputSaturated |= 0b010;
         }
-        if (unlikely(*cb2 < -0x7FFFFF)) {
-            *cb2 = -0x7FFFFF;
-            outputSaturated |= 0b010;
-        }
-        *cb2 <<= 8;
-        cb2++;
+        *cb2++ = v2 << 8;
 
-        if (unlikely(*cb3 > 0x7FFFFF)) {
-            *cb3 = 0x7FFFFF;
+        int32_t v3 = *cb3;
+        if (unlikely(v3 > 0x7FFFFF)) {
+            v3 = 0x7FFFFF;
+            outputSaturated |= 0b100;
+        } else if (unlikely(v3 < -0x7FFFFF)) {
+            v3 = -0x7FFFFF;
             outputSaturated |= 0b100;
         }
-        if (unlikely(*cb3 < -0x7FFFFF)) {
-            *cb3 = -0x7FFFFF;
-            outputSaturated |= 0b100;
-        }
-        *cb3 <<= 8;
-        cb3++;
+        *cb3++ = v3 << 8;
     }
 
     CYCLE_MEASURE_END();
