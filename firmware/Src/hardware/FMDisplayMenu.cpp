@@ -129,7 +129,9 @@ void FMDisplayMenu::refreshMenuByStep(int currentTimbre, int refreshStatus) {
                         return;
                     }
                     break;
-                case MENUTYPE_SEQ_GEN:
+                case MENUTYPE_SEQ_GEN: {
+                    Sequencer *seq = storage_->getSequenceBank()->getSequencer();
+                    bool scenesOnly = seqGenIsTargetScenesOnly();
                     switch (button) {
                         case 0:
                             tft_->drawSimpleButton("Gen", 270, 29, button, COLOR_YELLOW, COLOR_DARK_RED);
@@ -138,19 +140,24 @@ void FMDisplayMenu::refreshMenuByStep(int currentTimbre, int refreshStatus) {
                             tft_->drawSimpleButton("Mut", 270, 29, button, COLOR_GOLD, COLOR_DARK_RED);
                             return;
                         case 2:
-                            tft_->drawSimpleButton("Note", 270, 29, button, COLOR_WHITE, COLOR_DARK_RED);
+                            tft_->drawSimpleButton("Note", 270, 29, button, scenesOnly ? COLOR_DARK_GRAY : COLOR_WHITE, COLOR_DARK_RED);
                             return;
                         case 3:
-                            tft_->drawSimpleButton("Rhtm", 270, 29, button, COLOR_WHITE, COLOR_DARK_RED);
+                            tft_->drawSimpleButton("Rhtm", 270, 29, button, scenesOnly ? COLOR_DARK_GRAY : COLOR_WHITE, COLOR_DARK_RED);
                             return;
-                        case 4:
-                            tft_->drawSimpleButton("Undo", 270, 29, button, seqGenCanUndo() ? COLOR_CYAN : COLOR_GRAY, COLOR_DARK_RED);
+                        case 4: {
+                            const char *uLbl = (seqGenCanUndo() && seqGenIsUndoSwapped()) ? "Redo" : "Undo";
+                            tft_->drawSimpleButton(uLbl, 270, 29, button, seqGenCanUndo() ? COLOR_CYAN : COLOR_GRAY, COLOR_DARK_RED);
                             return;
-                        case 5:
-                            tft_->drawSimpleBorderButton("Back", 270, 29, button, COLOR_LIGHT_GRAY, COLOR_DARK_RED);
+                        }
+                        case 5: {
+                            bool running = (seq != 0 && seq->isRunning());
+                            tft_->drawSimpleButton(running ? "Stop" : "Play", 270, 29, button, running ? COLOR_RED : COLOR_GREEN, COLOR_DARK_RED);
                             return;
+                        }
                     }
                     break;
+                }
                 default:
                     break;
             }
@@ -297,7 +304,13 @@ void FMDisplayMenu::encoderTurned(int currentTimbre, int encoder, int ticks) {
             break;
         case MENU_SEQUENCER_GEN: {
             Sequencer *seq = storage_->getSequenceBank()->getSequencer();
+            bool prevScenesOnly = seqGenIsTargetScenesOnly();
             if (seqGenChangeParam(seq, encoder, ticks)) {
+                if (encoder == 0 && prevScenesOnly != seqGenIsTargetScenesOnly()) {
+                    bool scenesOnly = seqGenIsTargetScenesOnly();
+                    tft_->drawSimpleButton("Note", 270, 29, 2, scenesOnly ? COLOR_DARK_GRAY : COLOR_WHITE, COLOR_DARK_RED);
+                    tft_->drawSimpleButton("Rhtm", 270, 29, 3, scenesOnly ? COLOR_DARK_GRAY : COLOR_WHITE, COLOR_DARK_RED);
+                }
                 synthState_->propagateNewMenuSelect();
             }
             return;
@@ -445,14 +458,21 @@ void FMDisplayMenu::buttonPressed(int currentTimbre, int button) {
                 seqGenActionUndo(seq);
                 break;
             case 5:
-                fullState->currentMenuItem = getMenuBack(currentTimbre);
-                synthState_->propagateNewMenuState();
-                synthState_->propagateNewMenuSelect();
+                if (seq != 0) {
+                    if (seq->isRunning()) {
+                        seq->stop();
+                    } else {
+                        seq->start();
+                    }
+                    bool running = seq->isRunning();
+                    tft_->drawSimpleButton(running ? "Stop" : "Play", 270, 29, 5, running ? COLOR_RED : COLOR_GREEN, COLOR_DARK_RED);
+                }
                 return;
             default:
                 return;
         }
-        tft_->drawSimpleButton("Undo", 270, 29, 4, seqGenCanUndo() ? COLOR_CYAN : COLOR_GRAY, COLOR_DARK_RED);
+        const char *uLbl = (seqGenCanUndo() && seqGenIsUndoSwapped()) ? "Redo" : "Undo";
+        tft_->drawSimpleButton(uLbl, 270, 29, 4, seqGenCanUndo() ? COLOR_CYAN : COLOR_GRAY, COLOR_DARK_RED);
         synthState_->propagateNewMenuSelect();
         return;
     }
@@ -1045,8 +1065,6 @@ void FMDisplayMenu::displayMenuState(FullState *fullState) {
             tft_->setCharColor(COLOR_GRAY);
             tft_->setCursorInPixel(12, 134);
             tft_->printSmallChars("Target");
-            tft_->setCursorInPixel(90, 134);
-            tft_->printSmallChars("Style");
             tft_->setCursorInPixel(168, 134);
             tft_->printSmallChars("Dens");
             tft_->setCursorInPixel(12, 186);
@@ -1205,17 +1223,71 @@ displayChars: tft_->setCharBackgroundColor(COLOR_BLACK);
             break;
         case MENU_SEQUENCER_GEN: {
             Sequencer *seq = storage_->getSequenceBank()->getSequencer();
-            char buf[10];
+            bool scenesOnly = seqGenIsTargetScenesOnly();
+            bool sceneMode = seqGenIsTargetSceneMode();
+            char buf[12];
             tft_->setCharBackgroundColor(COLOR_BLACK);
 
-            // Status badge in header row (right side)
-            tft_->fillArea(160, menuStateRow_ * TFT_BIG_CHAR_HEIGHT, 76, TFT_BIG_CHAR_HEIGHT, COLOR_BLACK);
+            // Header right: Active Global Scale + Status badge
+            uint16_t hdrY = (uint16_t) (menuStateRow_ * TFT_BIG_CHAR_HEIGHT);
+            tft_->fillArea(96, hdrY, 144, TFT_BIG_CHAR_HEIGHT, COLOR_BLACK);
+            seqGenGetScaleLabel(seq, buf);
+            tft_->setCharColor(COLOR_GOLD);
+            tft_->setCursorInPixel(98, hdrY + 4);
+            tft_->printSmallChars(buf);
+
             const char *badge = seqGenGetStatusBadge(seq);
             TFT_COLOR badgeCol = (badge[0] == 'E' && badge[1] == 'V') ? COLOR_CYAN
                                : ((badge[0] == 'E') ? COLOR_GRAY : COLOR_YELLOW);
             tft_->setCharColor(badgeCol);
-            tft_->setCursorInPixel(166, menuStateRow_ * TFT_BIG_CHAR_HEIGHT);
+            tft_->setCursorInPixel(176, hdrY);
             tft_->print(badge);
+
+            // Last Action Feedback Line (y = 84)
+            tft_->fillArea(12, 84, 224, 13, COLOR_BLACK);
+            tft_->setCharColor(COLOR_CYAN);
+            tft_->setCursorInPixel(12, 84);
+            tft_->printSmallChars(seqGenGetLastActionMsg());
+
+            // Live Visual Mini-Preview (y = 100..124)
+            tft_->fillArea(12, 100, 224, 24, COLOR_BLACK);
+            if (scenesOnly && seq != 0) {
+                uint8_t actSc = seq->getActiveScene();
+                for (uint8_t sc = 0; sc < SEQ_SCENE_COUNT; ++sc) {
+                    uint8_t sx = (uint8_t) (12u + sc * 56u);
+                    bool valid = seq->isSceneValid(sc);
+                    TFT_COLOR col = (sc == actSc && valid) ? COLOR_YELLOW : (valid ? COLOR_GOLD : COLOR_DARK_GRAY);
+                    tft_->fillArea(sx, 104, 48, 16, col);
+                    char sLbl[3] = { 'S', (char) ('1' + sc), '\0' };
+                    tft_->setCharBackgroundColor(col);
+                    tft_->setCharColor(valid ? COLOR_BLACK : COLOR_GRAY);
+                    tft_->setCursorInPixel(sx + 16, 106);
+                    tft_->printSmallChars(sLbl);
+                }
+                tft_->setCharBackgroundColor(COLOR_BLACK);
+            } else {
+                // 16-step bar graph (height scaled by velocity, color by accent/chord)
+                for (uint8_t s = 0; s < 16u; ++s) {
+                    uint8_t vel = 0u;
+                    bool isChord = false;
+                    seqGenGetPreviewStep(seq, s, vel, isChord);
+                    uint8_t sx = (uint8_t) (12u + s * 14u);
+                    if (vel == 0u) {
+                        tft_->fillArea(sx, 118, 10, 3, COLOR_DARK_GRAY);
+                    } else {
+                        uint8_t h = (uint8_t) (5u + ((uint16_t) vel * 15u) / 127u);
+                        if (h > 20u) h = 20u;
+                        TFT_COLOR col = isChord ? COLOR_CYAN : ((vel >= 105u) ? COLOR_YELLOW : COLOR_GOLD);
+                        tft_->fillArea(sx, (uint16_t) (121u - h), 10, h, col);
+                    }
+                }
+            }
+
+            // Dynamic E2 label ("Arc" in Scenes/All+Scn vs "Style" in Track/All6)
+            tft_->fillArea(90, 134, 60, 12, COLOR_BLACK);
+            tft_->setCharColor(COLOR_GRAY);
+            tft_->setCursorInPixel(90, 134);
+            tft_->printSmallChars(sceneMode ? "Arc  " : "Style");
 
             // Row 1 values (E1 Target, E2 Style/Arc, E3 Dens)
             tft_->fillArea(12, 152, 224, 22, COLOR_BLACK);
@@ -1223,11 +1295,11 @@ displayChars: tft_->setCharBackgroundColor(COLOR_BLACK);
             tft_->setCursorInPixel(12, 152);
             tft_->print(seqGenGetTargetLabel(buf));
 
-            tft_->setCharColor(seqGenIsTargetSceneMode() ? COLOR_CYAN : COLOR_WHITE);
+            tft_->setCharColor(sceneMode ? COLOR_CYAN : COLOR_WHITE);
             tft_->setCursorInPixel(90, 152);
             tft_->print(seqGenGetStyleLabel());
 
-            tft_->setCharColor(COLOR_WHITE);
+            tft_->setCharColor(scenesOnly ? COLOR_DARK_GRAY : COLOR_WHITE);
             tft_->setCursorInPixel(168, 152);
             tft_->print((int) seqGenGetDensity());
             tft_->print('%');
@@ -1245,7 +1317,9 @@ displayChars: tft_->setCharBackgroundColor(COLOR_BLACK);
             tft_->print('%');
 
             const char *evoLbl = seqGenGetEvolveLabel();
-            tft_->setCharColor((evoLbl[0] == 'O' && evoLbl[1] == 'f') ? COLOR_GRAY : COLOR_CYAN);
+            TFT_COLOR evoCol = scenesOnly ? COLOR_DARK_GRAY
+                             : ((evoLbl[0] == 'O' && evoLbl[1] == 'f') ? COLOR_GRAY : COLOR_CYAN);
+            tft_->setCharColor(evoCol);
             tft_->setCursorInPixel(168, 204);
             tft_->print(evoLbl);
             break;

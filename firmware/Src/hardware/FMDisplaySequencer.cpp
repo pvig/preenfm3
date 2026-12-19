@@ -171,7 +171,7 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
     }
     if (seqMode_ == SEQ_MODE_SCENE) {
         if (btn == 0) {
-            tft_->drawSimpleButton("Back", 270, 29, 0, COLOR_BLACK, COLOR_GOLD);
+            tft_->drawSimpleButton("Perf", 270, 29, 0, COLOR_BLACK, COLOR_GOLD);
             drawHoldHintMark(tft_, 0);
         } else if (btn <= SEQ_SCENE_COUNT) {
             drawSceneRecallButton(tft_, sequencer_, (uint8_t) (btn - 1));
@@ -185,11 +185,7 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
     switch (btn) {
         case 0:
             if (seqMode_ == SEQ_MODE_NORMAL) {
-                if (seqUi.viewingTrack) {
-                    tft_->drawSimpleButton("Perf", 270, 29, 0, COLOR_BLACK, COLOR_GOLD);
-                } else {
-                    tft_->drawSimpleButton("Scene", 270, 29, 0, COLOR_WHITE, COLOR_DARK_YELLOW);
-                }
+                tft_->drawSimpleButton(seqUi.viewingTrack ? "Perf" : "Scene", 270, 29, 0, COLOR_BLACK, COLOR_GOLD);
                 drawHoldHintMark(tft_, 0);
             } else if (seqMode_ == SEQ_MODE_STEP) {
                 if (seqUi.editingStep || seqUi.editingSub >= 0) {
@@ -206,7 +202,7 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
                     drawHoldHintMark(tft_, 0);
                 }
             } else {
-                tft_->drawSimpleButton("Perf", 270, 29, 0, COLOR_WHITE, COLOR_DARK_YELLOW);
+                tft_->drawSimpleButton("Perf", 270, 29, 0, COLOR_BLACK, COLOR_GOLD);
                 drawHoldHintMark(tft_, 0);
             }
             break;
@@ -217,10 +213,13 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
                 } else if (seqUi.editingSub >= 0) {
                     tft_->drawSimpleButton("Edit", 270, 29, 1, COLOR_WHITE, COLOR_DARK_YELLOW);
                 } else {
-                    tft_->drawSimpleButton("Perf", 270, 29, 1, COLOR_WHITE, COLOR_DARK_YELLOW);
+                    tft_->drawSimpleButton("Perf", 270, 29, 1, COLOR_BLACK, COLOR_GOLD);
                 }
             } else {
-                tft_->drawSimpleButton("Step", 270, 29, 1, COLOR_WHITE, COLOR_DARK_YELLOW);
+                bool isPerf = (seqMode_ == SEQ_MODE_NORMAL && !seqUi.viewingTrack);
+                tft_->drawSimpleButton("Step", 270, 29, 1,
+                    isPerf ? COLOR_BLACK : COLOR_WHITE,
+                    isPerf ? COLOR_GOLD : COLOR_DARK_YELLOW);
                 if (seqMode_ == SEQ_MODE_NORMAL) {
                     drawHoldHintMark(tft_, 1);
                 }
@@ -228,7 +227,7 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
             break;
         case 2:
             if (seqMode_ == SEQ_MODE_CC) {
-                tft_->drawSimpleButton("Perf", 270, 29, 2, COLOR_WHITE, COLOR_DARK_YELLOW);
+                tft_->drawSimpleButton("Perf", 270, 29, 2, COLOR_BLACK, COLOR_GOLD);
             } else if (seqMode_ == SEQ_MODE_STEP) {
                 if (seqUi.editingStep || seqUi.editingSub >= 0) {
                     tft_->drawSimpleButton("", 270, 29, 2, COLOR_BLACK, COLOR_BLACK);
@@ -236,7 +235,10 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
                     tft_->drawSimpleButton("Track", 270, 29, 2, COLOR_WHITE, COLOR_DARK_YELLOW);
                 }
             } else {
-                tft_->drawSimpleButton("CC", 270, 29, 2, COLOR_WHITE, COLOR_DARK_YELLOW);
+                bool isPerf = (seqMode_ == SEQ_MODE_NORMAL && !seqUi.viewingTrack);
+                tft_->drawSimpleButton("CC", 270, 29, 2,
+                    isPerf ? COLOR_BLACK : COLOR_WHITE,
+                    isPerf ? COLOR_GOLD : COLOR_DARK_YELLOW);
             }
             break;
         case 3:
@@ -559,6 +561,26 @@ void FMDisplaySequencer::encoderTurned(int instrument, int encoder, int ticks) {
 }
 
 void FMDisplaySequencer::twoButtonsPressed(int button1, int button2) {
+    if (seqMode_ == SEQ_MODE_MUTE
+            && button1 >= BUTTON_PFM3_1 && button1 <= BUTTON_PFM3_6
+            && button2 >= BUTTON_PFM3_1 && button2 <= BUTTON_PFM3_6
+            && button1 != button2) {
+        uint8_t t1 = (uint8_t) (button1 - BUTTON_PFM3_1);
+        uint8_t t2 = (uint8_t) (button2 - BUTTON_PFM3_1);
+        uint32_t now = HAL_GetTick();
+        // When 3..6 buttons are pressed simultaneously, Encoders emits (B1,B2), (B1,B3), (B1,B4)...
+        // Only toggle the anchor button t1 on the first pair of the chord.
+        if (t1 != seqUi.muteComboAnchor || (now - seqUi.muteComboTick) >= 350u) {
+            sequencer_->toggleMuted(t1);
+            refreshInstrument(t1);
+            seqUi.muteComboAnchor = t1;
+        }
+        sequencer_->toggleMuted(t2);
+        refreshInstrument(t2);
+        seqUi.muteComboTick = now;
+        refresh(6, 0);
+        return;
+    }
     if (seqMode_ == SEQ_MODE_SCENE
             && button1 >= BUTTON_PFM3_2 && button1 <= BUTTON_PFM3_5
             && button2 >= BUTTON_PFM3_2 && button2 <= BUTTON_PFM3_5
@@ -571,6 +593,7 @@ void FMDisplaySequencer::twoButtonsPressed(int button1, int button2) {
 }
 
 void FMDisplaySequencer::buttonLongPressed(int instrument, int button) {
+    seqUi.muteComboAnchor = 0xFFu;
     if (seqMode_ == SEQ_MODE_MUTE) {
         if (button == BUTTON_PFM3_1) {
             seqMode_ = SEQ_MODE_NORMAL;
@@ -652,6 +675,7 @@ void FMDisplaySequencer::buttonLongPressed(int instrument, int button) {
 }
 
 void FMDisplaySequencer::buttonPressed(int instrument, int button) {
+    seqUi.muteComboAnchor = 0xFFu;
     // Hardware SEQ button acts as menu-up (Step Detail -> grid, Sub -> parent Step, Track -> Perf, Step/CC/Mute -> Perf)
     if (button == BUTTON_PFM3_SEQUENCER) {
         if (seqMode_ == SEQ_MODE_NORMAL && seqUi.viewingTrack) {

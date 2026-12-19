@@ -244,6 +244,19 @@ static const uint8_t chordProgressions[8][4] = {
     { 0, 6, 5, 4 }  // i - VII - VI - V (Andalusian / Phrygian)
 };
 
+static const char* const chordProgNames[8] = {
+    "I-vi-IV-V", "I-V-vi-IV", "I-IV-V-I", "i-VI-III-VII",
+    "I-II-IV-I", "i-iv-i-v",  "I-iii-vi-IV", "i-VII-VI-V"
+};
+
+static const char* const genRootNames[12] = {
+    "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"
+};
+
+static const char* const genScaleNames[SEQ_SCALE_COUNT] = {
+    "Chr", "Maj", "Min", "Dor", "Phr", "Lyd", "Mix", "HMn", "Pm", "PM"
+};
+
 // ---------------------------------------------------------------------------
 // Labels in Flash
 // ---------------------------------------------------------------------------
@@ -252,7 +265,7 @@ static const char* const trackStyleLabels[SEQ_GEN_TRACK_STYLE_COUNT] = {
 };
 
 static const char* const evolveLabels[SEQ_GEN_EVO_COUNT] = {
-    "Off", "D:1B", "D:2B", "D:4B", "D:8B", "O:1B", "O:2B", "O:4B", "O:8B"
+    "Off", "Drft1", "Drft2", "Drft4", "Drft8", "Orbt1", "Orbt2", "Orbt4", "Orbt8"
 };
 
 static const uint8_t evolveCadenceBars[SEQ_GEN_EVO_COUNT] = {
@@ -275,11 +288,13 @@ struct SeqGenRamState {
     uint8_t      evolveBarCounter[NUMBER_OF_TIMBRES];
     volatile uint8_t evolvePendingMask;              // 6-bit mask set on loop wrap
     uint8_t      undoValid;                          // 0 = none, 1 = steps, 2 = scenes, 3 = both
+    uint8_t      undoSwapped;                        // 0 = Undo available, 1 = currently showing original (Redo)
     uint8_t      undoTrackMask;                      // 6-bit mask of tracks saved in undoSteps
     uint8_t      undoStepActivated[NUMBER_OF_TIMBRES];
     uint8_t      anchorValidMask;                    // 6-bit mask of tracks with valid anchor
     uint16_t     uniqueCounter;
     uint32_t     rngState;
+    char         lastActionMsg[28];                  // Short UX feedback line shown on Gen screen
     StepSeqValue undoSteps[NUMBER_OF_TIMBRES][256];
     StepSeqValue anchorSteps[NUMBER_OF_TIMBRES][256];
     SeqScene     undoScenes[SEQ_SCENE_COUNT];
@@ -425,6 +440,24 @@ static void refreshTrackStepActivated(Sequencer *seq, uint8_t track) {
     seq->setStepActivated(track, trackHasNotes(seq, track));
 }
 
+static void setLastActionMsg(const char *prefix, const char *detail) {
+    char *dst = seqGen.lastActionMsg;
+    int i = 0;
+    if (prefix != 0) {
+        while (prefix[i] != '\0' && i < 26) {
+            dst[i] = prefix[i];
+            ++i;
+        }
+    }
+    if (detail != 0) {
+        int j = 0;
+        while (detail[j] != '\0' && i < 26) {
+            dst[i++] = detail[j++];
+        }
+    }
+    dst[i] = '\0';
+}
+
 static void saveUndoTracks(Sequencer *seq, uint8_t trackMask) {
     if (seq == 0) return;
     seqGen.undoTrackMask = trackMask;
@@ -435,6 +468,7 @@ static void saveUndoTracks(Sequencer *seq, uint8_t trackMask) {
         }
     }
     seqGen.undoValid = 1u;
+    seqGen.undoSwapped = 0u;
 }
 
 static void saveUndoScenes() {
@@ -442,6 +476,7 @@ static void saveUndoScenes() {
         seqGen.undoScenes[sc] = seqExtra.scenes[sc];
     }
     seqGen.undoValid = (seqGen.undoValid == 1u) ? 3u : 2u;
+    seqGen.undoSwapped = 0u;
 }
 
 static void saveAnchorTrack(Sequencer *seq, uint8_t track) {
@@ -732,7 +767,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
                 notes[0] = scale[idx];
                 vel = (uint8_t) (((s & 3u) == 0u ? 105u : 78u) + seqGenRandRange(16u));
                 gateSub = 3u;
-                if (spice >= 60u && inTurnaround && seqGenRandRange(100u) < (uint32_t) (spice / 2u)) {
+                if (spice >= 70u && inTurnaround && seqGenRandRange(100u) < 35u) {
                     doRatchet = true;
                 }
                 break;
@@ -761,7 +796,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
                 vel = accent ? (uint8_t) (116u + seqGenRandRange(11u)) : (uint8_t) (64u + seqGenRandRange(20u));
                 bool slide = (seqGenRandRange(100u) < (uint32_t) (20u + spice / 2u));
                 gateSub = slide ? 4u : 2u; // 100% legato into next note for glide, or punchy 50%
-                if (spice >= 50u && inTurnaround && accent && seqGenRandRange(100u) < 45u) {
+                if (spice >= 70u && inTurnaround && accent && seqGenRandRange(100u) < 40u) {
                     doRatchet = true;
                 }
                 break;
@@ -770,7 +805,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
                 notes[0] = (uint8_t) (48u + ((s & 3u) == 0u ? 0u : (seqGenRandRange(3u) * 2u)));
                 vel = ((s & 3u) == 0u) ? (uint8_t) (112u + seqGenRandRange(15u)) : (uint8_t) (42u + seqGenRandRange(58u));
                 gateSub = 2u;
-                if (spice >= 40u && (inTurnaround || (s & 7u) == 7u) && seqGenRandRange(100u) < (uint32_t) (spice / 2u)) {
+                if (spice >= 70u && (inTurnaround || (s & 7u) == 7u) && seqGenRandRange(100u) < 40u) {
                     doRatchet = true;
                 }
                 break;
@@ -786,7 +821,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
                 notes[0] = scale[deg];
                 vel = (uint8_t) (76u + seqGenRandRange(38u));
                 gateSub = ((s + 1u < steps) && rMask[s + 1u] == 0u && seqGenRandRange(100u) < (uint32_t) (30u + spice / 2u)) ? 6u : 3u;
-                if (spice >= 60u && inTurnaround && seqGenRandRange(100u) < 35u) {
+                if (spice >= 70u && inTurnaround && seqGenRandRange(100u) < 30u) {
                     doRatchet = true;
                 }
                 break;
@@ -973,10 +1008,10 @@ static void applySceneArcRecipe(Sequencer *seq, uint8_t recipeIdx, uint8_t spice
             for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
                 dst.roles[t] = sp.roles[t];
             }
-            dst.hasArp = (rec.hasArp != 0u && arpDetached) ? 1u : 0u;
+            dst.hasArp = arpDetached ? 1u : 0u;
             for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
                 for (uint8_t p = 0; p < SEQ_SCENE_ARP_PARAMS; ++p) {
-                    dst.arp[t][p] = (t < 3u && dst.hasArp != 0u) ? sp.arp[t][p] : 0u;
+                    dst.arp[t][p] = (t < 3u && rec.hasArp != 0u && arpDetached) ? sp.arp[t][p] : 0u;
                 }
             }
             dst.valid = 1u;
@@ -1009,7 +1044,7 @@ static void applySceneArcRecipe(Sequencer *seq, uint8_t recipeIdx, uint8_t spice
                 dst.roles[t] = (sc == 2u && t == 0u) ? CPT_PART_EVEN
                              : ((sc == 2u && t == 1u) ? CPT_PART_ODD : CPT_PART_ALL);
             }
-            dst.hasArp = 0u;
+            dst.hasArp = arpDetached ? 1u : 0u;
             memset(dst.arp, 0, sizeof(dst.arp));
             dst.valid = 1u;
         }
@@ -1075,6 +1110,7 @@ void seqGenOnEnterMenu(Sequencer *seq, uint8_t currentTrack) {
     if (currentTrack < NUMBER_OF_TIMBRES && seqGen.target < NUMBER_OF_TIMBRES) {
         seqGen.target = currentTrack;
     }
+    setLastActionMsg("Ready: Gen / Mut", 0);
     if (seq != 0) {
         // Capture initial anchor for tracks that don't have one yet
         for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
@@ -1093,8 +1129,10 @@ void seqGenResetAll() {
     }
     seqGen.evolvePendingMask = 0u;
     seqGen.undoValid = 0u;
+    seqGen.undoSwapped = 0u;
     seqGen.undoTrackMask = 0u;
     seqGen.anchorValidMask = 0u;
+    setLastActionMsg("", 0);
 }
 
 static uint8_t getActiveEvolveForTarget() {
@@ -1358,13 +1396,16 @@ void seqGenActionGen(Sequencer *seq) {
         saveUndoTracks(seq, (uint8_t) (1u << t));
         generateSingleTrack(seq, t, seqGen.trackStyle, seqGen.density, seqGen.spice);
         saveAnchorTrack(seq, t);
+        setLastActionMsg("Gen: ", chordProgNames[seqGen.activeProgIdx & 7u]);
     } else if (seqGen.target == SEQ_GEN_TARGET_ALL6) {
         saveUndoTracks(seq, 0x3Fu);
         orchestrateActiveTracks(seq, false, SEQ_GEN_STYLE_CHORD);
+        setLastActionMsg("All: ", chordProgNames[seqGen.activeProgIdx & 7u]);
     } else if (seqGen.target == SEQ_GEN_TARGET_SCENES) {
         seqGen.undoValid = 0u;
         saveUndoScenes();
         applySceneArcRecipe(seq, seqGen.sceneStyle, seqGen.spice);
+        setLastActionMsg("S1-S4: ", seqGenGetStyleLabel());
     } else { // SEQ_GEN_TARGET_ALL_AND_SCENES
         saveUndoTracks(seq, 0x3Fu);
         saveUndoScenes();
@@ -1373,6 +1414,7 @@ void seqGenActionGen(Sequencer *seq) {
             : SEQ_GEN_STYLE_CHORD;
         orchestrateActiveTracks(seq, true, baseStyle);
         applySceneArcRecipe(seq, seqGen.sceneStyle, seqGen.spice);
+        setLastActionMsg("Full: ", seqGenGetStyleLabel());
     }
 }
 
@@ -1384,6 +1426,7 @@ void seqGenActionMutate(Sequencer *seq) {
         uint8_t t = seqGen.target;
         saveUndoTracks(seq, (uint8_t) (1u << t));
         mutateSingleTrack(seq, t, seqGen.mutPct, seqGen.spice, false, false);
+        setLastActionMsg("Mutated track", 0);
     } else if (seqGen.target == SEQ_GEN_TARGET_ALL6) {
         saveUndoTracks(seq, 0x3Fu);
         for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
@@ -1391,10 +1434,12 @@ void seqGenActionMutate(Sequencer *seq) {
                 mutateSingleTrack(seq, t, seqGen.mutPct, seqGen.spice, false, false);
             }
         }
+        setLastActionMsg("Mutated tracks", 0);
     } else if (seqGen.target == SEQ_GEN_TARGET_SCENES) {
         seqGen.undoValid = 0u;
         saveUndoScenes();
         mutateExistingScenes(seq, seqGen.mutPct);
+        setLastActionMsg("Mutated S1-S4", 0);
     } else { // All+Scn
         saveUndoTracks(seq, 0x3Fu);
         saveUndoScenes();
@@ -1404,6 +1449,7 @@ void seqGenActionMutate(Sequencer *seq) {
             }
         }
         mutateExistingScenes(seq, seqGen.mutPct);
+        setLastActionMsg("Mutated All+Scn", 0);
     }
 }
 
@@ -1421,6 +1467,7 @@ void seqGenActionNotes(Sequencer *seq) {
             mutateSingleTrack(seq, t, (uint8_t) (seqGen.mutPct + 15u), seqGen.spice, true, false);
         }
     }
+    setLastActionMsg("Notes varied", 0);
 }
 
 void seqGenActionRhythm(Sequencer *seq) {
@@ -1437,6 +1484,7 @@ void seqGenActionRhythm(Sequencer *seq) {
             mutateSingleTrack(seq, t, seqGen.mutPct, seqGen.spice, false, true);
         }
     }
+    setLastActionMsg("Rhythm shifted", 0);
 }
 
 void seqGenActionUndo(Sequencer *seq) {
@@ -1446,7 +1494,6 @@ void seqGenActionUndo(Sequencer *seq) {
     if ((seqGen.undoValid & 1u) != 0u) {
         for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
             if ((seqGen.undoTrackMask & (1u << t)) != 0u) {
-                // Swap current <-> undo so pressing Undo twice toggles A/B comparison!
                 StepSeqValue *cur = seq->stepGetSequence(t);
                 for (uint16_t i = 0; i < 256u; ++i) {
                     StepSeqValue tmp = cur[i];
@@ -1468,6 +1515,8 @@ void seqGenActionUndo(Sequencer *seq) {
             seq->applyGeneratedScene(active);
         }
     }
+    seqGen.undoSwapped ^= 1u;
+    setLastActionMsg(seqGen.undoSwapped ? "Orig restored" : "Re-applied", 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -1613,6 +1662,16 @@ bool seqGenCanUndo() {
     return (seqGen.undoValid != 0u);
 }
 
+bool seqGenIsUndoSwapped() {
+    ensureInit();
+    return (seqGen.undoSwapped != 0u);
+}
+
+bool seqGenIsTargetScenesOnly() {
+    ensureInit();
+    return (seqGen.target == SEQ_GEN_TARGET_SCENES);
+}
+
 bool seqGenIsAnyEvolveActive() {
     if (!seqGenInitialized) return false;
     for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
@@ -1630,4 +1689,52 @@ const char* seqGenGetStatusBadge(Sequencer *seq) {
         return seqGenTargetHasData(seq) ? "SCNS" : "EMPTY";
     }
     return seqGenTargetHasData(seq) ? "DATA" : "EMPTY";
+}
+
+const char* seqGenGetLastActionMsg() {
+    ensureInit();
+    return seqGen.lastActionMsg;
+}
+
+void seqGenGetScaleLabel(Sequencer *seq, char *buf) {
+    if (seq == 0) {
+        buf[0] = '\0';
+        return;
+    }
+    uint8_t r = seq->getScaleRoot() % 12u;
+    uint8_t st = seq->getScaleType();
+    if (st >= SEQ_SCALE_COUNT) st = 0u;
+    const char *rn = genRootNames[r];
+    const char *sn = genScaleNames[st];
+    int i = 0;
+    while (rn[i] != '\0' && i < 3) {
+        buf[i] = rn[i];
+        ++i;
+    }
+    buf[i++] = ' ';
+    int j = 0;
+    while (sn[j] != '\0' && i < 8) {
+        buf[i++] = sn[j++];
+    }
+    buf[i] = '\0';
+}
+
+void seqGenGetPreviewStep(Sequencer *seq, uint8_t stepIdx, uint8_t &velOut, bool &isChordOut) {
+    velOut = 0u;
+    isChordOut = false;
+    if (seq == 0 || stepIdx >= 16u) return;
+    uint8_t t = (seqGen.target < NUMBER_OF_TIMBRES) ? seqGen.target : 0u;
+    if (seqGen.target >= NUMBER_OF_TIMBRES) {
+        // Preview the first active track that has notes (or track 0)
+        for (uint8_t k = 0; k < NUMBER_OF_TIMBRES; ++k) {
+            if (trackHasNotes(seq, k)) {
+                t = k;
+                break;
+            }
+        }
+    }
+    StepSeqValue *buf = seq->stepGetSequence(t);
+    uint16_t idx = (uint16_t) stepIdx * 4u;
+    velOut = buf[idx].values[2];
+    isChordOut = (buf[idx].values[4] > 0u);
 }

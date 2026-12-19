@@ -79,8 +79,13 @@ uint8_t     seqGenGetSpice();
 const char* seqGenGetEvolveLabel();
 bool        seqGenTargetHasData(Sequencer *seq);
 bool        seqGenCanUndo();
+bool        seqGenIsUndoSwapped();
 bool        seqGenIsTargetSceneMode();
+bool        seqGenIsTargetScenesOnly();
 bool        seqGenIsAnyEvolveActive();
 const char* seqGenGetStatusBadge(Sequencer *seq);
+const char* seqGenGetLastActionMsg();
+void        seqGenGetScaleLabel(Sequencer *seq, char *buf);
+void        seqGenGetPreviewStep(Sequencer *seq, uint8_t stepIdx, uint8_t &velOut, bool &isChordOut);
 
 #endif /* MIDI_SEQUENCER_GENERATOR_H_ */

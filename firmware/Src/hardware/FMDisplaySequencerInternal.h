@@ -47,6 +47,8 @@ struct SeqUiState {
     uint8_t borderColCache;       // Cached TFT_COLOR for 2px frame border
     uint8_t bannerInstCache;      // Cached track badge in banner (0..5, or 0xFF = hidden)
     uint8_t bannerPageCache;      // Cached SeqPageTheme::pageId
+    uint8_t muteComboAnchor;      // First button of an active multi-button Mute chord (0..5, 0xFF = none)
+    uint32_t muteComboTick;       // HAL_GetTick() of last event in the Mute chord
     float   lastVolume[NUMBER_OF_TIMBRES];
     float   lastGainReduction[NUMBER_OF_TIMBRES];
 };
