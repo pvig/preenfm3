@@ -34,8 +34,9 @@ enum SeqGenTrackStyle {
     SEQ_GEN_STYLE_AIRY = 4,
     SEQ_GEN_STYLE_ACID = 5,
     SEQ_GEN_STYLE_PERC = 6,
-    SEQ_GEN_STYLE_AUTO = 7,
-    SEQ_GEN_TRACK_STYLE_COUNT = 8
+    SEQ_GEN_STYLE_MOTIF = 7,
+    SEQ_GEN_STYLE_AUTO = 8,
+    SEQ_GEN_TRACK_STYLE_COUNT = 9
 };
 
 enum SeqGenEvolveMode {

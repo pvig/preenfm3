@@ -340,7 +340,7 @@ static const char* const genScaleNames[SEQ_SCALE_COUNT] = {
 // Labels in Flash
 // ---------------------------------------------------------------------------
 static const char* const trackStyleLabels[SEQ_GEN_TRACK_STYLE_COUNT] = {
-    "Bass", "Lead", "Arp", "Chord", "Airy", "Acid", "Perc", "Auto"
+    "Bass", "Lead", "Arp", "Chord", "Airy", "Acid", "Perc", "Motif", "Auto"
 };
 
 static const char* const evolveLabels[SEQ_GEN_EVO_COUNT] = {
@@ -659,6 +659,44 @@ static void populateSubIfEmpty(Sequencer *seq, uint8_t subIdx, uint8_t style, ui
     }
 }
 
+static void populateThemeSubIfEmpty(Sequencer *seq, uint8_t subIdx, uint8_t root, uint8_t genScale,
+                                    uint8_t density, uint8_t spice) {
+    if (seq == 0 || subIdx >= SEQ_SUB_COUNT || subHasNotes(seq, subIdx)) {
+        return; // Reuse existing user-composed Sub theme!
+    }
+    StepSeqValue *sbuf = seq->subGetSequence(subIdx);
+    memset(sbuf, 0, sizeof(StepSeqValue) * 256u);
+    const uint8_t subSteps = 8u;
+    const uint16_t subLim = (uint16_t) subSteps * 4u;
+    seq->setSubSteps(subIdx, subSteps);
+    seq->setSubClockDiv(subIdx, 1u);
+
+    uint8_t scale[32];
+    int scLen = buildScaleNotes(root, genScale, 55u, 79u, scale, 32);
+
+    uint8_t pulses = (uint8_t) (((uint16_t) subSteps * density + 50u) / 100u);
+    if (pulses < 3u) pulses = 3u;
+    if (pulses > subSteps) pulses = subSteps;
+    uint8_t rMask[64];
+    buildEuclideanMask(subSteps, pulses, 0u, rMask);
+
+    int curDeg = 0;
+    for (uint8_t s = 0; s < subSteps; ++s) {
+        if (rMask[s] == 0u) continue;
+        if (s == 0u) {
+            curDeg = 0;
+        } else {
+            curDeg += (int) seqGenRandRange(5u) - 2;
+            if (curDeg < 0) curDeg = 0;
+            if (curDeg >= scLen) curDeg = scLen - 1;
+        }
+        uint8_t note = scale[curDeg];
+        uint8_t vel = (s == 0u) ? (uint8_t) (106u + seqGenRandRange(16u)) : (uint8_t) (74u + seqGenRandRange(34u));
+        uint16_t gate = ((s + 1u < subSteps) && rMask[s + 1u] == 0u && spice >= 30u) ? 8u : 3u;
+        writeStepEvent(sbuf, (uint16_t) s * 4u, gate, subLim, vel, &note, 1u);
+    }
+}
+
 static void writeHyperstepEvent(StepSeqValue *buf, uint16_t startSub, uint16_t lenSub, uint16_t limitSub,
                                 uint8_t subIdx, int8_t trp) {
     if (subIdx >= SEQ_SUB_COUNT || startSub >= limitSub) return;
@@ -824,6 +862,8 @@ static void applyMusicalClockDiv(Sequencer *seq, uint8_t track, uint8_t style, b
         }
     } else if (style == SEQ_GEN_STYLE_AIRY) {
         targetDiv = (seqGen.density < 40u) ? 4u : 2u; // Slow drifting impressionist phrases
+    } else if (style == SEQ_GEN_STYLE_MOTIF) {
+        targetDiv = (steps <= 16u) ? 2u : 1u; // Gives 8-step Sub themes room to unfold per block
     } else if (style == SEQ_GEN_STYLE_LEAD && forceEnsemble && seqGen.density < 50u) {
         targetDiv = 2u;
     }
@@ -852,6 +892,32 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
 
     StepSeqValue *buf = seq->stepGetSequence(track);
     clearTrackSteps(seq, track);
+
+    // Special case: MOTIF (places 1 theme in Sub 1..3 — or reuses existing user Sub —
+    // and sequences 4 harmonically transposed Hyperstep blocks across the parent track)
+    if (style == SEQ_GEN_STYLE_MOTIF) {
+        uint8_t subIdx = (uint8_t) (track % 3u);
+        populateThemeSubIfEmpty(seq, subIdx, root, genScale, density, spice);
+
+        uint8_t scale[24];
+        int scLen = buildScaleNotes(root, genScale, 48u, 72u, scale, 24);
+        uint16_t blockSub = (limitSub >= 16u) ? (uint16_t) (limitSub / 4u) : limitSub;
+        if (blockSub < 4u) blockSub = limitSub;
+
+        uint8_t slot = 0u;
+        for (uint16_t pos = 0u; pos < limitSub && slot < 4u; pos += blockSub, ++slot) {
+            uint8_t deg = seqGen.activeProg[slot];
+            int trp = (scLen > 0) ? ((int) scale[deg % (uint8_t) scLen] - (int) scale[0]) : 0;
+            if (trp > 12) trp -= 12;
+            if (slot == 2u && spice >= 60u && trp + 12 <= 19) {
+                trp += 12; // Octave lift on 3rd bar climax
+            }
+            uint16_t len = (pos + blockSub <= limitSub) ? blockSub : (uint16_t) (limitSub - pos);
+            writeHyperstepEvent(buf, pos, len, limitSub, subIdx, (int8_t) trp);
+        }
+        refreshTrackStepActivated(seq, track);
+        return;
+    }
 
     // Special case: CHORD (Tonnetz P/L/R, Quartal FM, or voice-led Markov progression)
     if (style == SEQ_GEN_STYLE_CHORD) {
@@ -2246,6 +2312,12 @@ void seqGenGetPreviewStep(Sequencer *seq, uint8_t stepIdx, uint8_t &velOut, bool
     }
     StepSeqValue *buf = seq->stepGetSequence(t);
     uint16_t idx = (uint16_t) stepIdx * 4u;
+    uint8_t v3 = buf[idx].values[3];
+    if (v3 >= SEQ_STEP_SUB_BASE && v3 < (SEQ_STEP_SUB_BASE + SEQ_SUB_COUNT)) {
+        velOut = 112u;
+        isChordOut = true;
+        return;
+    }
     velOut = buf[idx].values[2];
     isChordOut = (buf[idx].values[4] > 0u);
 }
