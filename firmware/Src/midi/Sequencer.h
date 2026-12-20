@@ -127,6 +127,7 @@ public:
     bool hasMotion(uint8_t instrument, uint8_t ccFilter = 0xFF) const;
     bool isMotionCapturing(uint8_t instrument) const;
     void clearCC(uint8_t instrument, uint8_t ccFilter = 0xFF);
+    void generateCCMotion(uint8_t instrument, uint8_t ccFilter, uint8_t shapeIdx);
     uint8_t getModWheelTargetCC() const;
     void setModWheelTargetCC(uint8_t cc);
     void changeCurrentNote(int instrument, int stepCursor, int stepSize, int ticks);

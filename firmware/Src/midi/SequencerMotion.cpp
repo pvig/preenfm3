@@ -7,6 +7,9 @@
 #include "SequencerInternal.h"
 #include "Synth.h"
 #include "FMDisplaySequencer.h"
+#include "stm32h7xx_hal.h"
+
+extern RNG_HandleTypeDef hrng;
 
 static inline bool isBlacklistedMotionCC(uint8_t cc) {
     if (cc == SEQ_CC_VOICE_ROLE || cc == SEQ_CC_VOICE_RULE) {
@@ -876,4 +879,80 @@ bool Sequencer::isMotionCapturing(uint8_t instrument) const {
         }
     }
     return false;
+}
+
+static uint8_t ccGenRandByte(uint32_t salt) {
+    if ((hrng.Instance->SR & RNG_SR_DRDY) != 0u) {
+        return (uint8_t) (hrng.Instance->DR & 0xFFu);
+    }
+    uint32_t x = seqExtra.absTick ^ (salt * 2654435761u);
+    x ^= (x >> 13);
+    return (uint8_t) (x & 0xFFu);
+}
+
+void Sequencer::generateCCMotion(uint8_t instrument, uint8_t ccFilter, uint8_t shapeIdx) {
+    if (instrument >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    uint8_t cc = (ccFilter == 0xFFu) ? 1u : ccFilter;
+    clearCC(instrument, cc);
+
+    uint16_t loopLen = getMotionTimerLen(instrument);
+    if (loopLen < 64u) {
+        loopLen = 64u;
+    }
+
+    if (cc == SEQ_CC_VOICE_ROLE || cc == SEQ_CC_VOICE_RULE) {
+        uint8_t maxVal = (cc == SEQ_CC_VOICE_ROLE) ? (uint8_t) CPT_PART_COUNT : (uint8_t) CPT_RULE_COUNT;
+        static const uint8_t rolePatterns[4][4] = {
+            { CPT_PART_ALL,   CPT_PART_LOWER, CPT_PART_UPPER,   CPT_PART_ALL },
+            { CPT_PART_EVEN,  CPT_PART_ODD,   CPT_PART_RISE,    CPT_PART_FALL },
+            { CPT_PART_BASS,  CPT_PART_INNER, CPT_PART_SOPRANO, CPT_PART_OUTER },
+            { CPT_PART_ALL,   CPT_PART_RISE,  CPT_PART_DIVISI,  CPT_PART_FALL }
+        };
+        uint8_t pat = shapeIdx & 3u;
+        for (uint8_t q = 0; q < 4u; ++q) {
+            uint16_t when = (uint16_t) (((uint32_t) q * (uint32_t) loopLen) / 4u);
+            uint8_t val = (cc == SEQ_CC_VOICE_ROLE)
+                ? rolePatterns[pat][q]
+                : (uint8_t) (ccGenRandByte((uint32_t) q + (uint32_t) shapeIdx * 7u) % maxVal);
+            if (val >= maxVal) val = 0u;
+            insertOrderedAction(instrument, when, SEQ_ACTION_CC, cc, val, SEQ_MOTION_CURVE_HOLD);
+        }
+    } else {
+        uint8_t sh = shapeIdx & 3u;
+        if (sh == 0u) {
+            // 0: Smooth Wave (4 Bezier nodes breathing across loop)
+            static const uint8_t waveVals[4] = { 16u, 114u, 24u, 118u };
+            for (uint8_t k = 0; k < 4u; ++k) {
+                uint16_t when = (uint16_t) (((uint32_t) k * (uint32_t) loopLen) / 4u);
+                insertOrderedAction(instrument, when, SEQ_ACTION_CC, cc, waveVals[k], 0);
+            }
+        } else if (sh == 1u) {
+            // 1: Exponential Rising Ramp (build-up sweep)
+            insertOrderedAction(instrument, 0u, SEQ_ACTION_CC, cc, 12u, 45);
+            insertOrderedAction(instrument, (uint16_t) (loopLen - 16u), SEQ_ACTION_CC, cc, 122u, SEQ_MOTION_CURVE_HOLD);
+        } else if (sh == 2u) {
+            // 2: Rhythmic Falling Pluck / Decay (4 exponential decays per loop)
+            uint16_t seg = (uint16_t) (loopLen / 4u);
+            if (seg < 16u) seg = 16u;
+            for (uint8_t k = 0; k < 4u; ++k) {
+                uint16_t t0 = (uint16_t) (k * seg);
+                uint16_t t1 = (uint16_t) (t0 + seg - 8u);
+                if (t1 >= loopLen) t1 = (uint16_t) (loopLen - 1u);
+                insertOrderedAction(instrument, t0, SEQ_ACTION_CC, cc, (k & 1u) ? 98u : 122u, -55);
+                insertOrderedAction(instrument, t1, SEQ_ACTION_CC, cc, 18u, SEQ_MOTION_CURVE_HOLD);
+            }
+        } else {
+            // 3: Stepped S&H Random (8 quantized steps across loop)
+            for (uint8_t k = 0; k < 8u; ++k) {
+                uint16_t when = (uint16_t) (((uint32_t) k * (uint32_t) loopLen) / 8u);
+                uint8_t val = (uint8_t) (16u + (ccGenRandByte((uint32_t) k + 17u) % 106u));
+                insertOrderedAction(instrument, when, SEQ_ACTION_CC, cc, val, SEQ_MOTION_CURVE_HOLD);
+            }
+        }
+    }
+
+    setSeqActivated(instrument);
+    seqExtra.tracks[instrument].motionCursorOutOfSync = 1;
 }

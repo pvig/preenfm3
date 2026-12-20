@@ -164,8 +164,8 @@ static void drawSceneRecallButton(TftDisplay *tft, Sequencer *seq, uint8_t idx) 
 void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
     if (seqMode_ == SEQ_MODE_MUTE) {
         drawMuteOverlayButton(tft_, sequencer_, btn);
-        if (btn == 0) {
-            drawHoldHintMark(tft_, 0);
+        if (btn == 3) {
+            drawHoldHintMark(tft_, 3);
         }
         return;
     }
@@ -181,12 +181,12 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
         }
         return;
     }
+    bool flashB0 = (btn == 0 && seqUi.btnFlashIdx == 0 && seqUi.btnFlashTicks > 0u);
     bool flashB4 = (btn == 4 && seqUi.btnFlashIdx == 4 && seqUi.btnFlashTicks > 0u);
     switch (btn) {
         case 0:
             if (seqMode_ == SEQ_MODE_NORMAL) {
                 tft_->drawSimpleButton(seqUi.viewingTrack ? "Perf" : "Scene", 270, 29, 0, COLOR_BLACK, COLOR_GOLD);
-                drawHoldHintMark(tft_, 0);
             } else if (seqMode_ == SEQ_MODE_STEP) {
                 if (seqUi.editingStep || seqUi.editingSub >= 0) {
                     tft_->drawSimpleButton("Back", 270, 29, 0, COLOR_BLACK, COLOR_GOLD);
@@ -202,8 +202,9 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
                     drawHoldHintMark(tft_, 0);
                 }
             } else {
-                tft_->drawSimpleButton("Perf", 270, 29, 0, COLOR_BLACK, COLOR_GOLD);
-                drawHoldHintMark(tft_, 0);
+                tft_->drawSimpleButton("GenCC", 270, 29, 0,
+                    flashB0 ? COLOR_BLACK : COLOR_GOLD,
+                    flashB0 ? COLOR_YELLOW : COLOR_DARK_YELLOW);
             }
             break;
         case 1:
@@ -251,6 +252,9 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
                 seqDrawRecButton(tft_, sequencer_, instrument, 3);
             } else {
                 seqDrawMuteButton(tft_, sequencer_, instrument);
+                if (seqMode_ == SEQ_MODE_NORMAL) {
+                    drawHoldHintMark(tft_, 3);
+                }
             }
             break;
         case 4:
@@ -595,7 +599,7 @@ void FMDisplaySequencer::twoButtonsPressed(int button1, int button2) {
 void FMDisplaySequencer::buttonLongPressed(int instrument, int button) {
     seqUi.muteComboAnchor = 0xFFu;
     if (seqMode_ == SEQ_MODE_MUTE) {
-        if (button == BUTTON_PFM3_1) {
+        if (button == BUTTON_PFM3_4) {
             seqMode_ = SEQ_MODE_NORMAL;
             syncSeqTheme(instrument, false);
             refresh(8, 0);
@@ -641,14 +645,18 @@ void FMDisplaySequencer::buttonLongPressed(int instrument, int button) {
                     stepCursor_ = 0;
                     refresh(16, 0);
                 }
-            } else {
-                enterScreen(SEQ_MODE_MUTE);
             }
             break;
         case BUTTON_PFM3_2:
             if (seqMode_ == SEQ_MODE_NORMAL) {
                 // Long press B2 on Perf <-> Track: symmetric toggle
                 enterScreen(SEQ_MODE_NORMAL, seqUi.viewingTrack ? 0 : 1);
+            }
+            break;
+        case BUTTON_PFM3_4:
+            if (seqMode_ == SEQ_MODE_NORMAL) {
+                // Long press B4 (Mute) on Perf/Track: open Mute 1..6 overlay
+                enterScreen(SEQ_MODE_MUTE);
             }
             break;
         case BUTTON_PFM3_5:
@@ -729,6 +737,13 @@ void FMDisplaySequencer::buttonPressed(int instrument, int button) {
         case BUTTON_PFM3_1:
             if (seqMode_ == SEQ_MODE_NORMAL && !seqUi.viewingTrack) {
                 enterScreen(SEQ_MODE_SCENE);
+            } else if (seqMode_ == SEQ_MODE_CC) {
+                uint8_t ccFilter = seqGetCCLayerFilter(synthState_, seqUi.ccSelectedLayer);
+                sequencer_->generateCCMotion((uint8_t) instrument, ccFilter, seqUi.ccGenShape);
+                seqUi.ccGenShape = (uint8_t) ((seqUi.ccGenShape + 1u) & 3u);
+                seqUi.btnFlashIdx = 0;
+                seqUi.btnFlashTicks = 3;
+                refresh(14, 0);
             } else {
                 enterScreen(SEQ_MODE_NORMAL);
             }
