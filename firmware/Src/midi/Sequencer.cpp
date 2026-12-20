@@ -256,7 +256,6 @@ void Sequencer::notifyTrackLoopWrap(uint8_t track) {
     tr.evolveBarCounter++;
     if (tr.evolveBarCounter >= cadence) {
         tr.evolveBarCounter = 0u;
-        asm volatile("" ::: "memory");
         tr.evolveReqCount = (uint8_t) (tr.evolveReqCount + 1u);
     }
 }
@@ -271,7 +270,6 @@ bool Sequencer::processPendingEvolutions() {
             continue;
         }
         tr.evolveAckCount = req;
-        asm volatile("" ::: "memory");
 
         uint8_t mode = tr.evolveMode;
         if (mode == SEQ_EVO_OFF || mode >= SEQ_EVO_COUNT) {
