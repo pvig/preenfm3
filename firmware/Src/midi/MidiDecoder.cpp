@@ -2078,16 +2078,23 @@ void MidiDecoder::enqueueSequencerNote(uint8_t channel0to15, bool isNoteOn, uint
     if (mode == SEQ_MIDIOUT_OFF) {
         return;
     }
+    // Guard against concurrent main-loop (Mute/Stop/Clear) vs SysTick ISR (internal clock)
+    // without ever masking Audio SAI DMA, USB, or UART interrupts.
+    uint32_t tickInt = SysTick->CTRL & SysTick_CTRL_TICKINT_Msk;
+    SysTick->CTRL &= ~SysTick_CTRL_TICKINT_Msk;
     uint8_t w = seqMidiOutWrt;
     uint8_t r = seqMidiOutRd;
-    if ((uint8_t) (w - r) >= 64u) {
-        return;
+    if ((uint8_t) (w - r) < 64u) {
+        SeqMidiOutMsg &m = seqMidiOutQueue[w & 63u];
+        m.status = (uint8_t) ((isNoteOn ? 0x90u : 0x80u) | (channel0to15 & 0x0Fu));
+        m.data1 = (uint8_t) (note & 0x7Fu);
+        m.data2 = isNoteOn ? (uint8_t) (velocity & 0x7Fu) : 0u;
+        asm volatile("" ::: "memory");
+        seqMidiOutWrt = (uint8_t) (w + 1u);
     }
-    SeqMidiOutMsg &m = seqMidiOutQueue[w & 63u];
-    m.status = (uint8_t) ((isNoteOn ? 0x90u : 0x80u) | (channel0to15 & 0x0Fu));
-    m.data1 = (uint8_t) (note & 0x7Fu);
-    m.data2 = isNoteOn ? (uint8_t) (velocity & 0x7Fu) : 0u;
-    seqMidiOutWrt = (uint8_t) (w + 1u);
+    if (tickInt != 0u) {
+        SysTick->CTRL |= SysTick_CTRL_TICKINT_Msk;
+    }
 }
 
 void MidiDecoder::flushSequencerMidiOut() {
@@ -2104,6 +2111,10 @@ void MidiDecoder::flushSequencerMidiOut() {
     bool usbDirty = false;
 
     while (r != w) {
+        // Never overflow the 64-byte DIN5 UART ring buffer mid-message (keep >= 6 bytes headroom)
+        if (wantDin5 && usartBufferOut.getCount() > 58) {
+            break;
+        }
         const SeqMidiOutMsg &m = seqMidiOutQueue[r & 63u];
         if (wantDin5) {
             HAL_NVIC_DisableIRQ(OTG_FS_IRQn);
@@ -2128,6 +2139,7 @@ void MidiDecoder::flushSequencerMidiOut() {
         }
         r = (uint8_t) (r + 1u);
     }
+    asm volatile("" ::: "memory");
     seqMidiOutRd = r;
 
     if (dinDirty) {

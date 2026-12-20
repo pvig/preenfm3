@@ -615,6 +615,8 @@ void Sequencer::onMidiStop() {
     if (externalClock_ && extMidiRunning_) {
         extMidiRunning_ = false;
         for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
+            seqExtra.tracks[i].activeSub = 0xFFu;
+            emitTrackNoteOff((uint8_t) i);
             synth_->stopArpegiator(i);
             synth_->allNoteOff(i);
         }

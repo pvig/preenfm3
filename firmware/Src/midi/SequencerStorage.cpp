@@ -461,7 +461,10 @@ void Sequencer::loadStateVersion4(uint8_t* buffer) {
         uint8_t evoMut = buffer[index++];
         if (evoMode >= SEQ_EVO_COUNT) evoMode = SEQ_EVO_OFF;
         setTrackEvolveMutPct((uint8_t) t, (evoMut >= 5u && evoMut <= 60u) ? evoMut : 20u);
-        setTrackEvolveMode((uint8_t) t, evoMode);
+        // Set evolveMode directly without capturing anchor yet: stepNotes[][] is read from SD right after setFullState()!
+        seqExtra.tracks[t].evolveMode = evoMode;
+        seqExtra.tracks[t].evolveBarCounter = 0u;
+        seqExtra.tracks[t].anchorDirty = 1u;
     }
 }
 
