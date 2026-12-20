@@ -642,18 +642,29 @@ void Voice::fxAfterBlock()
     break;
     case FILTER_BASS:
     {
+        const float prevParam1 = clamp(fxParam1, 0.0f, 1.0f);
         float freqParam = clamp(currentTimbre->params_.effect1.param1 + matrixFilterFrequency, 0.0f, 1.0f);
-        fxParam1 = (freqParam + 9.0f * fxParam1) * 0.1f;
-        float boostParam = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0.0f, 1.0f);
+        fxParam1 = (freqParam + 9.0f * prevParam1) * 0.1f;
+
+        const float prevParam2 = clamp(fxParam2, 0.0f, 1.0f);
+        const float boostRaw = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0.0f, 1.0f);
+        fxParam2 = (boostRaw + 9.0f * prevParam2) * 0.1f;
 
         // Tunable resonant sub-bass contour (approx 45 Hz to 320 Hz) with warm saturation
-        const float g = 0.003f + fxParam1 * (0.012f + 0.028f * fxParam1);
-        const float k = 1.35f - 0.55f * boostParam;
-        const float a1 = 1.0f / (1.0f + g * (g + k));
-        const float a2 = g * a1;
-        const float a3 = g * a2;
-        const float boostGain = boostParam * (1.8f + 1.4f * boostParam);
-        const float dryComp = 1.0f - 0.18f * boostParam;
+        float g = 0.003f + prevParam1 * (0.012f + 0.028f * prevParam1);
+        const float gNext = 0.003f + fxParam1 * (0.012f + 0.028f * fxParam1);
+        const float dg = (gNext - g) * 0.03125f;
+
+        const float kPrev = 1.35f - 0.55f * prevParam2;
+        const float kNext = 1.35f - 0.55f * fxParam2;
+        float a1 = 1.0f / (1.0f + g * (g + kPrev));
+        const float a1Next = 1.0f / (1.0f + gNext * (gNext + kNext));
+        const float da1 = (a1Next - a1) * 0.03125f;
+
+        float boostGain = prevParam2 * (1.8f + 1.4f * prevParam2);
+        const float dBoostGain = (fxParam2 * (1.8f + 1.4f * fxParam2) - boostGain) * 0.03125f;
+        float dryComp = 1.0f - 0.18f * prevParam2;
+        const float dDryComp = ((1.0f - 0.18f * fxParam2) - dryComp) * 0.03125f;
 
         float *sp = this->sampleBlock;
         float ic1eqL = v0L, ic2eqL = v1L;
@@ -661,6 +672,13 @@ void Voice::fxAfterBlock()
 
         for (int kSample = 0; kSample < BLOCK_SIZE; kSample++)
         {
+            g += dg;
+            a1 += da1;
+            boostGain += dBoostGain;
+            dryComp += dDryComp;
+            const float a2 = g * a1;
+            const float a3 = g * a2;
+
             float inL = *sp;
             float v3L_ = inL - ic2eqL;
             float v1L_ = a1 * ic1eqL + a2 * v3L_;
@@ -1370,20 +1388,30 @@ void Voice::fxAfterBlock()
     break;
     case FILTER_BELL:
     {
+        const float prevParam1 = clamp(fxParam1, 0.0f, 1.0f);
         float fxParamTmp = clamp(SVFOFFSET + currentTimbre->params_.effect1.param1 + matrixFilterFrequency, 0.0f, 1.0f);
         fxParamTmp *= fxParamTmp;
-        fxParam1 = (fxParamTmp + 9.0f * fxParam1) * 0.1f;
+        fxParam1 = (fxParamTmp + 9.0f * prevParam1) * 0.1f;
 
-        float filterParam2 = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0.0f, 1.0f);
+        const float prevParam2 = clamp(fxParam2, 0.0f, 1.0f);
+        const float filterParam2 = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0.0f, 1.0f);
+        fxParam2 = (filterParam2 + 9.0f * prevParam2) * 0.1f;
+
         // Musical Bell EQ: -12 dB (A=0.5) at 0, flat (A=1.0) at 0.25, up to +14 dB (A=2.25) at 1.0
-        const float A = 0.5f + filterParam2 * (1.25f + 0.5f * filterParam2);
-        const float g = 0.0025f + fxParam1 * (0.38f + 0.68f * fxParam1);
-        const float k = 1.0f / (0.55f * A);
-        const float a1 = 1.0f / (1.0f + g * (g + k));
-        const float a2 = g * a1;
-        const float a3 = g * a2;
-        const float m1 = k * (A * A - 1.0f);
-        const float eqComp = (1.0f / (0.65f + 0.35f * A)) * mixerGain;
+        const float APrev = 0.5f + prevParam2 * (1.25f + 0.5f * prevParam2);
+        const float ANext = 0.5f + fxParam2 * (1.25f + 0.5f * fxParam2);
+        float g = 0.0025f + prevParam1 * (0.38f + 0.68f * prevParam1);
+        const float gNext = 0.0025f + fxParam1 * (0.38f + 0.68f * fxParam1);
+        const float dg = (gNext - g) * 0.03125f;
+
+        const float kPrev = 1.0f / (0.55f * APrev);
+        const float kNext = 1.0f / (0.55f * ANext);
+        float a1 = 1.0f / (1.0f + g * (g + kPrev));
+        const float da1 = ((1.0f / (1.0f + gNext * (gNext + kNext))) - a1) * 0.03125f;
+        float m1 = kPrev * (APrev * APrev - 1.0f);
+        const float dm1 = (kNext * (ANext * ANext - 1.0f) - m1) * 0.03125f;
+        float eqComp = (1.0f / (0.65f + 0.35f * APrev)) * mixerGain;
+        const float dEqComp = (((1.0f / (0.65f + 0.35f * ANext)) * mixerGain) - eqComp) * 0.03125f;
 
         float *sp = this->sampleBlock;
         float ic1eqL = v0L, ic2eqL = v1L;
@@ -1391,6 +1419,13 @@ void Voice::fxAfterBlock()
 
         for (int kSample = BLOCK_SIZE; kSample--;)
         {
+            g += dg;
+            a1 += da1;
+            m1 += dm1;
+            eqComp += dEqComp;
+            const float a2 = g * a1;
+            const float a3 = g * a2;
+
             float inL = *sp;
             float v3 = inL - ic2eqL;
             float v1 = a1 * ic1eqL + a2 * v3;
@@ -1416,20 +1451,30 @@ void Voice::fxAfterBlock()
     break;
     case FILTER_LOWSHELF:
     {
+        const float prevParam1 = clamp(fxParam1, 0.0f, 1.0f);
         float fxParamTmp = clamp(SVFOFFSET + currentTimbre->params_.effect1.param1 + matrixFilterFrequency, 0.0f, 1.0f);
         fxParamTmp *= fxParamTmp;
-        fxParam1 = (fxParamTmp + 9.0f * fxParam1) * 0.1f;
+        fxParam1 = (fxParamTmp + 9.0f * prevParam1) * 0.1f;
 
-        float filterParam2 = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0.0f, 1.0f);
-        const float A = 0.45f + filterParam2 * (1.35f + 0.55f * filterParam2);
+        const float prevParam2 = clamp(fxParam2, 0.0f, 1.0f);
+        const float filterParam2 = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0.0f, 1.0f);
+        fxParam2 = (filterParam2 + 9.0f * prevParam2) * 0.1f;
+
+        const float APrev = 0.45f + prevParam2 * (1.35f + 0.55f * prevParam2);
+        const float ANext = 0.45f + fxParam2 * (1.35f + 0.55f * fxParam2);
         const float k = 1.4142f;
-        const float g = (0.0025f + fxParam1 * (0.34f + 0.58f * fxParam1)) / sqrt3(A);
-        const float a1 = 1.0f / (1.0f + g * (g + k));
-        const float a2 = g * a1;
-        const float a3 = g * a2;
-        const float m1 = k * (A - 1.0f);
-        const float m2 = (A * A - 1.0f);
-        const float svfGain = (1.0f / (0.65f + 0.35f * A)) * mixerGain;
+        float g = (0.0025f + prevParam1 * (0.34f + 0.58f * prevParam1)) / sqrt3(APrev);
+        const float gNext = (0.0025f + fxParam1 * (0.34f + 0.58f * fxParam1)) / sqrt3(ANext);
+        const float dg = (gNext - g) * 0.03125f;
+
+        float a1 = 1.0f / (1.0f + g * (g + k));
+        const float da1 = ((1.0f / (1.0f + gNext * (gNext + k))) - a1) * 0.03125f;
+        float m1 = k * (APrev - 1.0f);
+        const float dm1 = (k * (ANext - 1.0f) - m1) * 0.03125f;
+        float m2 = (APrev * APrev - 1.0f);
+        const float dm2 = ((ANext * ANext - 1.0f) - m2) * 0.03125f;
+        float svfGain = (1.0f / (0.65f + 0.35f * APrev)) * mixerGain;
+        const float dSvfGain = (((1.0f / (0.65f + 0.35f * ANext)) * mixerGain) - svfGain) * 0.03125f;
 
         float *sp = this->sampleBlock;
         float ic1eqL = v0L, ic2eqL = v1L;
@@ -1437,6 +1482,14 @@ void Voice::fxAfterBlock()
 
         for (int kSample = BLOCK_SIZE; kSample--;)
         {
+            g += dg;
+            a1 += da1;
+            m1 += dm1;
+            m2 += dm2;
+            svfGain += dSvfGain;
+            const float a2 = g * a1;
+            const float a3 = g * a2;
+
             float inL = *sp;
             float v3 = inL - ic2eqL;
             float v1 = a1 * ic1eqL + a2 * v3;
@@ -1462,21 +1515,32 @@ void Voice::fxAfterBlock()
     break;
     case FILTER_HIGHSHELF:
     {
+        const float prevParam1 = clamp(fxParam1, 0.0f, 1.0f);
         float fxParamTmp = clamp(SVFOFFSET + currentTimbre->params_.effect1.param1 + matrixFilterFrequency, 0.0f, 1.0f);
         fxParamTmp *= fxParamTmp;
-        fxParam1 = (fxParamTmp + 9.0f * fxParam1) * 0.1f;
+        fxParam1 = (fxParamTmp + 9.0f * prevParam1) * 0.1f;
 
-        float filterParam2 = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0.0f, 1.0f);
-        const float A = 0.45f + filterParam2 * (1.35f + 0.55f * filterParam2);
+        const float prevParam2 = clamp(fxParam2, 0.0f, 1.0f);
+        const float filterParam2 = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0.0f, 1.0f);
+        fxParam2 = (filterParam2 + 9.0f * prevParam2) * 0.1f;
+
+        const float APrev = 0.45f + prevParam2 * (1.35f + 0.55f * prevParam2);
+        const float ANext = 0.45f + fxParam2 * (1.35f + 0.55f * fxParam2);
         const float k = 1.4142f;
-        const float g = (0.0025f + fxParam1 * (0.34f + 0.58f * fxParam1)) * sqrt3(A);
-        const float a1 = 1.0f / (1.0f + g * (g + k));
-        const float a2 = g * a1;
-        const float a3 = g * a2;
-        const float m0 = A * A;
-        const float m1 = k * (1.0f - A) * A;
-        const float m2 = (1.0f - A * A);
-        const float svfGain = (1.0f / (0.65f + 0.35f * A)) * mixerGain;
+        float g = (0.0025f + prevParam1 * (0.34f + 0.58f * prevParam1)) * sqrt3(APrev);
+        const float gNext = (0.0025f + fxParam1 * (0.34f + 0.58f * fxParam1)) * sqrt3(ANext);
+        const float dg = (gNext - g) * 0.03125f;
+
+        float a1 = 1.0f / (1.0f + g * (g + k));
+        const float da1 = ((1.0f / (1.0f + gNext * (gNext + k))) - a1) * 0.03125f;
+        float m0 = APrev * APrev;
+        const float dm0 = (ANext * ANext - m0) * 0.03125f;
+        float m1 = k * (1.0f - APrev) * APrev;
+        const float dm1 = (k * (1.0f - ANext) * ANext - m1) * 0.03125f;
+        float m2 = (1.0f - APrev * APrev);
+        const float dm2 = ((1.0f - ANext * ANext) - m2) * 0.03125f;
+        float svfGain = (1.0f / (0.65f + 0.35f * APrev)) * mixerGain;
+        const float dSvfGain = (((1.0f / (0.65f + 0.35f * ANext)) * mixerGain) - svfGain) * 0.03125f;
 
         float *sp = this->sampleBlock;
         float ic1eqL = v0L, ic2eqL = v1L;
@@ -1484,6 +1548,15 @@ void Voice::fxAfterBlock()
 
         for (int kSample = BLOCK_SIZE; kSample--;)
         {
+            g += dg;
+            a1 += da1;
+            m0 += dm0;
+            m1 += dm1;
+            m2 += dm2;
+            svfGain += dSvfGain;
+            const float a2 = g * a1;
+            const float a3 = g * a2;
+
             float inL = *sp;
             float v3 = inL - ic2eqL;
             float v1 = a1 * ic1eqL + a2 * v3;
@@ -1697,26 +1770,35 @@ void Voice::fxAfterBlock()
     break;
     case FILTER_TILT:
     {
+        const float prevParam1 = clamp(fxParam1, 0.0f, 1.0f);
         float fxParamTmp = clamp(currentTimbre->params_.effect1.param1 + matrixFilterFrequency, 0.0f, 1.0f);
         fxParamTmp *= fxParamTmp;
-        fxParam1 = (fxParamTmp + 9.0f * fxParam1) * 0.1f;
+        fxParam1 = (fxParamTmp + 9.0f * prevParam1) * 0.1f;
 
-        float modParam = clamp(currentTimbre->params_.effect1.param2 + matrixFilterParam2, 0.0f, 1.0f);
-        // True bipolar spectral Tilt EQ around pivot frequency fxParam1:
-        // modParam < 0.5 -> warm bass tilt (+lows / -highs)
-        // modParam = 0.5 -> flat
-        // modParam > 0.5 -> bright air tilt (-lows / +highs)
-        const float tilt = (modParam - 0.5f) * 2.0f; // [-1..+1]
-        const float g = 0.004f + fxParam1 * (0.08f + 0.45f * fxParam1);
+        const float prevParam2 = clamp(fxParam2, 0.0f, 1.0f);
+        const float modParam = clamp(currentTimbre->params_.effect1.param2 + matrixFilterParam2, 0.0f, 1.0f);
+        fxParam2 = (modParam + 9.0f * prevParam2) * 0.1f;
+
+        // True bipolar spectral Tilt EQ around pivot frequency fxParam1
+        const float tiltPrev = (prevParam2 - 0.5f) * 2.0f;
+        const float tiltNext = (fxParam2 - 0.5f) * 2.0f;
+        float g = 0.004f + prevParam1 * (0.08f + 0.45f * prevParam1);
+        const float gNext = 0.004f + fxParam1 * (0.08f + 0.45f * fxParam1);
+        const float dg = (gNext - g) * 0.03125f;
         const float k = 1.35f;
-        const float a1 = 1.0f / (1.0f + g * (g + k));
-        const float a2 = g * a1;
-        const float a3 = g * a2;
+        float a1 = 1.0f / (1.0f + g * (g + k));
+        const float da1 = ((1.0f / (1.0f + gNext * (gNext + k))) - a1) * 0.03125f;
 
-        const float lowGain = (tilt < 0.0f) ? (1.0f - 1.65f * tilt) : (1.0f - 0.65f * tilt);
-        const float highGain = (tilt > 0.0f) ? (1.0f + 1.65f * tilt) : (1.0f + 0.65f * tilt);
-        const float midGain = 1.0f;
-        const float normGain = (0.88f - 0.12f * fabsf(tilt)) * mixerGain;
+        float lowGain = (tiltPrev < 0.0f) ? (1.0f - 1.65f * tiltPrev) : (1.0f - 0.65f * tiltPrev);
+        const float lowGainNext = (tiltNext < 0.0f) ? (1.0f - 1.65f * tiltNext) : (1.0f - 0.65f * tiltNext);
+        const float dLowGain = (lowGainNext - lowGain) * 0.03125f;
+
+        float highGain = (tiltPrev > 0.0f) ? (1.0f + 1.65f * tiltPrev) : (1.0f + 0.65f * tiltPrev);
+        const float highGainNext = (tiltNext > 0.0f) ? (1.0f + 1.65f * tiltNext) : (1.0f + 0.65f * tiltNext);
+        const float dHighGain = (highGainNext - highGain) * 0.03125f;
+
+        float normGain = (0.88f - 0.12f * fabsf(tiltPrev)) * mixerGain;
+        const float dNormGain = (((0.88f - 0.12f * fabsf(tiltNext)) * mixerGain) - normGain) * 0.03125f;
 
         float *sp = this->sampleBlock;
         float ic1eqL = v0L, ic2eqL = v1L;
@@ -1724,6 +1806,14 @@ void Voice::fxAfterBlock()
 
         for (int kSample = BLOCK_SIZE; kSample--;)
         {
+            g += dg;
+            a1 += da1;
+            lowGain += dLowGain;
+            highGain += dHighGain;
+            normGain += dNormGain;
+            const float a2 = g * a1;
+            const float a3 = g * a2;
+
             float inL = *sp;
             float v3 = inL - ic2eqL;
             float v1 = a1 * ic1eqL + a2 * v3;
@@ -1731,7 +1821,7 @@ void Voice::fxAfterBlock()
             ic1eqL = 2.0f * v1 - ic1eqL;
             ic2eqL = 2.0f * v2 - ic2eqL;
             float hpL = inL - k * v1 - v2;
-            float outL = v2 * lowGain + (k * v1) * midGain + hpL * highGain;
+            float outL = v2 * lowGain + (k * v1) + hpL * highGain;
             *sp++ = clamp(outL * normGain, -ratioTimbres, ratioTimbres);
 
             float inR = *sp;
@@ -1741,7 +1831,7 @@ void Voice::fxAfterBlock()
             ic1eqR = 2.0f * v1 - ic1eqR;
             ic2eqR = 2.0f * v2 - ic2eqR;
             float hpR = inR - k * v1 - v2;
-            float outR = v2 * lowGain + (k * v1) * midGain + hpR * highGain;
+            float outR = v2 * lowGain + (k * v1) + hpR * highGain;
             *sp++ = clamp(outR * normGain, -ratioTimbres, ratioTimbres);
         }
 
@@ -1754,26 +1844,39 @@ void Voice::fxAfterBlock()
     case FILTER_STEREO:
     {
         // Binaural Stereo Widener & Complementary 3-Stage Allpass Phaser ("Pann": Pos, Sprd)
+        const float prevParam1 = clamp(fxParam1, 0.0f, 1.0f);
         float fxParamTmp = clamp(currentTimbre->params_.effect1.param1 + matrixFilterFrequency, 0.0f, 1.0f);
-        fxParam1 = (fxParamTmp + 19.0f * fxParam1) * 0.05f;
+        fxParam1 = (fxParamTmp + 19.0f * prevParam1) * 0.05f;
 
+        const float prevParam2 = clamp(fxParam2, 0.0f, 1.0f);
         float spreadTmp = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0.0f, 1.0f);
-        fxParam2 = (spreadTmp + 19.0f * fxParam2) * 0.05f;
+        fxParam2 = (spreadTmp + 19.0f * prevParam2) * 0.05f;
 
         // Opposite L/R frequency offsets so Sprd > 0 creates genuine stereo decorrelation
-        const float spread = fxParam2 * 0.28f;
-        const float panTilt = (fxParam1 - 0.5f) * 0.35f * fxParam2;
-        const float gainL = (1.0f - panTilt) * mixerGain;
-        const float gainR = (1.0f + panTilt) * mixerGain;
-        const float wetMix = 0.55f * fxParam2;
+        const float spreadPrev = prevParam2 * 0.28f;
+        const float spreadNext = fxParam2 * 0.28f;
+        const float panPrev = (prevParam1 - 0.5f) * 0.35f * prevParam2;
+        const float panNext = (fxParam1 - 0.5f) * 0.35f * fxParam2;
+        float gainL = (1.0f - panPrev) * mixerGain;
+        const float dGainL = (((1.0f - panNext) * mixerGain) - gainL) * 0.03125f;
+        float gainR = (1.0f + panPrev) * mixerGain;
+        const float dGainR = (((1.0f + panNext) * mixerGain) - gainR) * 0.03125f;
+        float wetMix = 0.55f * prevParam2;
+        const float dWetMix = (0.55f * fxParam2 - wetMix) * 0.03125f;
 
-        const float f1L = clamp(fxParam1 - spread, 0.02f, 0.96f) * 1.75f - 0.875f;
-        const float f2L = clamp(fxParam1 * 0.85f + spread * 0.6f, 0.02f, 0.96f) * 1.75f - 0.875f;
-        const float f3L = clamp(fxParam1 * 1.15f - spread * 1.3f, 0.02f, 0.96f) * 1.75f - 0.875f;
+        float f1L = clamp(prevParam1 - spreadPrev, 0.02f, 0.96f) * 1.75f - 0.875f;
+        const float df1L = ((clamp(fxParam1 - spreadNext, 0.02f, 0.96f) * 1.75f - 0.875f) - f1L) * 0.03125f;
+        float f2L = clamp(prevParam1 * 0.85f + spreadPrev * 0.6f, 0.02f, 0.96f) * 1.75f - 0.875f;
+        const float df2L = ((clamp(fxParam1 * 0.85f + spreadNext * 0.6f, 0.02f, 0.96f) * 1.75f - 0.875f) - f2L) * 0.03125f;
+        float f3L = clamp(prevParam1 * 1.15f - spreadPrev * 1.3f, 0.02f, 0.96f) * 1.75f - 0.875f;
+        const float df3L = ((clamp(fxParam1 * 1.15f - spreadNext * 1.3f, 0.02f, 0.96f) * 1.75f - 0.875f) - f3L) * 0.03125f;
 
-        const float f1R = clamp(fxParam1 + spread, 0.02f, 0.96f) * 1.75f - 0.875f;
-        const float f2R = clamp(fxParam1 * 0.85f - spread * 0.6f, 0.02f, 0.96f) * 1.75f - 0.875f;
-        const float f3R = clamp(fxParam1 * 1.15f + spread * 1.3f, 0.02f, 0.96f) * 1.75f - 0.875f;
+        float f1R = clamp(prevParam1 + spreadPrev, 0.02f, 0.96f) * 1.75f - 0.875f;
+        const float df1R = ((clamp(fxParam1 + spreadNext, 0.02f, 0.96f) * 1.75f - 0.875f) - f1R) * 0.03125f;
+        float f2R = clamp(prevParam1 * 0.85f - spreadPrev * 0.6f, 0.02f, 0.96f) * 1.75f - 0.875f;
+        const float df2R = ((clamp(fxParam1 * 0.85f - spreadNext * 0.6f, 0.02f, 0.96f) * 1.75f - 0.875f) - f2R) * 0.03125f;
+        float f3R = clamp(prevParam1 * 1.15f + spreadPrev * 1.3f, 0.02f, 0.96f) * 1.75f - 0.875f;
+        const float df3R = ((clamp(fxParam1 * 1.15f + spreadNext * 1.3f, 0.02f, 0.96f) * 1.75f - 0.875f) - f3R) * 0.03125f;
 
         float *sp = this->sampleBlock;
         float lowL = v0L, bandL = v1L;
@@ -1785,6 +1888,12 @@ void Voice::fxAfterBlock()
 
         for (int k = BLOCK_SIZE; k--;)
         {
+            gainL += dGainL;
+            gainR += dGainR;
+            wetMix += dWetMix;
+            f1L += df1L; f2L += df2L; f3L += df3L;
+            f1R += df1R; f2R += df2R; f3R += df3R;
+
             // Left voice
             float inL = *sp;
             bandL = lowL - f1L * inL;
@@ -1825,21 +1934,29 @@ void Voice::fxAfterBlock()
     case FILTER_SAT:
     {
         // Warm Asymmetric Tape / Triode Saturator ("Sat ": Thrs = param1, Tone = param2)
+        const float prevParam1 = clamp(fxParam1, 0.0f, 1.0f);
         float fxParamTmp = clamp(currentTimbre->params_.effect1.param1 + matrixFilterFrequency, 0.0f, 1.0f);
-        fxParam1 = (fxParamTmp + 9.0f * fxParam1) * 0.1f;
-        float toneParam = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0.0f, 1.0f);
+        fxParam1 = (fxParamTmp + 9.0f * prevParam1) * 0.1f;
+
+        const float prevParam2 = clamp(fxParam2, 0.0f, 1.0f);
+        const float toneRaw = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0.0f, 1.0f);
+        fxParam2 = (toneRaw + 9.0f * prevParam2) * 0.1f;
 
         // As Thrs (fxParam1) increases, saturation drive increases with automatic gain makeup
-        const float drive = 1.0f + fxParam1 * (2.2f + 2.8f * fxParam1);
-        const float asym = 0.08f * fxParam1;
-        const float makeup = (1.0f / (0.85f + 0.38f * fxParam1)) * mixerGain;
+        float drive = 1.0f + prevParam1 * (2.2f + 2.8f * prevParam1);
+        const float dDrive = ((1.0f + fxParam1 * (2.2f + 2.8f * fxParam1)) - drive) * 0.03125f;
+        float asym = 0.08f * prevParam1;
+        const float dAsym = (0.08f * fxParam1 - asym) * 0.03125f;
+        float makeup = (1.0f / (0.85f + 0.38f * prevParam1)) * mixerGain;
+        const float dMakeup = (((1.0f / (0.85f + 0.38f * fxParam1)) * mixerGain) - makeup) * 0.03125f;
 
         // Post-saturation ZDF 2-pole Tone filter (sweeps from warm tape rolloff to open presence)
-        const float g = 0.015f + toneParam * (0.22f + 1.15f * toneParam);
+        float g = 0.015f + prevParam2 * (0.22f + 1.15f * prevParam2);
+        const float gNext = 0.015f + fxParam2 * (0.22f + 1.15f * fxParam2);
+        const float dg = (gNext - g) * 0.03125f;
         const float k = 1.35f;
-        const float a1 = 1.0f / (1.0f + g * (g + k));
-        const float a2 = g * a1;
-        const float a3 = g * a2;
+        float a1 = 1.0f / (1.0f + g * (g + k));
+        const float da1 = ((1.0f / (1.0f + gNext * (gNext + k))) - a1) * 0.03125f;
 
         float *sp = this->sampleBlock;
         float ic1eqL = v0L, ic2eqL = v1L;
@@ -1847,8 +1964,16 @@ void Voice::fxAfterBlock()
         float prevXL = v2L, prevXR = v2R;
         float prevFL = sigmoidADAA1_F(prevXL), prevFR = sigmoidADAA1_F(prevXR);
 
-        for (int k = BLOCK_SIZE; k--;)
+        for (int kSample = BLOCK_SIZE; kSample--;)
         {
+            drive += dDrive;
+            asym += dAsym;
+            makeup += dMakeup;
+            g += dg;
+            a1 += da1;
+            const float a2 = g * a1;
+            const float a3 = g * a2;
+
             // Left
             float xL = clamp((*sp) * drive + asym, -1.45f, 1.45f);
             float satL = sigmoidADAA(xL, prevXL, prevFL) - 0.85f * asym;
@@ -1880,19 +2005,27 @@ void Voice::fxAfterBlock()
     case FILTER_SIGMOID:
     {
         // S-Curve Soft-Clipped Overdrive & Resonant Tone Shaper ("Sigm": Driv = param1, Tone = param2)
+        const float prevParam1 = clamp(fxParam1, 0.0f, 1.0f);
         float fxParamTmp = clamp(currentTimbre->params_.effect1.param1 + matrixFilterFrequency, 0.0f, 1.0f);
-        fxParam1 = (fxParamTmp + 9.0f * fxParam1) * 0.1f;
+        fxParam1 = (fxParamTmp + 9.0f * prevParam1) * 0.1f;
 
-        float toneParam = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0.0f, 1.0f);
-        const float drive = 1.1f + fxParam1 * (3.5f + 8.5f * fxParam1);
-        const float gainComp = (0.95f / (1.0f + 0.22f * sqrt3(fxParam1))) * mixerGain;
+        const float prevParam2 = clamp(fxParam2, 0.0f, 1.0f);
+        const float toneRaw = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0.0f, 1.0f);
+        fxParam2 = (toneRaw + 9.0f * prevParam2) * 0.1f;
+
+        float drive = 1.1f + prevParam1 * (3.5f + 8.5f * prevParam1);
+        const float dDrive = ((1.1f + fxParam1 * (3.5f + 8.5f * fxParam1)) - drive) * 0.03125f;
+        float gainComp = (0.95f / (1.0f + 0.22f * sqrt3(prevParam1))) * mixerGain;
+        const float dGainComp = (((0.95f / (1.0f + 0.22f * sqrt3(fxParam1))) * mixerGain) - gainComp) * 0.03125f;
 
         // ZDF SVF Tone filter with subtle midrange focus
-        const float g = 0.008f + toneParam * (0.20f + 1.15f * toneParam);
-        const float k = 1.10f - 0.35f * fxParam1;
-        const float a1 = 1.0f / (1.0f + g * (g + k));
-        const float a2 = g * a1;
-        const float a3 = g * a2;
+        float g = 0.008f + prevParam2 * (0.20f + 1.15f * prevParam2);
+        const float gNext = 0.008f + fxParam2 * (0.20f + 1.15f * fxParam2);
+        const float dg = (gNext - g) * 0.03125f;
+        const float kPrev = 1.10f - 0.35f * prevParam1;
+        const float kNext = 1.10f - 0.35f * fxParam1;
+        float a1 = 1.0f / (1.0f + g * (g + kPrev));
+        const float da1 = ((1.0f / (1.0f + gNext * (gNext + kNext))) - a1) * 0.03125f;
 
         float *sp = this->sampleBlock;
         float ic1eqL = v0L, ic2eqL = v1L;
@@ -1900,8 +2033,15 @@ void Voice::fxAfterBlock()
         float prevXL = v2L, prevXR = v2R;
         float prevFL = tanh4ADAA1_F(prevXL), prevFR = tanh4ADAA1_F(prevXR);
 
-        for (int k = BLOCK_SIZE; k--;)
+        for (int kSample = BLOCK_SIZE; kSample--;)
         {
+            drive += dDrive;
+            gainComp += dGainComp;
+            g += dg;
+            a1 += da1;
+            const float a2 = g * a1;
+            const float a3 = g * a2;
+
             // Left voice
             float satL = tanh4ADAA((*sp) * drive, prevXL, prevFL);
             float v3 = satL - ic2eqL;
@@ -1934,24 +2074,35 @@ void Voice::fxAfterBlock()
     case FILTER_FOLD:
     {
         // West-Coast Anti-Aliased Wavefolder + Input Phase Allpass + ZDF Resonant Lowpass Gate ("Fold": Driv = param1, Tone = param2)
+        const float prevParam1 = clamp(fxParam1, 0.0f, 1.0f);
         float fxParamTmp = clamp(currentTimbre->params_.effect1.param1 + matrixFilterFrequency, 0.0f, 1.0f);
-        fxParam1 = (fxParamTmp + 9.0f * fxParam1) * 0.1f;
+        fxParam1 = (fxParamTmp + 9.0f * prevParam1) * 0.1f;
 
-        float toneParam = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0.0f, 1.0f);
-        const float drive = fxParam1 * (0.45f + 0.55f * fxParam1);
-        const float gain = (1.0f + 14.0f * drive) * 0.25f;
-        const float finalGain = (0.92f / (1.0f + 0.35f * sqrt3(drive))) * mixerGain;
+        const float prevParam2 = clamp(fxParam2, 0.0f, 1.0f);
+        const float toneRaw = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0.0f, 1.0f);
+        fxParam2 = (toneRaw + 9.0f * prevParam2) * 0.1f;
+
+        const float drivePrev = prevParam1 * (0.45f + 0.55f * prevParam1);
+        const float driveNext = fxParam1 * (0.45f + 0.55f * fxParam1);
+        float gain = (1.0f + 14.0f * drivePrev) * 0.25f;
+        const float dgain = (((1.0f + 14.0f * driveNext) * 0.25f) - gain) * 0.03125f;
+        float finalGain = (0.92f / (1.0f + 0.35f * sqrt3(drivePrev))) * mixerGain;
+        const float dFinalGain = (((0.92f / (1.0f + 0.35f * sqrt3(driveNext))) * mixerGain) - finalGain) * 0.03125f;
 
         // Input allpass disperser shifting harmonic symmetry before folding
-        const float f1 = clamp(0.18f + 0.52f * toneParam - 0.15f * fxParam1, filterWindowMin, filterWindowMax);
-        const float coef1 = (1.0f - f1) / (1.0f + f1);
+        const float f1Prev = clamp(0.18f + 0.52f * prevParam2 - 0.15f * prevParam1, filterWindowMin, filterWindowMax);
+        const float f1Next = clamp(0.18f + 0.52f * fxParam2 - 0.15f * fxParam1, filterWindowMin, filterWindowMax);
+        float coef1 = (1.0f - f1Prev) / (1.0f + f1Prev);
+        const float dcoef1 = (((1.0f - f1Next) / (1.0f + f1Next)) - coef1) * 0.03125f;
 
         // ZDF 2-pole Lowpass controlled by Tone
-        const float g = 0.006f + toneParam * (0.38f + 0.78f * toneParam);
-        const float k = 1.15f - 0.35f * fxParam1;
-        const float a1 = 1.0f / (1.0f + g * (g + k));
-        const float a2 = g * a1;
-        const float a3 = g * a2;
+        float g = 0.006f + prevParam2 * (0.38f + 0.78f * prevParam2);
+        const float gNext = 0.006f + fxParam2 * (0.38f + 0.78f * fxParam2);
+        const float dg = (gNext - g) * 0.03125f;
+        const float kPrev = 1.15f - 0.35f * prevParam1;
+        const float kNext = 1.15f - 0.35f * fxParam1;
+        float a1 = 1.0f / (1.0f + g * (g + kPrev));
+        const float da1 = ((1.0f / (1.0f + gNext * (gNext + kNext))) - a1) * 0.03125f;
 
         float *sp = this->sampleBlock;
         float ic1eqL = v0L, ic2eqL = v1L;
@@ -1963,6 +2114,14 @@ void Voice::fxAfterBlock()
 
         for (int kSample = BLOCK_SIZE; kSample--;)
         {
+            gain += dgain;
+            finalGain += dFinalGain;
+            coef1 += dcoef1;
+            g += dg;
+            a1 += da1;
+            const float a2 = g * a1;
+            const float a3 = g * a2;
+
             // Left
             float inL = *sp;
             _ly1L = coef1 * (_ly1L + inL) - _lx1L;
@@ -2003,23 +2162,32 @@ void Voice::fxAfterBlock()
     case FILTER_WRAP:
     {
         // Anti-Aliased Phase-Wrap Distortion + ZDF Tone Filter ("Wrap": Driv = param1, Tone = param2)
+        const float prevParam1 = clamp(fxParam1, 0.0f, 1.0f);
         float fxParamTmp = clamp(currentTimbre->params_.effect1.param1 + matrixFilterFrequency, 0.0f, 1.0f);
-        fxParam1 = clamp((fxParamTmp + 9.0f * clamp(fxParam1, 0.0f, 1.0f)) * 0.1f, 0.0f, 1.0f);
+        fxParam1 = clamp((fxParamTmp + 9.0f * prevParam1) * 0.1f, 0.0f, 1.0f);
 
-        float toneParam = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0.0f, 1.0f);
+        const float prevParam2 = clamp(fxParam2, 0.0f, 1.0f);
+        const float toneRaw = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0.0f, 1.0f);
+        fxParam2 = (toneRaw + 9.0f * prevParam2) * 0.1f;
+
         // Progressive convex drive: fine control around the +/-1 wrap threshold, deep multi-wrap at high values
-        const float drive = fxParam1 * (0.35f + 0.65f * fxParam1);
-        const float gain = 0.90f + 5.70f * drive;
-        const float wetMix = clamp(fxParam1 * 2.0f, 0.0f, 1.0f);
-        const float dryMix = 1.0f - wetMix;
-        const float finalGain = (0.95f / (1.0f + 0.65f * sqrt3(drive))) * mixerGain;
+        const float drivePrev = prevParam1 * (0.35f + 0.65f * prevParam1);
+        const float driveNext = fxParam1 * (0.35f + 0.65f * fxParam1);
+        float gain = 0.90f + 5.70f * drivePrev;
+        const float dgain = ((0.90f + 5.70f * driveNext) - gain) * 0.03125f;
+        float wetMix = clamp(prevParam1 * 2.0f, 0.0f, 1.0f);
+        const float dWetMix = (clamp(fxParam1 * 2.0f, 0.0f, 1.0f) - wetMix) * 0.03125f;
+        float finalGain = (0.95f / (1.0f + 0.65f * sqrt3(drivePrev))) * mixerGain;
+        const float dFinalGain = (((0.95f / (1.0f + 0.65f * sqrt3(driveNext))) * mixerGain) - finalGain) * 0.03125f;
 
         // ZDF 2-pole Lowpass controlled by Tone
-        const float g = 0.006f + toneParam * (0.20f + 1.20f * toneParam);
-        const float k = 1.25f - 0.30f * drive;
-        const float a1 = 1.0f / (1.0f + g * (g + k));
-        const float a2 = g * a1;
-        const float a3 = g * a2;
+        float g = 0.006f + prevParam2 * (0.20f + 1.20f * prevParam2);
+        const float gNext = 0.006f + fxParam2 * (0.20f + 1.20f * fxParam2);
+        const float dg = (gNext - g) * 0.03125f;
+        const float kPrev = 1.25f - 0.30f * drivePrev;
+        const float kNext = 1.25f - 0.30f * driveNext;
+        float a1 = 1.0f / (1.0f + g * (g + kPrev));
+        const float da1 = ((1.0f / (1.0f + gNext * (gNext + kNext))) - a1) * 0.03125f;
 
         float *sp = this->sampleBlock;
         float ic1eqL = v0L, ic2eqL = v1L;
@@ -2029,6 +2197,15 @@ void Voice::fxAfterBlock()
 
         for (int kSample = BLOCK_SIZE; kSample--;)
         {
+            gain += dgain;
+            wetMix += dWetMix;
+            finalGain += dFinalGain;
+            g += dg;
+            a1 += da1;
+            const float dryMix = 1.0f - wetMix;
+            const float a2 = g * a1;
+            const float a3 = g * a2;
+
             // Left
             float inL = *sp;
             float wrappedL = inL * dryMix + wrapADAA(inL * gain, prevXL, prevFL) * wetMix;
@@ -2152,38 +2329,51 @@ void Voice::fxAfterBlock()
         float fxParamTmp = clamp(currentTimbre->params_.effect1.param1 + matrixFilterFrequency, 0.0f, 1.0f);
         fxParamTmp *= fxParamTmp;
 
-        // Low pass... on the Frequency
-        fxParam1 = clamp((fxParamTmp + 9.0f * fxParam1) * .1f, 0, 1);
+        // Low pass on Frequency & Param2 (eliminates 1.5 kHz block-rate stepping)
+        fxParam1 = clamp((fxParamTmp + 9.0f * prevParam1) * 0.1f, 0.0f, 1.0f);
 
-        float filterParam2 = sqrt3(1 - clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0, 1) * 0.99f);
+        const float prevParam2 = clamp(fxParam2, 0.0f, 1.0f);
+        const float rawParam2 = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0.0f, 1.0f);
+        fxParam2 = clamp((rawParam2 + 9.0f * prevParam2) * 0.1f, 0.0f, 1.0f);
 
         float *sp = this->sampleBlock;
-        float lowL = v0L, highL = 0, bandL = v1L;
-        float lowR = v0R, highR = 0, bandR = v1R;
+        float lowL = v0L, highL = 0.0f, bandL = v1L;
+        float lowR = v0R, highR = 0.0f, bandR = v1R;
         float notch;
 
         const float f0 = (prevParam1 * prevParam1 * prevParam1) * 0.5f;
         const float f1Target = (fxParam1 * fxParam1 * fxParam1) * 0.5f;
         const float df = (f1Target - f0) * 0.03125f;
         float f = f0;
-        const float fb = filterParam2;
-        const float scale = sqrt3(fb);
+
+        float fb = sqrt3(1.0f - prevParam2 * 0.99f);
+        const float fbTarget = sqrt3(1.0f - fxParam2 * 0.99f);
+        const float dfb = (fbTarget - fb) * 0.03125f;
+        float scale = sqrt3(fb);
+        const float dscale = (sqrt3(fbTarget) - scale) * 0.03125f;
 
         const int highBits = 0xFFFFFD4F;
         const int lowBits = ~(highBits);
-
-        const int ll = (int)(fxParam1 * lowBits);
+        float llF = prevParam1 * (float) lowBits;
+        const float dllF = (fxParam1 - prevParam1) * ((float) lowBits * 0.03125f);
         int digitsL, digitsR;
         int lowDigitsL, lowDigitsR;
 
         float _ly1L = v2L, _ly1R = v2R;
         float _lx1L = v3L, _lx1R = v3R;
-        const float f1 = clamp(0.33f + f1Target * 0.47f, filterWindowMin, filterWindowMax);
-        float coef1 = (1.0f - f1) / (1.0f + f1);
+        const float f1Prev = clamp(0.33f + f0 * 0.47f, filterWindowMin, filterWindowMax);
+        const float f1Next = clamp(0.33f + f1Target * 0.47f, filterWindowMin, filterWindowMax);
+        float coef1 = (1.0f - f1Prev) / (1.0f + f1Prev);
+        const float dcoef1 = (((1.0f - f1Next) / (1.0f + f1Next)) - coef1) * 0.03125f;
 
         for (int k = BLOCK_SIZE; k--;)
         {
             f += df;
+            fb += dfb;
+            scale += dscale;
+            coef1 += dcoef1;
+            llF += dllF;
+            const int ll = (int) llF;
 
             // LEFT
             lowL = lowL + f * bandL;
@@ -2196,7 +2386,7 @@ void Voice::fxAfterBlock()
             bandL = SHORT2FLOAT * (float)((digitsL & highBits) ^ ((lowDigitsL ^ ll) & 0x1FFF));
 
             lowL = lowL + f * bandL;
-            highL = scale * (notch)-lowL - fb * bandL;
+            highL = scale * (notch) - lowL - fb * bandL;
             bandL = f * highL + bandL;
 
             _ly1L = coef1 * (_ly1L + notch) - _lx1L; // allpass
@@ -2215,7 +2405,7 @@ void Voice::fxAfterBlock()
             bandR = SHORT2FLOAT * (float)((digitsR & highBits) ^ ((lowDigitsR ^ ll) & 0x1FFF));
 
             lowR = lowR + f * bandR;
-            highR = scale * (notch)-lowR - fb * bandR;
+            highR = scale * (notch) - lowR - fb * bandR;
             bandR = f * highR + bandR;
 
             _ly1R = coef1 * (_ly1R + notch) - _lx1R; // allpass
@@ -2241,27 +2431,32 @@ void Voice::fxAfterBlock()
         float fxParamTmp = clamp(currentTimbre->params_.effect1.param1 + matrixFilterFrequency, 0.0f, 1.0f);
         fxParamTmp *= fxParamTmp;
 
-        // Low pass... on the Frequency
-        fxParam1 = clamp((fxParamTmp + 9.0f * fxParam1) * .1f, 0, 1);
+        // Low pass on Frequency & Param2 (eliminates 1.5 kHz block-rate stepping)
+        fxParam1 = clamp((fxParamTmp + 9.0f * prevParam1) * 0.1f, 0.0f, 1.0f);
 
-        float filterParam2 = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0, 1);
+        const float prevParam2 = clamp(fxParam2, 0.0f, 1.0f);
+        const float filterParam2 = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0.0f, 1.0f);
+        fxParam2 = clamp((filterParam2 + 9.0f * prevParam2) * 0.1f, 0.0f, 1.0f);
 
         float *sp = this->sampleBlock;
-        float lowL = v0L, highL = 0, bandL = v1L;
-        float lowR = v0R, highR = 0, bandR = v1R;
+        float lowL = v0L, highL = 0.0f, bandL = v1L;
+        float lowR = v0R, highR = 0.0f, bandR = v1R;
         float notch;
 
         const float f0 = (prevParam1 * prevParam1 * prevParam1) * 0.5f;
         const float f1Target = (fxParam1 * fxParam1 * fxParam1) * 0.5f;
         const float df = (f1Target - f0) * 0.03125f;
         float f = f0;
-        const float fb = filterParam2;
-        const float scale = sqrt3(fb);
+
+        float fb = prevParam2;
+        const float dfb = (fxParam2 - prevParam2) * 0.03125f;
+        float scale = sqrt3(prevParam2);
+        const float dscale = (sqrt3(fxParam2) - scale) * 0.03125f;
 
         const int highBits = 0xFFFFFFAF;
         const int lowBits = ~(highBits);
-
-        const int ll = fxParam1 * lowBits;
+        float llF = prevParam1 * (float) lowBits;
+        const float dllF = (fxParam1 - prevParam1) * ((float) lowBits * 0.03125f);
         int digitsL, digitsR;
         int lowDigitsL, lowDigitsR;
 
@@ -2269,16 +2464,28 @@ void Voice::fxAfterBlock()
         float _lx1L = v3L, _lx1R = v3R;
         float _ly2L = v4L, _ly2R = v4R;
         float _lx2L = v5L, _lx2R = v5R;
-        const float f1 = clamp(0.57f - fxParam1 * 0.33f, filterWindowMin, filterWindowMax);
-        float coef1 = (1.0f - f1) / (1.0f + f1);
-        const float f2 = clamp(0.50f - fxParam1 * 0.39f, filterWindowMin, filterWindowMax);
-        float coef2 = (1.0f - f2) / (1.0f + f2);
+
+        const float f1Prev = clamp(0.57f - prevParam1 * 0.33f, filterWindowMin, filterWindowMax);
+        const float f1Next = clamp(0.57f - fxParam1 * 0.33f, filterWindowMin, filterWindowMax);
+        float coef1 = (1.0f - f1Prev) / (1.0f + f1Prev);
+        const float dcoef1 = (((1.0f - f1Next) / (1.0f + f1Next)) - coef1) * 0.03125f;
+
+        const float f2Prev = clamp(0.50f - prevParam1 * 0.39f, filterWindowMin, filterWindowMax);
+        const float f2Next = clamp(0.50f - fxParam1 * 0.39f, filterWindowMin, filterWindowMax);
+        float coef2 = (1.0f - f2Prev) / (1.0f + f2Prev);
+        const float dcoef2 = (((1.0f - f2Next) / (1.0f + f2Next)) - coef2) * 0.03125f;
 
         const float r = 0.9940f;
 
         for (int k = BLOCK_SIZE; k--;)
         {
             f += df;
+            fb += dfb;
+            scale += dscale;
+            coef1 += dcoef1;
+            coef2 += dcoef2;
+            llF += dllF;
+            const int ll = (int) llF;
 
             // LEFT
             *sp = _ly2L + ((-_ly2L + *sp) * r);
@@ -2338,6 +2545,7 @@ void Voice::fxAfterBlock()
     break;
     case FILTER_LPXOR:
     {
+        const float prevParam1 = clamp(fxParam1, 0.0f, 1.0f);
         float fxParamTmp = clamp(currentTimbre->params_.effect1.param1 + matrixFilterFrequency, 0.0f, 1.0f);
         fxParamTmp *= fxParamTmp;
 
@@ -2347,22 +2555,26 @@ void Voice::fxAfterBlock()
             fxParam1 += ((random & 1) * 0.007874015748031f);
         }
 
-        // Low pass... on the Frequency
-        fxParam1 = clamp((fxParamTmp + 9.0f * fxParam1) * .1f, 0, 1);
+        // Low pass on Frequency & Param2 (eliminates 1.5 kHz block-rate stepping)
+        fxParam1 = clamp((fxParamTmp + 9.0f * fxParam1) * 0.1f, 0.0f, 1.0f);
 
-        float filterParam2 = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0, 1);
+        const float prevParam2 = clamp(fxParam2, 0.0f, 1.0f);
+        const float filterParam2 = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0.0f, 1.0f);
+        fxParam2 = clamp((filterParam2 + 9.0f * prevParam2) * 0.1f, 0.0f, 1.0f);
 
-        const float a = 1.f - fxParam1;
-        const float a2f = a * SHORT2FLOAT;
-        const float b = 1.f - a;
+        float b = prevParam1;
+        const float db = (fxParam1 - prevParam1) * 0.03125f;
+        float a2f = (1.0f - prevParam1) * SHORT2FLOAT;
+        const float da2f = -db * SHORT2FLOAT;
 
         float *sp = this->sampleBlock;
         float localv0L = v0L;
         float localv0R = v0R;
         float digitized;
 
-        float drive = (filterParam2 * filterParam2);
-        float gain = (1 + 2 * drive);
+        float gain = 1.0f + 2.0f * (prevParam2 * prevParam2);
+        const float gainNext = 1.0f + 2.0f * (fxParam2 * fxParam2);
+        const float dgain = (gainNext - gain) * 0.03125f;
 
         int digitsAL, digitsBL, digitsAR, digitsBR;
         digitsAL = digitsBL = digitsAR = digitsBR = 0;
@@ -2373,13 +2585,20 @@ void Voice::fxAfterBlock()
         float _lx1L = v3L, _lx1R = v3R;
         float prevX4L = v4L, prevX4R = v4R;
         float prevFL = foldADAA1_F(prevX4L), prevFR = foldADAA1_F(prevX4R);
-        const float f1 = clamp(0.27f + fxParam1 * 0.2f, filterWindowMin, filterWindowMax);
-        float coef1 = (1.0f - f1) / (1.0f + f1);
+        const float f1Prev = clamp(0.27f + prevParam1 * 0.2f, filterWindowMin, filterWindowMax);
+        const float f1Next = clamp(0.27f + fxParam1 * 0.2f, filterWindowMin, filterWindowMax);
+        float coef1 = (1.0f - f1Prev) / (1.0f + f1Prev);
+        const float dcoef1 = (((1.0f - f1Next) / (1.0f + f1Next)) - coef1) * 0.03125f;
 
         const float r = 0.9940f;
 
         for (int k = BLOCK_SIZE; k--;)
         {
+            b += db;
+            a2f += da2f;
+            gain += dgain;
+            coef1 += dcoef1;
+
             // Left voice
             *sp = _ly1L + ((-_ly1L + *sp) * r);
 
@@ -2419,6 +2638,7 @@ void Voice::fxAfterBlock()
     break;
     case FILTER_LPXOR2:
     {
+        const float prevParam1 = clamp(fxParam1, 0.0f, 1.0f);
         float fxParamTmp = clamp(currentTimbre->params_.effect1.param1 + matrixFilterFrequency, 0.0f, 1.0f);
         fxParamTmp *= fxParamTmp;
 
@@ -2428,21 +2648,26 @@ void Voice::fxAfterBlock()
             fxParam1 += ((random & 1) * 0.007874015748031f);
         }
 
-        // Low pass... on the Frequency
-        fxParam1 = clamp((fxParamTmp + 9.0f * fxParam1) * .1f, 0, 1);
-        float filterParam2 = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0, 1);
+        // Low pass on Frequency & Param2 (eliminates 1.5 kHz block-rate stepping)
+        fxParam1 = clamp((fxParamTmp + 9.0f * fxParam1) * 0.1f, 0.0f, 1.0f);
 
-        const float a = 1.f - fxParam1;
-        const float a2f = a * SHORT2FLOAT;
-        const float b = 1.f - a;
+        const float prevParam2 = clamp(fxParam2, 0.0f, 1.0f);
+        const float filterParam2 = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0.0f, 1.0f);
+        fxParam2 = clamp((filterParam2 + 9.0f * prevParam2) * 0.1f, 0.0f, 1.0f);
+
+        float b = prevParam1;
+        const float db = (fxParam1 - prevParam1) * 0.03125f;
+        float a2f = (1.0f - prevParam1) * SHORT2FLOAT;
+        const float da2f = -db * SHORT2FLOAT;
 
         float *sp = this->sampleBlock;
         float localv0L = v0L;
         float localv0R = v0R;
         float digitized;
 
-        float drive = (filterParam2 * filterParam2);
-        float gain = (1 + 8 * (drive)) * 0.25f;
+        float gain = (1.0f + 8.0f * (prevParam2 * prevParam2)) * 0.25f;
+        const float gainNext = (1.0f + 8.0f * (fxParam2 * fxParam2)) * 0.25f;
+        const float dgain = (gainNext - gain) * 0.03125f;
 
         int digitsAL, digitsBL, digitsAR, digitsBR;
         digitsAL = digitsBL = digitsAR = digitsBR = 0;
@@ -2453,13 +2678,20 @@ void Voice::fxAfterBlock()
         float _lx1L = v3L, _lx1R = v3R;
         float prevX4L = v4L, prevX4R = v4R;
         float prevFL = foldADAA1_F(prevX4L), prevFR = foldADAA1_F(prevX4R);
-        const float f1 = clamp(0.27f + fxParam1 * 0.2f, filterWindowMin, filterWindowMax);
-        float coef1 = (1.0f - f1) / (1.0f + f1);
+        const float f1Prev = clamp(0.27f + prevParam1 * 0.2f, filterWindowMin, filterWindowMax);
+        const float f1Next = clamp(0.27f + fxParam1 * 0.2f, filterWindowMin, filterWindowMax);
+        float coef1 = (1.0f - f1Prev) / (1.0f + f1Prev);
+        const float dcoef1 = (((1.0f - f1Next) / (1.0f + f1Next)) - coef1) * 0.03125f;
 
         const float r = 0.9940f;
 
         for (int k = BLOCK_SIZE; k--;)
         {
+            b += db;
+            a2f += da2f;
+            gain += dgain;
+            coef1 += dcoef1;
+
             // Left voice
             *sp = _ly1L + ((-_ly1L + *sp) * r);
 
@@ -4339,22 +4571,34 @@ void Voice::fxAfterBlock()
     case FILTER_CRUSH2:
     {
         // Dual-Clock Polyrhythmic S&H Decimator + Resonant ZDF Reconstruction Filter ("Alkx": Smp1 = param1, Smp2 = param2)
+        const float prevParam1 = clamp(fxParam1, 0.0f, 1.0f);
         float fxParamTmp = clamp(currentTimbre->params_.effect1.param1 + matrixFilterFrequency, 0.0f, 1.0f);
         fxParamTmp *= fxParamTmp;
-        fxParam1 = clamp((fxParamTmp + 9.0f * clamp(fxParam1, 0.0f, 1.0f)) * 0.1f, 0.0f, 1.0f);
-        float filterParam2 = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0.0f, 1.0f);
+        fxParam1 = clamp((fxParamTmp + 9.0f * prevParam1) * 0.1f, 0.0f, 1.0f);
 
-        const float b1inc = 0.008f + fxParam1 * fxParam1 * 0.992f;
-        const float b2inc = 0.008f + filterParam2 * filterParam2 * 0.94f + b1inc * 0.05f;
-        const float sat = 1.25f + fxParam1 * 0.35f;
+        const float prevParam2 = clamp(fxParam2, 0.0f, 1.0f);
+        const float filterParam2 = clamp(matrixFilterParam2 + currentTimbre->params_.effect1.param2, 0.0f, 1.0f);
+        fxParam2 = clamp((filterParam2 + 9.0f * prevParam2) * 0.1f, 0.0f, 1.0f);
+
+        float b1inc = 0.008f + prevParam1 * prevParam1 * 0.992f;
+        const float b1Next = 0.008f + fxParam1 * fxParam1 * 0.992f;
+        const float db1inc = (b1Next - b1inc) * 0.03125f;
+        float b2inc = 0.008f + prevParam2 * prevParam2 * 0.94f + b1inc * 0.05f;
+        const float b2Next = 0.008f + fxParam2 * fxParam2 * 0.94f + b1Next * 0.05f;
+        const float db2inc = (b2Next - b2inc) * 0.03125f;
+        float sat = 1.25f + prevParam1 * 0.35f;
+        const float dsat = ((1.25f + fxParam1 * 0.35f) - sat) * 0.03125f;
 
         // Resonant ZDF 2-pole DAC reconstruction filter tracking Smp1 & Smp2
-        const float cutoff = 0.30f + 0.45f * fxParam1 + 0.25f * filterParam2;
-        const float g = 0.025f + cutoff * (0.22f + 0.85f * cutoff);
-        const float k = 1.05f - 0.35f * (1.0f - fxParam1);
-        const float a1 = 1.0f / (1.0f + g * (g + k));
-        const float a2 = g * a1;
-        const float a3 = g * a2;
+        const float cutPrev = 0.30f + 0.45f * prevParam1 + 0.25f * prevParam2;
+        const float cutNext = 0.30f + 0.45f * fxParam1 + 0.25f * fxParam2;
+        float g = 0.025f + cutPrev * (0.22f + 0.85f * cutPrev);
+        const float gNext = 0.025f + cutNext * (0.22f + 0.85f * cutNext);
+        const float dg = (gNext - g) * 0.03125f;
+        const float kPrev = 1.05f - 0.35f * (1.0f - prevParam1);
+        const float kNext = 1.05f - 0.35f * (1.0f - fxParam1);
+        float a1 = 1.0f / (1.0f + g * (g + kPrev));
+        const float da1 = ((1.0f / (1.0f + gNext * (gNext + kNext))) - a1) * 0.03125f;
 
         float *sp = this->sampleBlock;
         float phase1 = v8L;
@@ -4368,6 +4612,14 @@ void Voice::fxAfterBlock()
 
         for (int kSample = BLOCK_SIZE; kSample--;)
         {
+            b1inc += db1inc;
+            b2inc += db2inc;
+            sat += dsat;
+            g += dg;
+            a1 += da1;
+            const float a2 = g * a1;
+            const float a3 = g * a2;
+
             float rawL = *sp;
             float rawR = *(sp + 1);
 
