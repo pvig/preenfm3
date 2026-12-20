@@ -263,13 +263,13 @@ void FMDisplaySequencer::refreshStepSequencerByStep(int instrument, int &refresh
             break;
         case 13: {
             for (int m = 0; m < 4; m++) {
-                tft_->fillArea(X_START_STEP, Y_START_STEP + m * Y_HEIGHT - 15, 194, 4, COLOR_BLACK);
+                tft_->fillArea(X_START_STEP, Y_START_STEP + m * Y_HEIGHT - 17, 194, 3, COLOR_BLACK);
             }
             int x = X_START_STEP + (stepCursor_ % 64) * 3 + 1;
             int y = Y_START_STEP + (stepCursor_ / 64) * Y_HEIGHT;
             int maxInRow = 64 - (stepCursor_ % 64);
             int drawLen = (stepSize_ < maxInRow) ? stepSize_ : maxInRow;
-            tft_->fillArea(x, y - 15, drawLen * 3, 4, COLOR_YELLOW);
+            tft_->fillArea(x, y - 17, drawLen * 3, 3, COLOR_YELLOW);
 
             // Enc 1 (col 1 = x 6): Curs & Enc 2 (col 2 = x 86): Sz
             tft_->fillArea(6, Y_START_SEQ + 18, 158, 12, COLOR_BLACK);

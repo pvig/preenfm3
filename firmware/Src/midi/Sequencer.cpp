@@ -604,6 +604,7 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
 
     current16bitTimer_ = counter;
 
+    uint32_t prevAbsTick = seqExtra.absTick;
     if (likely(previousCurrent16bitTimer_ == current16bitTimer_)) {
         return;
     } else {
@@ -618,6 +619,14 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
         advancePolymetricTick(deltaTicks);
     }
 
+    // Scene quantized sync follows the speed-divided musical clock (absTick: 256=beat, 1024=bar)
+    if (unlikely(seqExtra.pendingScene < SEQ_SCENE_COUNT)) {
+        if ((seqExtra.sceneSyncMode == 1u && (seqExtra.absTick >> 8) != (prevAbsTick >> 8))
+                || (seqExtra.sceneSyncMode == 2u && (seqExtra.absTick >> 10) != (prevAbsTick >> 10))) {
+            applySceneNow(seqExtra.pendingScene);
+        }
+    }
+
     if ((current16bitTimer_ & 0x300) != lastBeat_) {
         lastBeat_ = current16bitTimer_ & 0x300;
         if (unlikely(seqExtra.resyncPending == 2u && lastBeat_ == 0u)) {
@@ -628,11 +637,6 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
             songPosition_ = 0;
             midiTickCounter_ = 0.0f;
             current16bitTimer_ = 0;
-        }
-        if (unlikely(seqExtra.pendingScene < SEQ_SCENE_COUNT)) {
-            if (seqExtra.sceneSyncMode == 1u || (seqExtra.sceneSyncMode == 2u && lastBeat_ == 0u)) {
-                applySceneNow(seqExtra.pendingScene);
-            }
         }
         displaySequencer_->displayBeat();
         HAL_GPIO_WritePin(LED_CONTROL_GPIO_Port, LED_CONTROL_Pin, GPIO_PIN_SET);

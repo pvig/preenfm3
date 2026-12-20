@@ -88,7 +88,8 @@ enum {
 
 enum {
     POLY_STANDARD = 0, // Standard loop lengths + harmonic NDiv
-    POLY_ENO      = 1  // Coprime prime loop lengths (7/11/13/15) + staggered NDiv
+    POLY_ENO      = 1, // Coprime prime loop lengths (7/11/13/15) + staggered NDiv
+    POLY_GROOVE   = 2  // Dedicated Drums/Percussion kit (Kick/Snare/Hat/Perc + Harm:Off)
 };
 
 struct SceneArcRecipe {
@@ -281,6 +282,24 @@ static const SceneArcRecipe sceneArcRecipes[] = {
                { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
                { ARP_OFF(), ARP_OFF(), ARP_OFF() } }
         }
+    },
+    // 11. Groove — Dedicated Drum/Percussion Kit (Intro / Groove / Peak / Break)
+    {
+        "Groove", SEQ_GEN_STYLE_PERC, 0, HARM_MARKOV, CP_CLOSE, POLY_GROOVE,
+        {
+            {  0, SC_MIN,    0,  82, SPD_X1, 52, 0x02, // Intro: T2 (Snare) muted
+               { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  0, SC_MIN,    0, 100, SPD_X1, 54, 0x00, // Groove: full beat
+               { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  0, SC_DOR,    0, 120, SPD_X1, 56, 0x00, // Peak: accented + swing
+               { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  0, SC_PHR,    0,  70, SPD_X1, 52, 0x01, // Break: T1 (Kick) muted
+               { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } }
+        }
     }
 };
 
@@ -356,6 +375,7 @@ struct SeqGenRamState {
     uint8_t      undoStepActivated[NUMBER_OF_TIMBRES];
     uint8_t      undoNoteDiv[NUMBER_OF_TIMBRES];
     uint8_t      undoNoteSteps[NUMBER_OF_TIMBRES];
+    uint8_t      undoHarmFollow[NUMBER_OF_TIMBRES];
     uint8_t      anchorValidMask;                    // 6-bit mask of tracks with valid anchor
     uint16_t     uniqueCounter;
     uint32_t     rngState;
@@ -532,6 +552,7 @@ static void saveUndoTracks(Sequencer *seq, uint8_t trackMask) {
             seqGen.undoStepActivated[t] = seq->isStepActivated(t) ? 1u : 0u;
             seqGen.undoNoteDiv[t] = seq->getNoteClockDiv(t);
             seqGen.undoNoteSteps[t] = seq->getNoteSteps(t);
+            seqGen.undoHarmFollow[t] = seq->isTrackHarmFollow(t) ? 1u : 0u;
         }
     }
     seqGen.undoValid = 1u;
@@ -1014,9 +1035,6 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
                 notes[0] = scale[idx];
                 vel = (uint8_t) (((s & 3u) == 0u ? 105u : 78u) + seqGenRandRange(16u));
                 gateSub = 3u;
-                if (spice >= 70u && inTurnaround && seqGenRandRange(100u) < 35u) {
-                    doRatchet = true;
-                }
                 break;
             }
             case SEQ_GEN_STYLE_AIRY: {
@@ -1043,16 +1061,14 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
                 vel = accent ? (uint8_t) (116u + seqGenRandRange(11u)) : (uint8_t) (64u + seqGenRandRange(20u));
                 bool slide = (seqGenRandRange(100u) < (uint32_t) (20u + spice / 2u));
                 gateSub = slide ? 4u : 2u;
-                if (spice >= 70u && inTurnaround && accent && seqGenRandRange(100u) < 40u) {
-                    doRatchet = true;
-                }
                 break;
             }
             case SEQ_GEN_STYLE_PERC: {
+                seq->setTrackHarmFollow(track, false);
                 notes[0] = (uint8_t) (48u + ((s & 3u) == 0u ? 0u : (seqGenRandRange(3u) * 2u)));
-                vel = ((s & 3u) == 0u) ? (uint8_t) (112u + seqGenRandRange(15u)) : (uint8_t) (42u + seqGenRandRange(58u));
+                vel = ((s & 3u) == 0u) ? (uint8_t) (112u + seqGenRandRange(15u)) : (uint8_t) (38u + seqGenRandRange(56u));
                 gateSub = 2u;
-                if (spice >= 70u && (inTurnaround || (s & 7u) == 7u) && seqGenRandRange(100u) < 40u) {
+                if (spice >= 50u && inTurnaround && seqGenRandRange(100u) < 40u) {
                     doRatchet = true;
                 }
                 break;
@@ -1072,9 +1088,6 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
                     gateSub = (uint16_t) ((1u + holdSteps) * 4u); // lyrical sustained notes (8th / dotted-8th)
                 } else {
                     gateSub = (freeAfter >= 1u) ? 4u : 3u;
-                }
-                if (spice >= 70u && inTurnaround && seqGenRandRange(100u) < 30u) {
-                    doRatchet = true;
                 }
                 break;
             }
@@ -1548,6 +1561,84 @@ static void generateRoleSupportTrack(Sequencer *seq, uint8_t track, bool highLay
     refreshTrackStepActivated(seq, track);
 }
 
+// Dedicated Drum / Percussion role generator (0=Kick, 1=Snare, 2=HiHat, 3=Perc)
+// Automatically sets Harm:Off so percussion stays tuned across Scene transpositions.
+static void generateDrumRoleTrack(Sequencer *seq, uint8_t track, uint8_t drumRole, uint8_t density, uint8_t spice) {
+    if (seq == 0 || track >= NUMBER_OF_TIMBRES) return;
+    seq->setTrackHarmFollow(track, false);
+    seq->setNoteClockDiv(track, 1u);
+
+    uint8_t steps = seq->getNoteSteps(track);
+    uint16_t limitSub = (uint16_t) steps * 4u;
+    if (limitSub > 256u) limitSub = 256u;
+
+    StepSeqValue *buf = seq->stepGetSequence(track);
+    clearTrackSteps(seq, track);
+
+    for (uint8_t s = 0; s < steps; ++s) {
+        uint8_t beatPos = s & 15u;
+        bool inFill = (steps >= 8u && s >= (uint8_t) (steps - 2u));
+        uint8_t note = 48u;
+        uint8_t vel = 0u;
+        bool doRatchet = false;
+
+        if (drumRole == 0u) {
+            // Kick: strong 4-on-the-floor or broken groove + syncopated 16th pickups
+            note = 36u;
+            if (beatPos == 0u || beatPos == 8u) {
+                vel = (uint8_t) (116u + seqGenRandRange(11u));
+            } else if ((beatPos == 4u || beatPos == 12u) && density >= 55u) {
+                vel = (uint8_t) (108u + seqGenRandRange(14u));
+            } else if ((beatPos == 6u || beatPos == 10u || beatPos == 14u) && seqGenRandRange(100u) < (uint32_t) (density / 2u)) {
+                vel = (uint8_t) (86u + seqGenRandRange(24u));
+            }
+        } else if (drumRole == 1u) {
+            // Snare / Clap: backbeat 2 & 4 + subtle ghost notes + fill ratchet
+            note = 48u;
+            if (beatPos == 4u || beatPos == 12u) {
+                vel = (uint8_t) (112u + seqGenRandRange(15u));
+            } else if ((beatPos == 7u || beatPos == 9u || beatPos == 15u) && density >= 45u && seqGenRandRange(100u) < (uint32_t) (30u + spice / 3u)) {
+                vel = (uint8_t) (36u + seqGenRandRange(22u)); // Ghost note
+            }
+            if (inFill && spice >= 50u && seqGenRandRange(100u) < 45u) {
+                vel = (uint8_t) (92u + seqGenRandRange(28u));
+                doRatchet = true;
+            }
+        } else if (drumRole == 2u) {
+            // Hi-Hat: 8th or 16th pulse with open/closed accent dynamics + roll ratchets
+            note = 60u;
+            if ((beatPos & 1u) == 0u) {
+                bool offbeat = ((beatPos & 3u) == 2u);
+                vel = offbeat ? (uint8_t) (96u + seqGenRandRange(22u)) : (uint8_t) (62u + seqGenRandRange(20u));
+            } else if (density >= 50u && seqGenRandRange(100u) < (uint32_t) (density - 10u)) {
+                vel = (uint8_t) (42u + seqGenRandRange(28u));
+            }
+            if (inFill && spice >= 60u && seqGenRandRange(100u) < 50u) {
+                vel = (uint8_t) (95u + seqGenRandRange(25u));
+                doRatchet = true;
+            }
+        } else {
+            // Perc / Rim / Tom: syncopated Euclidean hits + wide dynamics + rare fill ratchet
+            note = (uint8_t) (52u + (seqGenRandRange(3u) * 2u));
+            if (((s * 5u) % 16u) < 5u && seqGenRandRange(100u) < (uint32_t) (35u + density / 2u)) {
+                vel = (uint8_t) (48u + seqGenRandRange(70u));
+                if (inFill && spice >= 60u && seqGenRandRange(100u) < 40u) {
+                    doRatchet = true;
+                }
+            }
+        }
+
+        if (vel > 0u) {
+            if (doRatchet) {
+                writeRatchetEvent(buf, (uint16_t) s * 4u, limitSub, vel, note);
+            } else {
+                writeStepEvent(buf, (uint16_t) s * 4u, 2u, limitSub, vel, &note, 1u);
+            }
+        }
+    }
+    refreshTrackStepActivated(seq, track);
+}
+
 // Orchestrates all active timbres grouped by MIDI channel (shared-channel Voice Roles + solo tracks)
 static void orchestrateActiveTracks(Sequencer *seq, bool sceneMode, uint8_t sceneBaseStyle) {
     bool anyActive = false;
@@ -1704,6 +1795,26 @@ void seqGenActionGen(Sequencer *seq) {
             seqGen.activeCpMode = (uint8_t) seqGenRandRange(4u);
             seqGen.activePolyMode = POLY_STANDARD;
         }
+        // In Groove mode, build a dedicated Kick / Snare / Hat / Perc kit (+ Bass/Chord on tracks 5..6)
+        if (seqGen.activePolyMode == POLY_GROOVE) {
+            uint8_t drumSlot = 0u;
+            for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+                if (!seq->isTimbreActive(t) && drumSlot > 0u) continue;
+                if (drumSlot < 4u) {
+                    generateDrumRoleTrack(seq, t, drumSlot, seqGen.density, seqGen.spice);
+                } else {
+                    uint8_t st = (drumSlot == 4u) ? SEQ_GEN_STYLE_BASS : SEQ_GEN_STYLE_CHORD;
+                    seq->setTrackHarmFollow(t, true);
+                    applyMusicalClockDiv(seq, t, st, true);
+                    generateSingleTrack(seq, t, st, seqGen.density, seqGen.spice);
+                }
+                saveAnchorTrack(seq, t);
+                drumSlot++;
+            }
+            applySceneArcRecipe(seq, seqGen.sceneStyle, seqGen.spice);
+            setLastActionMsg("Kit: ", seqGenGetStyleLabel());
+            return;
+        }
         // In EnoPoly mode, assign coprime prime loop lengths (7/11/13/15/9/17) & staggered NDivs
         if (seqGen.activePolyMode == POLY_ENO) {
             static const uint8_t enoSteps[NUMBER_OF_TIMBRES] = { 12u, 7u, 11u, 13u, 15u, 9u };
@@ -1809,6 +1920,9 @@ void seqGenActionUndo(Sequencer *seq) {
                     seq->setNoteSteps(t, seqGen.undoNoteSteps[t]);
                 }
                 seqGen.undoNoteSteps[t] = curSteps;
+                uint8_t curHarm = seq->isTrackHarmFollow(t) ? 1u : 0u;
+                seq->setTrackHarmFollow(t, seqGen.undoHarmFollow[t] != 0u);
+                seqGen.undoHarmFollow[t] = curHarm;
                 refreshTrackStepActivated(seq, t);
             }
         }

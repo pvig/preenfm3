@@ -306,12 +306,69 @@ void FMDisplayMenu::encoderTurned(int currentTimbre, int encoder, int ticks) {
             Sequencer *seq = storage_->getSequenceBank()->getSequencer();
             bool prevScenesOnly = seqGenIsTargetScenesOnly();
             if (seqGenChangeParam(seq, encoder, ticks)) {
-                if (encoder == 0 && prevScenesOnly != seqGenIsTargetScenesOnly()) {
-                    bool scenesOnly = seqGenIsTargetScenesOnly();
-                    tft_->drawSimpleButton("Note", 270, 29, 2, scenesOnly ? COLOR_DARK_GRAY : COLOR_WHITE, COLOR_DARK_RED);
-                    tft_->drawSimpleButton("Rhtm", 270, 29, 3, scenesOnly ? COLOR_DARK_GRAY : COLOR_WHITE, COLOR_DARK_RED);
+                bool scenesOnly = seqGenIsTargetScenesOnly();
+                bool sceneMode = seqGenIsTargetSceneMode();
+                tft_->setCharBackgroundColor(COLOR_BLACK);
+
+                if (encoder == 0) {
+                    if (prevScenesOnly != scenesOnly) {
+                        tft_->drawSimpleButton("Note", 270, 29, 2, scenesOnly ? COLOR_DARK_GRAY : COLOR_WHITE, COLOR_DARK_RED);
+                        tft_->drawSimpleButton("Rhtm", 270, 29, 3, scenesOnly ? COLOR_DARK_GRAY : COLOR_WHITE, COLOR_DARK_RED);
+                    }
+                    if (tft_->getNumberOfPendingActions() < 44) {
+                        synthState_->propagateNewMenuSelect();
+                    } else {
+                        // Fast spin guard: update only Target + Style/Arc cells (~16 actions)
+                        char buf[12];
+                        tft_->fillArea(12, 152, 154, 22, COLOR_BLACK);
+                        tft_->setCharColor(COLOR_YELLOW);
+                        tft_->setCursorInPixel(12, 152);
+                        tft_->print(seqGenGetTargetLabel(buf));
+                        tft_->setCharColor(sceneMode ? COLOR_CYAN : COLOR_WHITE);
+                        tft_->setCursorInPixel(90, 152);
+                        tft_->print(seqGenGetStyleLabel());
+                    }
+                } else if (encoder == 1) {
+                    tft_->fillArea(90, 152, 76, 22, COLOR_BLACK);
+                    tft_->setCharColor(sceneMode ? COLOR_CYAN : COLOR_WHITE);
+                    tft_->setCursorInPixel(90, 152);
+                    tft_->print(seqGenGetStyleLabel());
+                } else if (encoder == 2) {
+                    tft_->fillArea(168, 152, 68, 22, COLOR_BLACK);
+                    tft_->setCharColor(scenesOnly ? COLOR_DARK_GRAY : COLOR_WHITE);
+                    tft_->setCursorInPixel(168, 152);
+                    tft_->print((int) seqGenGetDensity());
+                    tft_->print('%');
+                } else if (encoder == 3) {
+                    tft_->fillArea(12, 204, 76, 22, COLOR_BLACK);
+                    tft_->setCharColor(COLOR_GOLD);
+                    tft_->setCursorInPixel(12, 204);
+                    tft_->print((int) seqGenGetMutPct());
+                    tft_->print('%');
+                } else if (encoder == 4) {
+                    tft_->fillArea(90, 204, 76, 22, COLOR_BLACK);
+                    tft_->setCharColor(COLOR_WHITE);
+                    tft_->setCursorInPixel(90, 204);
+                    tft_->print((int) seqGenGetSpice());
+                    tft_->print('%');
+                } else if (encoder == 5) {
+                    const char *evoLbl = seqGenGetEvolveLabel();
+                    TFT_COLOR evoCol = scenesOnly ? COLOR_DARK_GRAY
+                                     : ((evoLbl[0] == 'O' && evoLbl[1] == 'f') ? COLOR_GRAY : COLOR_CYAN);
+                    tft_->fillArea(168, 204, 68, 22, COLOR_BLACK);
+                    tft_->setCharColor(evoCol);
+                    tft_->setCursorInPixel(168, 204);
+                    tft_->print(evoLbl);
+
+                    uint16_t hdrY = (uint16_t) (menuStateRow_ * TFT_BIG_CHAR_HEIGHT);
+                    const char *badge = seqGenGetStatusBadge(seq);
+                    TFT_COLOR badgeCol = (badge[0] == 'E' && badge[1] == 'V') ? COLOR_CYAN
+                                       : ((badge[0] == 'E') ? COLOR_GRAY : COLOR_YELLOW);
+                    tft_->fillArea(174, hdrY, 64, TFT_BIG_CHAR_HEIGHT, COLOR_BLACK);
+                    tft_->setCharColor(badgeCol);
+                    tft_->setCursorInPixel(176, hdrY);
+                    tft_->print(badge);
                 }
-                synthState_->propagateNewMenuSelect();
             }
             return;
         }
