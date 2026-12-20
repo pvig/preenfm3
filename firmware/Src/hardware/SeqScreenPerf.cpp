@@ -81,7 +81,7 @@ static void drawTrackValHarm(TftDisplay *tft, Sequencer *seq, int instrument) {
     tft->setCharBackgroundColor(COLOR_BLACK);
     tft->setCursorInPixel(X_TRK_C2, Y_TRK_R2V);
     if (mode == SEQ_HARM_CHORD) {
-        tft->setCharColor(COLOR_GOLD);
+        tft->setCharColor((seq->getHarmonicGrid().valid != 0u) ? COLOR_GOLD : COLOR_GRAY);
         tft->print("Chd");
     } else if (mode == SEQ_HARM_SCALE) {
         tft->setCharColor(COLOR_CYAN);

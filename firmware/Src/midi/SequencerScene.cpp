@@ -96,50 +96,69 @@ bool Sequencer::captureHarmonicGridFromTrack(uint8_t track) {
     grid.slotRealSteps = (cycleReal >= 16u) ? (uint16_t) (cycleReal / 4u) : 4u;
     if (grid.slotRealSteps < 4u) grid.slotRealSteps = 4u;
 
-    uint8_t found = 0u;
-    for (uint16_t i = 0u; i < limitSub && found < 4u; i += 4u) {
-        if (i > 0u && buf[i].unique != 0u && buf[i].unique == buf[i - 1u].unique) {
-            continue;
-        }
-        uint8_t v3 = buf[i].values[3];
-        if (buf[i].values[2] == 0u || v3 == 0u || v3 >= SEQ_STEP_SUB_BASE) {
-            continue;
-        }
-        SeqHarmonicSlot &sl = grid.slots[found];
-        sl.noteCount = 0u;
-        uint8_t lowest = 127u;
-        for (uint8_t n = 0u; n < 5u && sl.noteCount < 4u; ++n) {
-            uint8_t p = buf[i].values[3u + n];
-            if (p > 0u && p < SEQ_STEP_SUB_BASE) {
-                sl.notes[sl.noteCount++] = p;
-                if (p < lowest) lowest = p;
+    // Sample 1 chord per quarter of the loop so rhythmic comping/stabs capture all 4 bars cleanly
+    uint8_t slotFound[4] = { 0u, 0u, 0u, 0u };
+    uint8_t anyFound = 0u;
+    uint16_t quarterSub = (limitSub >= 16u) ? (uint16_t) (limitSub / 4u) : limitSub;
+    if (quarterSub < 4u) quarterSub = 4u;
+
+    for (uint8_t q = 0u; q < 4u; ++q) {
+        uint16_t qStart = (uint16_t) (q * quarterSub);
+        uint16_t qEnd = (q == 3u) ? limitSub : (uint16_t) ((q + 1u) * quarterSub);
+        if (qStart >= limitSub) break;
+        if (qEnd > limitSub) qEnd = limitSub;
+
+        for (uint16_t i = qStart; i < qEnd; i += 4u) {
+            uint8_t v3 = buf[i].values[3];
+            if (buf[i].values[2] == 0u || v3 == 0u || v3 >= SEQ_STEP_SUB_BASE) {
+                continue;
             }
-        }
-        if (sl.noteCount == 0u) continue;
-        // Sort ascending
-        for (uint8_t a = 1u; a < sl.noteCount; ++a) {
-            uint8_t key = sl.notes[a];
-            int b = (int) a - 1;
-            while (b >= 0 && sl.notes[b] > key) {
-                sl.notes[b + 1] = sl.notes[b];
-                --b;
+            SeqHarmonicSlot &sl = grid.slots[q];
+            sl.noteCount = 0u;
+            uint8_t lowest = 127u;
+            for (uint8_t n = 0u; n < 5u && sl.noteCount < 4u; ++n) {
+                uint8_t p = buf[i].values[3u + n];
+                if (p > 0u && p < SEQ_STEP_SUB_BASE) {
+                    sl.notes[sl.noteCount++] = p;
+                    if (p < lowest) lowest = p;
+                }
             }
-            sl.notes[b + 1] = key;
+            if (sl.noteCount == 0u) continue;
+            // Sort ascending
+            for (uint8_t a = 1u; a < sl.noteCount; ++a) {
+                uint8_t key = sl.notes[a];
+                int b = (int) a - 1;
+                while (b >= 0 && sl.notes[b] > key) {
+                    sl.notes[b + 1] = sl.notes[b];
+                    --b;
+                }
+                sl.notes[b + 1] = key;
+            }
+            int r = (int) lowest;
+            while (r < 48) r += 12;
+            while (r > 59) r -= 12;
+            sl.rootMidi = (uint8_t) r;
+            int semiOff = (r - (48 + (int) (getScaleRoot() % 12u)) + 12) % 12;
+            sl.scaleDeg = (uint8_t) ((semiOff * 7 + 6) / 12) % 7u;
+            slotFound[q] = 1u;
+            anyFound = 1u;
+            break;
         }
-        int r = (int) lowest;
-        while (r < 48) r += 12;
-        while (r > 59) r -= 12;
-        sl.rootMidi = (uint8_t) r;
-        int semiOff = (r - (48 + (int) (getScaleRoot() % 12u)) + 12) % 12;
-        sl.scaleDeg = (uint8_t) ((semiOff * 7 + 6) / 12) % 7u;
-        found++;
     }
-    if (found == 0u) {
+    if (anyFound == 0u) {
         return false;
     }
-    // Fill remaining slots by repeating captured chords cleanly
-    for (uint8_t k = found; k < 4u; ++k) {
-        grid.slots[k] = grid.slots[k % found];
+    // Fill any empty quarter by carrying forward the previous (or first) captured chord
+    uint8_t fallback = 0u;
+    for (uint8_t q = 0u; q < 4u; ++q) {
+        if (slotFound[q] != 0u) { fallback = q; break; }
+    }
+    for (uint8_t q = 0u; q < 4u; ++q) {
+        if (slotFound[q] != 0u) {
+            fallback = q;
+        } else {
+            grid.slots[q] = grid.slots[fallback];
+        }
     }
     grid.valid = 1u;
     seqExtra.harmGrid = grid;

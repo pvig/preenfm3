@@ -383,7 +383,7 @@ private:
     }
     void loadStateVersion1(uint8_t* buffer);
     void loadStateVersion2(uint8_t* buffer);
-    void loadStateVersion3(uint8_t* buffer);
+    uint32_t loadStateVersion3(uint8_t* buffer);
     void loadStateVersion4(uint8_t* buffer);
     void applySceneNow(uint8_t idx, bool synthOnly = false);
     bool recordNotesToSlot(int seqSlot, int uidIdx, bool isSub, int stepCursor, int stepSize);

@@ -346,7 +346,7 @@ static uint32_t readV3ScenesAndReturnIndex(const uint8_t *buffer, uint32_t index
     return index;
 }
 
-void Sequencer::loadStateVersion3(uint8_t* buffer) {
+uint32_t Sequencer::loadStateVersion3(uint8_t* buffer) {
     uint32_t index = 1; // skip VERSION
     for (int s = 0; s < 12; s++) {
         sequenceName_[s] = buffer[index++];
@@ -412,18 +412,11 @@ void Sequencer::loadStateVersion3(uint8_t* buffer) {
     if (seqExtra.activeScene < SEQ_SCENE_COUNT && seqExtra.scenes[seqExtra.activeScene].valid != 0) {
         applySceneNow(seqExtra.activeScene, true);
     }
+    return index;
 }
 
 void Sequencer::loadStateVersion4(uint8_t* buffer) {
-    loadStateVersion3(buffer);
-    // V3 header fixed byte length:
-    // 1 (ver) + 12 (name) + 1 (extClk) + 4 (tempo) + 2 (lastFree)
-    // + 6 * 8 (timbres) + 12 (stepAct)
-    // + 6*3 (motSteps/noteDiv/motDiv) + 6*2 (subSteps/subDiv) + 1 (scale)
-    // + 6*3 (kTrp/harm/scene) + 6 (global/scene meta) + 4 * 56 (scenes)
-    uint32_t index = 1u + 12u + 1u + 4u + 2u + (NUMBER_OF_TIMBRES * 8u) + NUMBER_OF_STEP_SEQUENCES
-        + (NUMBER_OF_TIMBRES * 3u) + (SEQ_SUB_COUNT * 2u) + 1u + (NUMBER_OF_TIMBRES * 3u) + 6u
-        + (SEQ_SCENE_COUNT * (6u + NUMBER_OF_TIMBRES + 1u + NUMBER_OF_TIMBRES * SEQ_SCENE_ARP_PARAMS + 1u));
+    uint32_t index = loadStateVersion3(buffer);
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         SeqTrackProfile p;
         p.family = buffer[index++];
