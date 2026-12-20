@@ -313,7 +313,7 @@ public:
     void sendMidiDin5Out();
     void sendMidiUsbOut();
     void sendMidiUsbOutIfBufferFull();
-    void enqueueSequencerNote(uint8_t channel0to15, bool isNoteOn, uint8_t note, uint8_t velocity);
+    void enqueueSequencerNote(uint8_t channel0to15, bool isZeroVoice, bool isNoteOn, uint8_t note, uint8_t velocity);
     void flushSequencerMidiOut();
     void playNote(int timbre, char note, char velocity) {
     }

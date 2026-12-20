@@ -51,6 +51,7 @@ struct SeqUiState {
     uint32_t muteComboTick;       // HAL_GetTick() of last event in the Mute chord
     uint8_t ccGenShape;           // Cycles 0..3 (Wave / Ramp / Decay / S&H) for GenCC button on CC screen
     uint8_t stepSizeManual;       // 0 = Auto-fit exact event span, 1 = explicit fixed stepSize_ grid
+    uint8_t harmRootCache;        // Cached live Chord-Follow root (0..11 or 0xFF) for Perf Track Detail
     float   lastVolume[NUMBER_OF_TIMBRES];
     float   lastGainReduction[NUMBER_OF_TIMBRES];
 };

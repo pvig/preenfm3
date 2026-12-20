@@ -78,6 +78,16 @@ void Sequencer::setHarmonicGrid(const SeqHarmonicGrid &grid) {
     seqExtra.harmGrid = grid;
 }
 
+uint8_t Sequencer::getActiveHarmonicRoot() const {
+    if (seqExtra.harmGrid.valid == 0u) {
+        return 0xFFu;
+    }
+    uint16_t slotSteps = (seqExtra.harmGrid.slotRealSteps >= 4u) ? seqExtra.harmGrid.slotRealSteps : 16u;
+    uint32_t realStep = seqExtra.absTick >> 6;
+    uint8_t slotIdx = (uint8_t) ((realStep / (uint32_t) slotSteps) & 3u);
+    return (uint8_t) (seqExtra.harmGrid.slots[slotIdx].rootMidi % 12u);
+}
+
 bool Sequencer::captureHarmonicGridFromTrack(uint8_t track) {
     if (track >= NUMBER_OF_TIMBRES) {
         return false;

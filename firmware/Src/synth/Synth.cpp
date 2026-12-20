@@ -131,7 +131,8 @@ void Synth::noteOnFromSequencer(uint8_t timbre, int16_t note, uint8_t velocity) 
     uint8_t n = (uint8_t) note;
     uint8_t srcCh = synthState_->mixerState.instrumentState_[timbre].midiChannel;
     uint8_t outCh = (srcCh > 0u && srcCh <= 16u) ? (uint8_t) (srcCh - 1u) : timbre;
-    midiDecoder.enqueueSequencerNote(outCh, true, n, velocity);
+    bool isZeroVoice = (synthState_->mixerState.instrumentState_[timbre].numberOfVoices == 0);
+    midiDecoder.enqueueSequencerNote(outCh, isZeroVoice, true, n, velocity);
     if (srcCh == 0) {
         // Omni source track: route only to its own timbre to avoid triggering all 6 timbres unintentionally
         const MixerInstrumentState &inst = synthState_->mixerState.instrumentState_[timbre];
@@ -175,7 +176,8 @@ void Synth::noteOffFromSequencer(uint8_t timbre, int16_t note) {
     uint8_t n = (uint8_t) note;
     uint8_t srcCh = synthState_->mixerState.instrumentState_[timbre].midiChannel;
     uint8_t outCh = (srcCh > 0u && srcCh <= 16u) ? (uint8_t) (srcCh - 1u) : timbre;
-    midiDecoder.enqueueSequencerNote(outCh, false, n, 0u);
+    bool isZeroVoice = (synthState_->mixerState.instrumentState_[timbre].numberOfVoices == 0);
+    midiDecoder.enqueueSequencerNote(outCh, isZeroVoice, false, n, 0u);
     if (srcCh == 0) {
         if (seqTimbreNoteRef[timbre][n] > 0u) {
             seqTimbreNoteRef[timbre][n]--;

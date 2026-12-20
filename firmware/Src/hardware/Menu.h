@@ -44,7 +44,10 @@ enum SeqMidiOutMode {
     SEQ_MIDIOUT_OFF = 0,
     SEQ_MIDIOUT_DIN5 = 1,
     SEQ_MIDIOUT_USB = 2,
-    SEQ_MIDIOUT_BOTH = 3
+    SEQ_MIDIOUT_BOTH = 3,
+    SEQ_MIDIOUT_DIN5_V0 = 4,
+    SEQ_MIDIOUT_USB_V0 = 5,
+    SEQ_MIDIOUT_BOTH_V0 = 6
 };
 
 

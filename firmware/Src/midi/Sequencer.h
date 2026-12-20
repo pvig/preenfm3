@@ -295,6 +295,7 @@ public:
     void setTrackHarmFollow(uint8_t instrument, bool enable);
     const SeqHarmonicGrid& getHarmonicGrid() const;
     void setHarmonicGrid(const SeqHarmonicGrid &grid);
+    uint8_t getActiveHarmonicRoot() const;
     bool captureHarmonicGridFromTrack(uint8_t track);
     bool ensureHarmonicGridFromTracks();
     bool isTrackSceneFollow(uint8_t instrument) const;
