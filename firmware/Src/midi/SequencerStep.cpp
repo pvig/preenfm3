@@ -526,6 +526,41 @@ void Sequencer::stepClearAll(int instrument) {
     }
 }
 
+static void duplicateStepBuffer(StepSeqValue *buf, uint16_t &uidGen, uint16_t lenSub) {
+    uint16_t prevSrcUid = 0u;
+    uint16_t mappedUid = 0u;
+    for (uint16_t i = 0u; i < lenSub && (uint16_t) (lenSub + i) < 256u; ++i) {
+        StepSeqValue cell = buf[i];
+        if (cell.unique != 0u) {
+            if (cell.unique != prevSrcUid) {
+                prevSrcUid = cell.unique;
+                mappedUid = uidGen++;
+                if (mappedUid == 0u) mappedUid = uidGen++;
+            }
+            cell.unique = mappedUid;
+        } else {
+            prevSrcUid = 0u;
+            mappedUid = 0u;
+        }
+        buf[lenSub + i] = cell;
+    }
+}
+
+bool Sequencer::stepDuplicate(int instrument) {
+    if (instrument < 0 || instrument >= NUMBER_OF_TIMBRES) {
+        return false;
+    }
+    uint8_t curSteps = getNoteSteps(instrument);
+    if (curSteps < 1u || curSteps > 32u) {
+        return false;
+    }
+    int seqNumber = instrumentStepSeq_[instrument];
+    duplicateStepBuffer(stepNotes[seqNumber], stepUniqueValue_[instrument], (uint16_t) curSteps * 4u);
+    setNoteSteps(instrument, (uint8_t) (curSteps * 2u));
+    markTrackAnchorDirty(instrument);
+    return true;
+}
+
 uint64_t Sequencer::getStepData(int instrument, int stepCursor) {
     return stepNotes[instrumentStepSeq_[instrument]][stepCursor].full;
 }
@@ -678,6 +713,19 @@ void Sequencer::subClearAll(int subIdx) {
             emitTrackNoteOff((uint8_t) t);
         }
     }
+}
+
+bool Sequencer::subDuplicate(int subIdx) {
+    if (subIdx < 0 || subIdx >= SEQ_SUB_COUNT) {
+        return false;
+    }
+    uint8_t curSteps = getSubSteps(subIdx);
+    if (curSteps < 1u || curSteps > 32u) {
+        return false;
+    }
+    duplicateStepBuffer(stepNotes[NUMBER_OF_TIMBRES + subIdx], stepUniqueValue_[subIdx], (uint16_t) curSteps * 4u);
+    setSubSteps(subIdx, (uint8_t) (curSteps * 2u));
+    return true;
 }
 
 void Sequencer::subChangeCurrentNote(int subIdx, int stepCursor, int stepSize, int ticks) {

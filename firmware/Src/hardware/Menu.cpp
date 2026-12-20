@@ -33,7 +33,8 @@ const char* usbMidiText[] = { "Off", "In", "In/Out" };
 const char* version[] = { PFM3_FIRMWARE_VERSION };
 const char* tftAutoReinit [] = { "Off", "Auto" };
 const char* reverbParam[] = { "Hide", "Show" };
-const char* seqMidiOutText[] = { "Off", "Din5", "Usb", "Both", "Din5 V0", "Usb V0", "Both V0" };
+const char* seqMidiOutText[] = { "Off", "Din5", "Usb", "Both" };
+const char* seqMidiModeText[] = { "All", "V=0", "V>0" };
 
 
 
@@ -455,8 +456,14 @@ const struct MidiConfig midiConfig[]  = {
         {
                 "Seq Midi Out",
                 "seqmidiout",
-                7,
+                4,
                 seqMidiOutText
+        },
+        {
+                "Seq Midi Mode",
+                "seqmidimode",
+                3,
+                seqMidiModeText
         },
         {
                 "Firmware Version",

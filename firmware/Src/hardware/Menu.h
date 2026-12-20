@@ -37,6 +37,7 @@ enum {
     MIDICONFIG_TFT_BACKLIGHT,
 	MIDICONFIG_REVERB_PARAMS,
     MIDICONFIG_SEQ_MIDI_OUT,
+    MIDICONFIG_SEQ_MIDI_MODE,
     MIDICONFIG_SIZE
 };
 
@@ -44,10 +45,13 @@ enum SeqMidiOutMode {
     SEQ_MIDIOUT_OFF = 0,
     SEQ_MIDIOUT_DIN5 = 1,
     SEQ_MIDIOUT_USB = 2,
-    SEQ_MIDIOUT_BOTH = 3,
-    SEQ_MIDIOUT_DIN5_V0 = 4,
-    SEQ_MIDIOUT_USB_V0 = 5,
-    SEQ_MIDIOUT_BOTH_V0 = 6
+    SEQ_MIDIOUT_BOTH = 3
+};
+
+enum SeqMidiFilterMode {
+    SEQ_MIDIFILT_ALL = 0,     // Both voices == 0 and voices > 0
+    SEQ_MIDIFILT_V0_ONLY = 1, // Only tracks with voices == 0 (external synths)
+    SEQ_MIDIFILT_VPOS_ONLY = 2 // Only tracks with voices > 0 (mirror internal tracks)
 };
 
 

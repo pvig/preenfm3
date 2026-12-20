@@ -22,6 +22,7 @@
  */
 
 #include "FMDisplaySequencerInternal.h"
+#include "SequencerGenerator.h"
 
 __attribute__((section(".ram_d3"))) SeqUiState seqUi;
 const char * const seqNoteNames[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
@@ -182,11 +183,13 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
         return;
     }
     bool flashB0 = (btn == 0 && seqUi.btnFlashIdx == 0 && seqUi.btnFlashTicks > 0u);
+    bool flashB3 = (btn == 3 && seqUi.btnFlashIdx == 3 && seqUi.btnFlashTicks > 0u);
     bool flashB4 = (btn == 4 && seqUi.btnFlashIdx == 4 && seqUi.btnFlashTicks > 0u);
     switch (btn) {
         case 0:
             if (seqMode_ == SEQ_MODE_NORMAL) {
                 tft_->drawSimpleButton(seqUi.viewingTrack ? "Perf" : "Scene", 270, 29, 0, COLOR_BLACK, COLOR_GOLD);
+                drawHoldHintMark(tft_, 0);
             } else if (seqMode_ == SEQ_MODE_STEP) {
                 if (seqUi.editingStep || seqUi.editingSub >= 0) {
                     tft_->drawSimpleButton("Back", 270, 29, 0, COLOR_BLACK, COLOR_GOLD);
@@ -245,14 +248,19 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
         case 3:
             if (seqMode_ == SEQ_MODE_STEP && !seqUi.editingStep && seqUi.editingSub < 0) {
                 bool liveRec = sequencer_->isLiveStepRecording();
-                tft_->drawSimpleButton("Rec", 270, 29, 3,
-                    liveRec ? COLOR_WHITE : COLOR_RED,
-                    liveRec ? COLOR_RED : COLOR_DARK_YELLOW);
+                tft_->drawSimpleButton(flashB3 ? "Dup!" : "Rec", 270, 29, 3,
+                    flashB3 ? COLOR_BLACK : (liveRec ? COLOR_WHITE : COLOR_RED),
+                    flashB3 ? COLOR_YELLOW : (liveRec ? COLOR_RED : COLOR_DARK_YELLOW));
+                drawHoldHintMark(tft_, 3);
             } else if (seqMode_ == SEQ_MODE_CC) {
                 seqDrawRecButton(tft_, sequencer_, instrument, 3);
             } else {
-                seqDrawMuteButton(tft_, sequencer_, instrument);
-                if (seqMode_ == SEQ_MODE_NORMAL) {
+                if (flashB3 && seqMode_ == SEQ_MODE_STEP) {
+                    tft_->drawSimpleButton("Dup!", 270, 29, 3, COLOR_BLACK, COLOR_YELLOW);
+                } else {
+                    seqDrawMuteButton(tft_, sequencer_, instrument);
+                }
+                if (seqMode_ == SEQ_MODE_NORMAL || (seqMode_ == SEQ_MODE_STEP && !seqUi.editingStep)) {
                     drawHoldHintMark(tft_, 3);
                 }
             }
@@ -632,7 +640,15 @@ void FMDisplaySequencer::buttonLongPressed(int instrument, int button) {
 
     switch (button) {
         case BUTTON_PFM3_1:
-            if (seqMode_ == SEQ_MODE_STEP && !seqUi.editingStep) {
+            if (seqMode_ == SEQ_MODE_NORMAL) {
+                // Long press B1 on Perf / Track: direct shortcut to Sequencer Generator (SEQ returns to Perf)
+                synthState_->fullState.synthModeBeforeMenu = SYNTH_MODE_SEQUENCER;
+                synthState_->fullState.synthMode = SYNTH_MODE_MENU;
+                synthState_->fullState.currentMenuItem = MenuItemUtil::getMenuItem(MENU_SEQUENCER_GEN);
+                synthState_->fullState.menuSelect = 0;
+                seqGenOnEnterMenu(sequencer_, (uint8_t) instrument);
+                synthState_->propagateNewSynthMode();
+            } else if (seqMode_ == SEQ_MODE_STEP && !seqUi.editingStep) {
                 if (seqUi.editingSub >= 0) {
                     // Long press B1 inside SUB editor: cycle SUB 1..6
                     seqUi.editingSub = (int8_t) ((seqUi.editingSub + 1) % 6);
@@ -657,6 +673,16 @@ void FMDisplaySequencer::buttonLongPressed(int instrument, int button) {
             if (seqMode_ == SEQ_MODE_NORMAL) {
                 // Long press B4 (Mute) on Perf/Track: open Mute 1..6 overlay
                 enterScreen(SEQ_MODE_MUTE);
+            } else if (seqMode_ == SEQ_MODE_STEP && !seqUi.editingStep) {
+                // Long press B4 on Step / Sub: Duplicate pattern (N -> 2*N steps, up to 64)
+                bool ok = (seqUi.editingSub >= 0)
+                    ? sequencer_->subDuplicate(seqUi.editingSub)
+                    : sequencer_->stepDuplicate(instrument);
+                if (ok) {
+                    seqUi.btnFlashIdx = 3u;
+                    seqUi.btnFlashTicks = 3u;
+                    refresh(16, 0);
+                }
             }
             break;
         case BUTTON_PFM3_5:

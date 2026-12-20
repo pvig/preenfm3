@@ -2074,11 +2074,13 @@ void MidiDecoder::enqueueSequencerNote(uint8_t channel0to15, bool isZeroVoice, b
     if (this->synthState_ == 0) {
         return;
     }
-    uint8_t mode = this->synthState_->fullState.midiConfigValue[MIDICONFIG_SEQ_MIDI_OUT];
-    if (mode == SEQ_MIDIOUT_OFF) {
+    uint8_t outMode = this->synthState_->fullState.midiConfigValue[MIDICONFIG_SEQ_MIDI_OUT];
+    if (outMode == SEQ_MIDIOUT_OFF) {
         return;
     }
-    if (mode >= SEQ_MIDIOUT_DIN5_V0 && !isZeroVoice) {
+    uint8_t filtMode = this->synthState_->fullState.midiConfigValue[MIDICONFIG_SEQ_MIDI_MODE];
+    if ((filtMode == SEQ_MIDIFILT_V0_ONLY && !isZeroVoice)
+            || (filtMode == SEQ_MIDIFILT_VPOS_ONLY && isZeroVoice)) {
         return;
     }
     // Guard against concurrent main-loop (Mute/Stop/Clear) vs SysTick ISR (internal clock)
@@ -2107,10 +2109,8 @@ void MidiDecoder::flushSequencerMidiOut() {
         return;
     }
     uint8_t mode = this->synthState_->fullState.midiConfigValue[MIDICONFIG_SEQ_MIDI_OUT];
-    bool wantDin5 = (mode == SEQ_MIDIOUT_DIN5 || mode == SEQ_MIDIOUT_BOTH
-                     || mode == SEQ_MIDIOUT_DIN5_V0 || mode == SEQ_MIDIOUT_BOTH_V0);
-    bool wantUsb = (mode == SEQ_MIDIOUT_USB || mode == SEQ_MIDIOUT_BOTH
-                    || mode == SEQ_MIDIOUT_USB_V0 || mode == SEQ_MIDIOUT_BOTH_V0)
+    bool wantDin5 = (mode == SEQ_MIDIOUT_DIN5 || mode == SEQ_MIDIOUT_BOTH);
+    bool wantUsb = (mode == SEQ_MIDIOUT_USB || mode == SEQ_MIDIOUT_BOTH)
                    && (this->synthState_->fullState.midiConfigValue[MIDICONFIG_USB] == USBMIDI_IN_AND_OUT);
     bool dinDirty = false;
     bool usbDirty = false;

@@ -280,6 +280,7 @@ public:
     bool subRecordNotes(int subIdx, int stepCursor, int stepSize);
     void subClearPart(int subIdx, int stepCursor, int stepSize);
     void subClearAll(int subIdx);
+    bool subDuplicate(int subIdx);
     void subChangeCurrentNote(int subIdx, int stepCursor, int stepSize, int ticks);
     void subChangeCurrentVelocity(int subIdx, int stepCursor, int stepSize, int ticks);
 
@@ -339,6 +340,7 @@ public:
     uint8_t getLivePlayheadIndex(uint8_t instrument) const;
     bool consumeLiveStepDirty();
     void stepClearAll(int instrument);
+    bool stepDuplicate(int instrument);
     bool stepRecordNotes(int instrument, int stepCursor, int stepSize);
     void stepClearPart(int instrument, int stepCursor, int stepSize);
 

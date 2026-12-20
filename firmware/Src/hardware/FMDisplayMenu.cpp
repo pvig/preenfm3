@@ -58,6 +58,11 @@ void FMDisplayMenu::refreshMenuByStep(int currentTimbre, int refreshStatus) {
             tft_->printSmallChars("DEBUG");
 #endif
             break;
+        case 10:
+            if (synthState_->fullState.currentMenuItem->menuState == MENU_SEQUENCER_GEN) {
+                newMenuSelect(&synthState_->fullState);
+            }
+            break;
         case 6:
         case 5:
         case 4:
