@@ -60,6 +60,7 @@ void FMDisplayMenu::refreshMenuByStep(int currentTimbre, int refreshStatus) {
             break;
         case 12:
             if (synthState_->fullState.currentMenuItem->menuState == MENU_SEQUENCER_GEN) {
+                menuStateRow_ = 2;
                 newMenuState(&synthState_->fullState);
             }
             break;
@@ -369,15 +370,6 @@ void FMDisplayMenu::encoderTurned(int currentTimbre, int encoder, int ticks) {
                     tft_->setCharColor(evoCol);
                     tft_->setCursorInPixel(168, 204);
                     tft_->print(evoLbl);
-
-                    uint16_t hdrY = (uint16_t) (menuStateRow_ * TFT_BIG_CHAR_HEIGHT);
-                    const char *badge = seqGenGetStatusBadge(seq);
-                    TFT_COLOR badgeCol = (badge[0] == 'E' && badge[1] == 'V') ? COLOR_CYAN
-                                       : ((badge[0] == 'E') ? COLOR_GRAY : COLOR_YELLOW);
-                    tft_->fillArea(174, hdrY, 64, TFT_BIG_CHAR_HEIGHT, COLOR_BLACK);
-                    tft_->setCharColor(badgeCol);
-                    tft_->setCursorInPixel(176, hdrY);
-                    tft_->print(badge);
                 }
             }
             return;
@@ -1304,8 +1296,7 @@ displayChars: tft_->setCharBackgroundColor(COLOR_BLACK);
             tft_->printSmallChars(buf);
 
             const char *badge = seqGenGetStatusBadge(seq);
-            TFT_COLOR badgeCol = (badge[0] == 'E' && badge[1] == 'V') ? COLOR_CYAN
-                               : ((badge[0] == 'E') ? COLOR_GRAY : COLOR_YELLOW);
+            TFT_COLOR badgeCol = (badge[0] == 'E') ? COLOR_GRAY : COLOR_YELLOW;
             tft_->setCharColor(badgeCol);
             tft_->setCursorInPixel(176, hdrY);
             tft_->print(badge);

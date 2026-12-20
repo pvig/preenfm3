@@ -54,16 +54,19 @@ struct SceneSlotSpec {
 
 // Music-theory engine selectors (embedded in SceneArcRecipe, 0 bytes RAM)
 enum {
-    HARM_MARKOV  = 0, // Functional diatonic Markov chain (7x7 transition matrix)
-    HARM_TONNETZ = 1, // Neo-Riemannian P / L / R minimal-motion chord transformations
-    HARM_QUARTAL = 2  // Quartal / quintal open voicings (Debussy / FM ambient)
+    HARM_MARKOV   = 0, // Functional diatonic Markov chain (7x7 transition matrix)
+    HARM_TONNETZ  = 1, // Neo-Riemannian P / L / R minimal-motion chord transformations
+    HARM_QUARTAL  = 2, // Quartal / quintal open voicings (Debussy / FM ambient)
+    HARM_JAZZ     = 3, // Rootless Bill Evans / ii-V-I / tritone-sub jazz voicings
+    HARM_MESSIAEN = 4  // Messiaen Mode 2 octatonic / symmetric contemporary polychords
 };
 
 enum {
     CP_CLOSE    = 0, // Standard smooth voice-leading
     CP_CONTRARY = 1, // Contrary-motion counterpoint (melody opposes bass contour)
     CP_MIRROR   = 2, // Diatonic mirror / negative-harmony inversion on answer/B phrase
-    CP_LSYSTEM  = 3  // Fibonacci L-System self-similar fractal phrasing
+    CP_LSYSTEM  = 3, // Fibonacci L-System self-similar fractal phrasing
+    CP_SERIAL   = 4  // Webern / 12-tone pointillist Klangfarbenmelodie + retrograde
 };
 
 enum {
@@ -280,6 +283,96 @@ static const SceneArcRecipe sceneArcRecipes[] = {
                { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
                { ARP_OFF(), ARP_OFF(), ARP_OFF() } }
         }
+    },
+    // 12. Jazz251 — Bill Evans rootless ii-V-I & tritone-sub standard arc
+    {
+        "Jazz251", SEQ_GEN_STYLE_CHORD, 0, HARM_JAZZ, CP_CONTRARY, POLY_STANDARD,
+        {
+            {  0, SC_DOR,    0,  80, SPD_X1, 62, 0x00,
+               { CPT_PART_BASS, CPT_PART_INNER, CPT_PART_SOPRANO, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  5, SC_MIX,    0,  94, SPD_X1, 63, 0x00,
+               { CPT_PART_BASS, CPT_PART_INNER, CPT_PART_SOPRANO, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  0, SC_MAJ,    0, 108, SPD_X1, 64, 0x00,
+               { CPT_PART_LOWER, CPT_PART_UPPER, CPT_PART_RISE, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  9, SC_HMIN,   0,  72, SPD_X1, 62, 0x00,
+               { CPT_PART_BASS, CPT_PART_INNER, CPT_PART_FALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } }
+        }
+    },
+    // 13. ModJazz — Miles Davis "So What" modal quartal jazz (+1 semitone shift)
+    {
+        "ModJazz", SEQ_GEN_STYLE_CHORD, 0, HARM_QUARTAL, CP_MIRROR, POLY_STANDARD,
+        {
+            {  0, SC_DOR,    0,  78, SPD_X1, 60, 0x00,
+               { CPT_PART_BASS, CPT_PART_INNER, CPT_PART_SOPRANO, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  1, SC_DOR,    1,  94, SPD_X1, 62, 0x00,
+               { CPT_PART_BASS, CPT_PART_INNER, CPT_PART_SOPRANO, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  0, SC_DOR,    0, 108, SPD_X1, 63, 0x00,
+               { CPT_PART_LOWER, CPT_PART_UPPER, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            { 10, SC_LYD,   -2,  66, SPD_D2, 60, 0x00,
+               { CPT_PART_BASS, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } }
+        }
+    },
+    // 14. Messiaen — Mode 2 octatonic symmetry (minor-3rd rotations: 0 / +3 / +6 / +9)
+    {
+        "Messiaen", SEQ_GEN_STYLE_AIRY, 0, HARM_MESSIAEN, CP_MIRROR, POLY_STANDARD,
+        {
+            {  0, SC_CHROM,  0,  72, SPD_D2, 50, 0x00,
+               { CPT_PART_BASS, CPT_PART_INNER, CPT_PART_SOPRANO, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  3, SC_CHROM,  3,  92, SPD_X1, 50, 0x00,
+               { CPT_PART_LOWER, CPT_PART_UPPER, CPT_PART_RISE, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  6, SC_CHROM,  6, 114, SPD_X1, 50, 0x00,
+               { CPT_PART_EVEN, CPT_PART_ODD, CPT_PART_RISE, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  9, SC_CHROM, -3,  58, SPD_D2, 50, 0x00,
+               { CPT_PART_BASS, CPT_PART_INNER, CPT_PART_FALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } }
+        }
+    },
+    // 15. Webern — 12-tone pointillism & Klangfarbenmelodie (note-by-note timbre travel)
+    {
+        "Webern", SEQ_GEN_STYLE_AIRY, 0, HARM_MESSIAEN, CP_SERIAL, POLY_ENO,
+        {
+            {  0, SC_CHROM,  0,  58, SPD_X1, 50, 0x00,
+               { CPT_PART_EVEN, CPT_PART_ODD, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  0, SC_CHROM,  0, 118, SPD_X1, 50, 0x00,
+               { CPT_PART_RISE, CPT_PART_FALL, CPT_PART_DIVISI, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  6, SC_CHROM,  6,  70, SPD_D2, 50, 0x00,
+               { CPT_PART_DIVISI, CPT_PART_DIVISI, CPT_PART_DIVISI, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  0, SC_CHROM,  0, 128, SPD_X1, 50, 0x00,
+               { CPT_PART_EVEN, CPT_PART_ODD, CPT_PART_RISE, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } }
+        }
+    },
+    // 16. Ligeti — Micropolyphony / Atmospheres (6 coprime prime-length canons)
+    {
+        "Ligeti", SEQ_GEN_STYLE_AIRY, 0, HARM_MESSIAEN, CP_LSYSTEM, POLY_ENO,
+        {
+            {  0, SC_CHROM,  0,  62, SPD_D2, 50, 0x00,
+               { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  1, SC_CHROM,  1,  88, SPD_X1, 50, 0x00,
+               { CPT_PART_LOWER, CPT_PART_INNER, CPT_PART_UPPER, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  2, SC_CHROM,  2, 116, SPD_X2, 50, 0x00,
+               { CPT_PART_EVEN, CPT_PART_ODD, CPT_PART_RISE, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  0, SC_CHROM,  0,  54, SPD_D2, 50, 0x00,
+               { CPT_PART_BASS, CPT_PART_ALL, CPT_PART_FALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } }
+        }
     }
 };
 
@@ -306,6 +399,25 @@ static const uint8_t markovNextDeg[7][4] = {
 static const uint8_t lsysSeq[32] = {
     0, 1, 0, 2, 0, 1, 0, 0, 1, 0, 2, 0, 1, 0, 1, 0,
     2, 0, 1, 0, 0, 1, 0, 2, 0, 1, 0, 2, 0, 1, 0, 0
+};
+
+// Messiaen Mode 2 (octatonic half-whole: 0,1,3,4,6,7,9,10) in Flash
+static const uint8_t messiaenMode2[8] = { 0u, 1u, 3u, 4u, 6u, 7u, 9u, 10u };
+
+// Webern-inspired all-interval 12-tone row (rich in M7 / m9 / tritone leaps) in Flash
+static const uint8_t serialRow[12] = { 0u, 11u, 3u, 2u, 6u, 5u, 9u, 8u, 1u, 4u, 7u, 10u };
+
+// Jazz 4-chord progressions: { rootSemitoneOffset, chordType (0=min9, 1=dom13, 2=maj9, 3=min7b5) }
+struct JazzChordSpec {
+    uint8_t rootOff;
+    uint8_t quality;
+};
+
+static const JazzChordSpec jazzProgs[4][4] = {
+    { { 2u, 0u }, { 7u, 1u }, { 0u, 2u }, { 9u, 0u } }, // ii9 - V13 - Imaj9 - vi9
+    { { 2u, 0u }, { 1u, 1u }, { 0u, 2u }, { 9u, 1u } }, // ii9 - bII13 (tritone sub) - Imaj9 - VI13
+    { { 0u, 2u }, { 9u, 0u }, { 2u, 0u }, { 7u, 1u } }, // Imaj9 - vi9 - ii9 - V13 (turnaround)
+    { { 2u, 3u }, { 7u, 1u }, { 4u, 0u }, { 9u, 1u } }  // ii7b5 - V13 - iii9 - VI13 (minor/passing)
 };
 
 static const char* const genRootNames[12] = {

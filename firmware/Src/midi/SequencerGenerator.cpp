@@ -536,7 +536,7 @@ static void stepTonnetzTriad(int triad[3], bool &isMajor, uint8_t op) {
     while (triad[0] > 67) { triad[0] -= 12; triad[1] -= 12; triad[2] -= 12; }
 }
 
-// Builds the unified 4-chord SeqHarmonicGrid (Markov / Tonnetz / Quartal) into Sequencer
+// Builds the unified 4-chord SeqHarmonicGrid (Markov / Tonnetz / Quartal / Jazz / Messiaen) into Sequencer
 static void buildHarmonicGrid(Sequencer *seq, uint8_t root, uint8_t genScale, uint8_t harmEngine, uint8_t spice, uint16_t cycleRealSteps) {
     if (seq == 0) return;
     SeqHarmonicGrid grid;
@@ -548,11 +548,11 @@ static void buildHarmonicGrid(Sequencer *seq, uint8_t root, uint8_t genScale, ui
     uint8_t scale[48];
     int scLen = buildScaleNotes(root, genScale, 45u, 76u, scale, 48);
     int center = 60;
+    int basePc = (int) (root % 12u);
 
     if (harmEngine == HARM_TONNETZ) {
         bool isMinorScale = (genScale == SC_MIN || genScale == SC_DOR || genScale == SC_PHR
                              || genScale == SC_HMIN || genScale == SC_PMIN);
-        int basePc = (int) (root % 12u);
         int triad[3] = { 48 + basePc, 48 + basePc + (isMinorScale ? 3 : 4), 48 + basePc + 7 };
         bool isMaj = !isMinorScale;
 
@@ -565,6 +565,74 @@ static void buildHarmonicGrid(Sequencer *seq, uint8_t root, uint8_t genScale, ui
             SeqHarmonicSlot &sl = grid.slots[i];
             sl.rootMidi = fitPitchToRange((uint8_t) triad[0], 48u, 59u);
             // Approximate nearest diatonic degree for auxiliary contour offsets
+            int semiOff = ((int) sl.rootMidi - (48 + basePc) + 12) % 12;
+            sl.scaleDeg = (uint8_t) ((semiOff * 7 + 6) / 12) % 7u;
+            sl.noteCount = voiceLeadNotes(raw, wantCount, center, sl.notes);
+        }
+    } else if (harmEngine == HARM_JAZZ) {
+        // Rootless Bill Evans voicings (ii9 - V13 - Imaj9 / tritone-sub / turnaround)
+        uint8_t progIdx = (uint8_t) seqGenRandRange(4u);
+        for (uint8_t i = 0u; i < 4u; ++i) {
+            const JazzChordSpec &spec = jazzProgs[progIdx][i];
+            int chordRoot = 48 + ((basePc + (int) spec.rootOff) % 12);
+            int raw[4];
+            if (spec.quality == 0u) {
+                // min9 rootless: b3 - 5 - b7 - 9
+                raw[0] = chordRoot + 3;  raw[1] = chordRoot + 7;
+                raw[2] = chordRoot + 10; raw[3] = chordRoot + 14;
+            } else if (spec.quality == 1u) {
+                // dom13 (or altered b9/#11 at high spice): 3 - b7 - 9 - 13
+                if (spice >= 70u && seqGenRandRange(100u) < 40u) {
+                    raw[0] = chordRoot + 4;  raw[1] = chordRoot + 10;
+                    raw[2] = chordRoot + 13; raw[3] = chordRoot + 18;
+                } else {
+                    raw[0] = chordRoot + 4;  raw[1] = chordRoot + 10;
+                    raw[2] = chordRoot + 14; raw[3] = chordRoot + 21;
+                }
+            } else if (spec.quality == 2u) {
+                // maj9 rootless: 3 - 5 - 7 - 9
+                raw[0] = chordRoot + 4;  raw[1] = chordRoot + 7;
+                raw[2] = chordRoot + 11; raw[3] = chordRoot + 14;
+            } else {
+                // min7b5 rootless: b3 - b5 - b7 - 9
+                raw[0] = chordRoot + 3;  raw[1] = chordRoot + 6;
+                raw[2] = chordRoot + 10; raw[3] = chordRoot + 14;
+            }
+            uint8_t wantCount = (spice >= 30u) ? 4u : 3u;
+            SeqHarmonicSlot &sl = grid.slots[i];
+            sl.rootMidi = fitPitchToRange((uint8_t) chordRoot, 48u, 59u);
+            int semiOff = ((int) sl.rootMidi - (48 + basePc) + 12) % 12;
+            sl.scaleDeg = (uint8_t) ((semiOff * 7 + 6) / 12) % 7u;
+            sl.noteCount = voiceLeadNotes(raw, wantCount, center, sl.notes);
+        }
+    } else if (harmEngine == HARM_MESSIAEN) {
+        // Messiaen Mode 2 octatonic symmetry: minor-3rd rotations (0 / +3 / +6 / +9)
+        uint8_t rotBase = (uint8_t) seqGenRandRange(4u);
+        for (uint8_t i = 0u; i < 4u; ++i) {
+            int chordRoot = 48 + ((basePc + (int) (((i + rotBase) & 3u) * 3u)) % 12);
+            int raw[4];
+            if (spice >= 60u && ((i & 1u) != 0u)) {
+                // Dense contemporary cluster / polychord from Mode 2 (0, 1, 4, 7)
+                raw[0] = chordRoot + messiaenMode2[0];
+                raw[1] = chordRoot + messiaenMode2[1];
+                raw[2] = chordRoot + messiaenMode2[3];
+                raw[3] = chordRoot + messiaenMode2[5];
+            } else if ((i & 1u) == 0u) {
+                // Luminous Mode 2 maj7#11 / Lydian-diminished color (0, 4, 6, 10)
+                raw[0] = chordRoot + messiaenMode2[0];
+                raw[1] = chordRoot + messiaenMode2[3];
+                raw[2] = chordRoot + messiaenMode2[4];
+                raw[3] = chordRoot + messiaenMode2[7];
+            } else {
+                // Symmetric diminished-seventh pillar (0, 3, 6, 9)
+                raw[0] = chordRoot + messiaenMode2[0];
+                raw[1] = chordRoot + messiaenMode2[2];
+                raw[2] = chordRoot + messiaenMode2[4];
+                raw[3] = chordRoot + messiaenMode2[6];
+            }
+            uint8_t wantCount = (spice >= 40u) ? 4u : 3u;
+            SeqHarmonicSlot &sl = grid.slots[i];
+            sl.rootMidi = fitPitchToRange((uint8_t) chordRoot, 48u, 59u);
             int semiOff = ((int) sl.rootMidi - (48 + basePc) + 12) % 12;
             sl.scaleDeg = (uint8_t) ((semiOff * 7 + 6) / 12) % 7u;
             sl.noteCount = voiceLeadNotes(raw, wantCount, center, sl.notes);
@@ -701,6 +769,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
             writeHyperstepEvent(buf, pos, len, limitSub, subIdx, (int8_t) trp);
         }
         setTrackProfile(seq, track, SEQ_TRK_FAM_MOTIF, 48u, 72u, subIdx);
+        if (!seq->isTrackHarmFollow(track)) seq->setTrackHarmFollow(track, true);
         refreshTrackStepActivated(seq, track);
         return;
     }
@@ -759,6 +828,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
             }
         }
         setTrackProfile(seq, track, SEQ_TRK_FAM_CHORD, 42u, 80u, 0u);
+        if (!seq->isTrackHarmFollow(track)) seq->setTrackHarmFollow(track, true);
         refreshTrackStepActivated(seq, track);
         return;
     }
@@ -920,6 +990,9 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
     };
     uint8_t arpPat = (uint8_t) seqGenRandRange(4u);
     int arpStep = 0;
+    bool useChordTones = (harmEngine == HARM_TONNETZ || harmEngine == HARM_JAZZ || harmEngine == HARM_MESSIAEN);
+    uint8_t serialIdx = (uint8_t) ((track * 3u) % 12u);
+    uint8_t rowTrans = (uint8_t) ((root + (track * 5u)) % 12u);
 
     for (uint8_t s = 0; s < steps; ++s) {
         if (rMask[s] == 0u) {
@@ -946,8 +1019,20 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
 
         switch (style) {
             case SEQ_GEN_STYLE_BASS: {
-                if (harmEngine == HARM_TONNETZ && hs.noteCount > 0u) {
-                    if ((s & 3u) == 0u) {
+                if (useChordTones && hs.noteCount > 0u) {
+                    if (harmEngine == HARM_JAZZ) {
+                        // Jazz walking bass: root on beat 1, chromatic half-step approach before chord change
+                        const SeqHarmonicSlot &nextHs = getHarmonicSlotForStep(seq, (uint8_t) ((s + 1u) % steps), trackDiv);
+                        if ((s & 3u) == 0u) {
+                            notes[0] = fitPitchToRange(hs.rootMidi, minPitch, maxPitch);
+                        } else if ((&nextHs != &hs) || (inTurnaround && s == steps - 1u)) {
+                            int approach = (int) nextHs.rootMidi + ((seqGenRandRange(2u) == 0u) ? -1 : 1);
+                            notes[0] = fitPitchToRange((uint8_t) approach, minPitch, maxPitch);
+                        } else {
+                            uint8_t pick = (uint8_t) (((int) fullDegOffset[s] + 16) % (int) hs.noteCount);
+                            notes[0] = fitPitchToRange(hs.notes[pick], minPitch, maxPitch);
+                        }
+                    } else if ((s & 3u) == 0u) {
                         notes[0] = fitPitchToRange(hs.rootMidi, minPitch, maxPitch);
                     } else if (inTurnaround && s == steps - 1u) {
                         notes[0] = fitPitchToRange((uint8_t) (hs.rootMidi + 7u), minPitch, maxPitch);
@@ -978,7 +1063,12 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
             case SEQ_GEN_STYLE_ARP: {
                 // Reverse pattern on 2nd half of loop for natural evolution
                 uint8_t patIdx = (s >= (steps / 2u)) ? (uint8_t) (7u - (arpStep & 7u)) : (uint8_t) (arpStep & 7u);
-                if (harmEngine == HARM_TONNETZ && hs.noteCount > 0u) {
+                if (cpMode == CP_SERIAL) {
+                    uint8_t rowPos = (s >= (steps / 2u)) ? (uint8_t) (11u - (serialIdx % 12u)) : (uint8_t) (serialIdx % 12u);
+                    serialIdx++;
+                    uint8_t rawPitch = (uint8_t) (48u + ((rowTrans + serialRow[rowPos]) % 12u) + (((serialIdx & 1u) != 0u) ? 12u : 0u));
+                    notes[0] = fitPitchToRange(rawPitch, minPitch, maxPitch);
+                } else if (useChordTones && hs.noteCount > 0u) {
                     int8_t patVal = arpPatterns[arpPat][patIdx];
                     uint8_t baseTone = hs.notes[(uint8_t) (patVal >= 0 ? patVal : -patVal) % hs.noteCount];
                     int p = (int) baseTone + ((patVal >= 6) ? 12 : 0);
@@ -989,38 +1079,53 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
                     notes[0] = scale[idx];
                 }
                 arpStep++;
-                vel = (uint8_t) (((s & 3u) == 0u ? 105u : 78u) + seqGenRandRange(16u));
-                gateSub = 3u;
+                vel = (cpMode == CP_SERIAL)
+                    ? (((serialIdx & 2u) != 0u) ? (uint8_t) (40u + seqGenRandRange(20u)) : (uint8_t) (106u + seqGenRandRange(20u)))
+                    : (uint8_t) (((s & 3u) == 0u ? 105u : 78u) + seqGenRandRange(16u));
+                gateSub = (cpMode == CP_SERIAL && (serialIdx & 1u) == 0u) ? 2u : 3u;
                 break;
             }
             case SEQ_GEN_STYLE_AIRY: {
-                if (harmEngine == HARM_TONNETZ && hs.noteCount > 0u) {
-                    uint8_t pick = (uint8_t) (((int) fullDegOffset[s] + (int) contraryBias + 32) % (int) hs.noteCount);
-                    notes[0] = fitPitchToRange(hs.notes[pick], minPitch, maxPitch);
-                    if (spice >= 40u && seqGenRandRange(100u) < 40u && hs.noteCount >= 2u) {
-                        uint8_t pick2 = (uint8_t) ((pick + 1u) % hs.noteCount);
-                        uint8_t n2 = fitPitchToRange(hs.notes[pick2], minPitch, maxPitch);
-                        if (n2 != notes[0]) {
-                            notes[1] = n2;
+                if (cpMode == CP_SERIAL) {
+                    // Webern 12-tone pointillism: retrograde on 2nd half, wide leaps, pp/ff dynamics
+                    uint8_t rowPos = (s >= (steps / 2u)) ? (uint8_t) (11u - (serialIdx % 12u)) : (uint8_t) (serialIdx % 12u);
+                    serialIdx++;
+                    uint8_t octShift = ((serialIdx & 1u) != 0u) ? 12u : 0u;
+                    uint8_t rawPitch = (uint8_t) (48u + ((rowTrans + serialRow[rowPos]) % 12u) + octShift);
+                    notes[0] = fitPitchToRange(rawPitch, minPitch, maxPitch);
+                    vel = ((serialIdx & 2u) != 0u)
+                        ? (uint8_t) (36u + seqGenRandRange(22u))
+                        : (uint8_t) (106u + seqGenRandRange(20u));
+                    gateSub = ((serialIdx & 1u) != 0u) ? 2u : (uint16_t) ((1u + freeAfter) * 4u);
+                } else {
+                    if (useChordTones && hs.noteCount > 0u) {
+                        uint8_t pick = (uint8_t) (((int) fullDegOffset[s] + (int) contraryBias + 32) % (int) hs.noteCount);
+                        notes[0] = fitPitchToRange(hs.notes[pick], minPitch, maxPitch);
+                        if (spice >= 40u && seqGenRandRange(100u) < 40u && hs.noteCount >= 2u) {
+                            uint8_t pick2 = (uint8_t) ((pick + 1u) % hs.noteCount);
+                            uint8_t n2 = fitPitchToRange(hs.notes[pick2], minPitch, maxPitch);
+                            if (n2 != notes[0]) {
+                                notes[1] = n2;
+                                nCount = 2u;
+                            }
+                        }
+                    } else {
+                        int deg = (int) chordDeg + (int) fullDegOffset[s] + (int) contraryBias;
+                        if (inTurnaround) deg += 1;
+                        deg = foldDegreeSmooth(deg, scLen);
+                        notes[0] = scale[deg];
+                        if (spice >= 40u && seqGenRandRange(100u) < 40u && deg + 4 < scLen) {
+                            notes[1] = scale[deg + 4]; // open 5th dyad
                             nCount = 2u;
                         }
                     }
-                } else {
-                    int deg = (int) chordDeg + (int) fullDegOffset[s] + (int) contraryBias;
-                    if (inTurnaround) deg += 1;
-                    deg = foldDegreeSmooth(deg, scLen);
-                    notes[0] = scale[deg];
-                    if (spice >= 40u && seqGenRandRange(100u) < 40u && deg + 4 < scLen) {
-                        notes[1] = scale[deg + 4]; // open 5th dyad
-                        nCount = 2u;
-                    }
+                    vel = (uint8_t) (56u + seqGenRandRange(34u));
+                    gateSub = (uint16_t) ((1u + freeAfter) * 4u); // lush sustained notes filling rests cleanly
                 }
-                vel = (uint8_t) (56u + seqGenRandRange(34u));
-                gateSub = (uint16_t) ((1u + freeAfter) * 4u); // lush sustained notes filling rests cleanly
                 break;
             }
             case SEQ_GEN_STYLE_ACID: {
-                if (harmEngine == HARM_TONNETZ && hs.noteCount > 0u && ((s & 3u) == 0u)) {
+                if (useChordTones && hs.noteCount > 0u && ((s & 3u) == 0u)) {
                     notes[0] = fitPitchToRange(hs.rootMidi, minPitch, maxPitch);
                 } else {
                     int deg = (int) chordDeg + (((s & 3u) == 0u && seqGenRandRange(100u) < 55u) ? 0 : (int) fullDegOffset[s]);
@@ -1046,23 +1151,35 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
             }
             case SEQ_GEN_STYLE_LEAD:
             default: {
-                if (harmEngine == HARM_TONNETZ && hs.noteCount > 0u && ((s & 3u) == 0u || seqGenRandRange(100u) < 60u)) {
-                    uint8_t pick = (uint8_t) (((int) fullDegOffset[s] + (int) contraryBias + 32) % (int) hs.noteCount);
-                    notes[0] = fitPitchToRange(hs.notes[pick], minPitch, maxPitch);
+                if (cpMode == CP_SERIAL) {
+                    uint8_t rowPos = (s >= (steps / 2u)) ? (uint8_t) (11u - (serialIdx % 12u)) : (uint8_t) (serialIdx % 12u);
+                    serialIdx++;
+                    uint8_t octShift = ((serialIdx & 1u) != 0u) ? 12u : 0u;
+                    uint8_t rawPitch = (uint8_t) (60u + ((rowTrans + serialRow[rowPos]) % 12u) + octShift);
+                    notes[0] = fitPitchToRange(rawPitch, minPitch, maxPitch);
+                    vel = ((serialIdx & 2u) != 0u)
+                        ? (uint8_t) (38u + seqGenRandRange(20u))
+                        : (uint8_t) (108u + seqGenRandRange(18u));
+                    gateSub = ((serialIdx & 1u) != 0u) ? 2u : (uint16_t) ((1u + freeAfter) * 4u);
                 } else {
-                    int deg = (int) chordDeg + (int) fullDegOffset[s] + (int) contraryBias;
-                    if (inTurnaround) {
-                        deg += (seqGenRandRange(2u) == 0u) ? 2 : -1;
+                    if (useChordTones && hs.noteCount > 0u && ((s & 3u) == 0u || seqGenRandRange(100u) < 60u)) {
+                        uint8_t pick = (uint8_t) (((int) fullDegOffset[s] + (int) contraryBias + 32) % (int) hs.noteCount);
+                        notes[0] = fitPitchToRange(hs.notes[pick], minPitch, maxPitch);
+                    } else {
+                        int deg = (int) chordDeg + (int) fullDegOffset[s] + (int) contraryBias;
+                        if (inTurnaround) {
+                            deg += (seqGenRandRange(2u) == 0u) ? 2 : -1;
+                        }
+                        deg = foldDegreeSmooth(deg, scLen);
+                        notes[0] = scale[deg];
                     }
-                    deg = foldDegreeSmooth(deg, scLen);
-                    notes[0] = scale[deg];
-                }
-                vel = (uint8_t) (76u + seqGenRandRange(38u));
-                if (freeAfter >= 1u && seqGenRandRange(100u) < 60u) {
-                    uint8_t holdSteps = (freeAfter >= 2u && seqGenRandRange(2u) == 0u) ? 2u : 1u;
-                    gateSub = (uint16_t) ((1u + holdSteps) * 4u); // lyrical sustained notes (8th / dotted-8th)
-                } else {
-                    gateSub = (freeAfter >= 1u) ? 4u : 3u;
+                    vel = (uint8_t) (76u + seqGenRandRange(38u));
+                    if (freeAfter >= 1u && seqGenRandRange(100u) < 60u) {
+                        uint8_t holdSteps = (freeAfter >= 2u && seqGenRandRange(2u) == 0u) ? 2u : 1u;
+                        gateSub = (uint16_t) ((1u + holdSteps) * 4u); // lyrical sustained notes (8th / dotted-8th)
+                    } else {
+                        gateSub = (freeAfter >= 1u) ? 4u : 3u;
+                    }
                 }
                 break;
             }
@@ -1088,6 +1205,9 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
 
     setTrackProfile(seq, track, (style == SEQ_GEN_STYLE_PERC) ? (uint8_t) SEQ_TRK_FAM_PERC : (uint8_t) SEQ_TRK_FAM_MELODIC,
                     minPitch, maxPitch, 0u);
+    if (style != SEQ_GEN_STYLE_PERC && !seq->isTrackHarmFollow(track)) {
+        seq->setTrackHarmFollow(track, true);
+    }
     refreshTrackStepActivated(seq, track);
 }
 
@@ -1141,8 +1261,8 @@ static SeqTrackProfile resolveTrackProfile(Sequencer *seq, uint8_t track, const 
         }
     }
 
-    // Hard safety overrides: Harm:Off is always percussion, pure Hyperstep is always Motif
-    if (!seq->isTrackHarmFollow(track)) {
+    // Safety inference for legacy / manually-edited tracks (never override an explicit MELODIC/CHORD/MOTIF profile)
+    if (prof.family == SEQ_TRK_FAM_UNKNOWN && !seq->isTrackHarmFollow(track)) {
         prof.family = SEQ_TRK_FAM_PERC;
         if (prof.minPitch == 0u) { prof.minPitch = 36u; prof.maxPitch = 64u; }
         return prof;
@@ -1299,7 +1419,7 @@ static void mutatePercTrack(StepSeqValue *buf, uint8_t steps, uint16_t limitSub,
             uint8_t s = (uint8_t) (1u + seqGenRandRange((steps > 1u) ? (steps - 1u) : 1u));
             uint16_t idx = (uint16_t) s * 4u;
             if (buf[idx].values[2] == 0u) {
-                if (spice >= 50u && steps >= 8u && s >= (uint8_t) (steps - 2u)) {
+                if (spice >= 50u && steps >= 8u && s >= (uint8_t) (steps - 2u) && seqGenRandRange(100u) < 35u) {
                     writeRatchetEvent(buf, idx, limitSub, (uint8_t) (88u + seqGenRandRange(30u)), refPitch);
                 } else {
                     uint8_t ghostVel = (uint8_t) (36u + seqGenRandRange(36u));
@@ -1850,11 +1970,14 @@ static void generateRoleSupportTrack(Sequencer *seq, uint8_t track, bool highLay
 
     uint8_t trackDiv = seq->getNoteClockDiv(track);
     if (trackDiv < 1u) trackDiv = 1u;
+    bool useChordTones = (seqGen.activeHarmEngine == HARM_TONNETZ
+                          || seqGen.activeHarmEngine == HARM_JAZZ
+                          || seqGen.activeHarmEngine == HARM_MESSIAEN);
     for (uint8_t s = 0; s < steps; ++s) {
         if (rMask[s] == 0u) continue;
         const SeqHarmonicSlot &hs = getHarmonicSlotForStep(seq, s, trackDiv);
         uint8_t note;
-        if (seqGen.activeHarmEngine == HARM_TONNETZ && hs.noteCount > 0u) {
+        if (useChordTones && hs.noteCount > 0u) {
             if (highLayer) {
                 note = fitPitchToRange(hs.notes[seqGenRandRange(hs.noteCount)], minPitch, maxPitch);
             } else {
@@ -1880,6 +2003,7 @@ static void generateRoleSupportTrack(Sequencer *seq, uint8_t track, bool highLay
         writeStepEvent(buf, (uint16_t) s * 4u, gateSub, limitSub, vel, &note, 1u);
     }
     setTrackProfile(seq, track, SEQ_TRK_FAM_MELODIC, minPitch, maxPitch, 0u);
+    if (!seq->isTrackHarmFollow(track)) seq->setTrackHarmFollow(track, true);
     refreshTrackStepActivated(seq, track);
 }
 
@@ -2089,7 +2213,7 @@ void seqGenActionGen(Sequencer *seq) {
         saveUndoTracks(seq, (uint8_t) (1u << t));
         // Cycle harmonic & counterpoint engines naturally for single-track variety
         seqGen.activeHarmEngine = (seqGen.trackStyle == SEQ_GEN_STYLE_AIRY) ? (uint8_t) HARM_QUARTAL
-            : ((seqGen.trackStyle == SEQ_GEN_STYLE_CHORD) ? (uint8_t) seqGenRandRange(3u) : (uint8_t) HARM_MARKOV);
+            : ((seqGen.trackStyle == SEQ_GEN_STYLE_CHORD) ? (uint8_t) seqGenRandRange(5u) : (uint8_t) HARM_MARKOV);
         seqGen.activeCpMode = (seqGen.trackStyle == SEQ_GEN_STYLE_LEAD || seqGen.trackStyle == SEQ_GEN_STYLE_AIRY)
             ? (uint8_t) (1u + seqGenRandRange(3u)) : (uint8_t) CP_CLOSE;
         seqGen.activePolyMode = POLY_STANDARD;
@@ -2099,19 +2223,19 @@ void seqGenActionGen(Sequencer *seq) {
         buildHarmonicGrid(seq, root, genScale, seqGen.activeHarmEngine, seqGen.spice, cycleReal);
         generateSingleTrack(seq, t, seqGen.trackStyle, seqGen.density, seqGen.spice);
         saveAnchorTrack(seq, t);
-        static const char* const harmLabels[3] = { "Markov", "Tonnetz", "Quartal" };
-        setLastActionMsg("Gen: ", harmLabels[seqGen.activeHarmEngine % 3u]);
+        static const char* const harmLabels[5] = { "Markov", "Tonnetz", "Quartal", "Jazz", "Messiaen" };
+        setLastActionMsg("Gen: ", harmLabels[seqGen.activeHarmEngine % 5u]);
     } else if (seqGen.target == SEQ_GEN_TARGET_ALL6) {
         saveUndoTracks(seq, 0x3Fu);
-        seqGen.activeHarmEngine = (uint8_t) seqGenRandRange(3u);
+        seqGen.activeHarmEngine = (uint8_t) seqGenRandRange(5u);
         seqGen.activeCpMode = CP_CONTRARY;
         seqGen.activePolyMode = POLY_STANDARD;
         uint8_t genScale = (scaleType == 0u) ? (uint8_t) SC_DOR : scaleType;
         uint16_t cycleReal = (seqGen.density < 45u) ? 128u : 64u;
         buildHarmonicGrid(seq, root, genScale, seqGen.activeHarmEngine, seqGen.spice, cycleReal);
         orchestrateActiveTracks(seq, false, SEQ_GEN_STYLE_CHORD);
-        static const char* const harmLabels[3] = { "Markov", "Tonnetz", "Quartal" };
-        setLastActionMsg("All: ", harmLabels[seqGen.activeHarmEngine % 3u]);
+        static const char* const harmLabels[5] = { "Markov", "Tonnetz", "Quartal", "Jazz", "Messiaen" };
+        setLastActionMsg("All: ", harmLabels[seqGen.activeHarmEngine % 5u]);
     } else if (seqGen.target == SEQ_GEN_TARGET_SCENES) {
         seqGen.undoValid = 0u;
         saveUndoScenes();
@@ -2130,8 +2254,8 @@ void seqGenActionGen(Sequencer *seq) {
             seqGen.activeCpMode = rec.counterpointMode;
             seqGen.activePolyMode = rec.polyMode;
         } else {
-            seqGen.activeHarmEngine = (uint8_t) seqGenRandRange(3u);
-            seqGen.activeCpMode = (uint8_t) seqGenRandRange(4u);
+            seqGen.activeHarmEngine = (uint8_t) seqGenRandRange(5u);
+            seqGen.activeCpMode = (uint8_t) seqGenRandRange(5u);
             seqGen.activePolyMode = POLY_STANDARD;
         }
         uint16_t cycleReal = (seqGen.density < 45u) ? 128u : 64u;
@@ -2439,9 +2563,6 @@ bool seqGenIsTargetScenesOnly() {
 
 const char* seqGenGetStatusBadge(Sequencer *seq) {
     ensureInit();
-    if (getActiveEvolveForTarget(seq) != SEQ_EVO_OFF) {
-        return "EVO!";
-    }
     if (seqGen.target == SEQ_GEN_TARGET_SCENES) {
         return seqGenTargetHasData(seq) ? "SCNS" : "EMPTY";
     }
