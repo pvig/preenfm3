@@ -201,7 +201,7 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
                     bool onSub = seqIsHyperstep(v3);
                     seqUi.cursorOnSubCache = onSub ? 1 : 0;
                     tft_->drawSimpleButton(onSub ? "Sub>" : "Edit", 270, 29, 0,
-                        COLOR_WHITE, COLOR_DARK_YELLOW);
+                        COLOR_BLACK, COLOR_GOLD);
                     drawHoldHintMark(tft_, 0);
                 }
             } else {
@@ -215,15 +215,12 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
                 if (seqUi.editingStep) {
                     tft_->drawSimpleButton("Step+", 270, 29, 1, COLOR_GOLD, COLOR_DARK_YELLOW);
                 } else if (seqUi.editingSub >= 0) {
-                    tft_->drawSimpleButton("Edit", 270, 29, 1, COLOR_WHITE, COLOR_DARK_YELLOW);
+                    tft_->drawSimpleButton("Edit", 270, 29, 1, COLOR_BLACK, COLOR_GOLD);
                 } else {
                     tft_->drawSimpleButton("Perf", 270, 29, 1, COLOR_BLACK, COLOR_GOLD);
                 }
             } else {
-                bool isPerf = (seqMode_ == SEQ_MODE_NORMAL && !seqUi.viewingTrack);
-                tft_->drawSimpleButton("Step", 270, 29, 1,
-                    isPerf ? COLOR_BLACK : COLOR_WHITE,
-                    isPerf ? COLOR_GOLD : COLOR_DARK_YELLOW);
+                tft_->drawSimpleButton("Step", 270, 29, 1, COLOR_BLACK, COLOR_GOLD);
                 if (seqMode_ == SEQ_MODE_NORMAL) {
                     drawHoldHintMark(tft_, 1);
                 }
@@ -236,13 +233,13 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
                 if (seqUi.editingStep || seqUi.editingSub >= 0) {
                     tft_->drawSimpleButton("", 270, 29, 2, COLOR_BLACK, COLOR_BLACK);
                 } else {
-                    tft_->drawSimpleButton("Track", 270, 29, 2, COLOR_WHITE, COLOR_DARK_YELLOW);
+                    tft_->drawSimpleButton("Track", 270, 29, 2, COLOR_BLACK, COLOR_GOLD);
                 }
             } else {
-                bool isPerf = (seqMode_ == SEQ_MODE_NORMAL && !seqUi.viewingTrack);
+                bool isNormal = (seqMode_ == SEQ_MODE_NORMAL);
                 tft_->drawSimpleButton("CC", 270, 29, 2,
-                    isPerf ? COLOR_BLACK : COLOR_WHITE,
-                    isPerf ? COLOR_GOLD : COLOR_DARK_YELLOW);
+                    isNormal ? COLOR_BLACK : COLOR_WHITE,
+                    isNormal ? COLOR_GOLD : COLOR_DARK_YELLOW);
             }
             break;
         case 3:
@@ -652,7 +649,7 @@ void FMDisplaySequencer::buttonLongPressed(int instrument, int button) {
                 if (seqUi.editingSub >= 0) {
                     // Long press B1 inside SUB editor: cycle SUB 1..6
                     seqUi.editingSub = (int8_t) ((seqUi.editingSub + 1) % 6);
-                    alignStepCursor(instrument);
+                    stepCursor_ = 0;
                     refresh(16, 0);
                 } else {
                     // Long press B1 on Step grid: jump directly into SUB 1 editor

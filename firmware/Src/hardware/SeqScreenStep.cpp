@@ -12,6 +12,10 @@ static inline int getActiveStepCount(Sequencer *seq, int instrument) {
     return isEditingSub() ? (int) seq->getSubSteps(seqUi.editingSub) : (int) seq->getNoteSteps(instrument);
 }
 
+static inline StepSeqValue* getActiveSequence(Sequencer *seq, int instrument) {
+    return isEditingSub() ? seq->subGetSequence(seqUi.editingSub) : seq->stepGetSequence(instrument);
+}
+
 static inline int countNormalNotes(const uint8_t *v) {
     int count = 0;
     for (int n = 3; n <= 7; n++) {
@@ -248,6 +252,7 @@ void FMDisplaySequencer::refreshStepSequencerByStep(int instrument, int &refresh
         case 16:
             tft_->fillArea(2, Y_START_SEQ + 2, 236, 166, COLOR_BLACK);
             seqUi.stepPlayheadCache = 0xFF;
+            alignStepCursor(instrument);
             drawStepGridBars(tft_, getActiveMaxSubSteps(instrument), subMode);
             break;
         case 15: {
@@ -334,11 +339,7 @@ void FMDisplaySequencer::refreshStepSequencerByStep(int instrument, int &refresh
             }
             if (!subMode && (onSub ? 1 : 0) != seqUi.cursorOnSubCache) {
                 seqUi.cursorOnSubCache = onSub ? 1 : 0;
-                if (onSub) {
-                    tft_->drawSimpleButton("Sub>", 270, 29, 0, COLOR_WHITE, COLOR_DARK_YELLOW);
-                } else {
-                    tft_->drawSimpleButton("Edit", 270, 29, 0, COLOR_WHITE, COLOR_DARK_YELLOW);
-                }
+                tft_->drawSimpleButton(onSub ? "Sub>" : "Edit", 270, 29, 0, COLOR_BLACK, COLOR_GOLD);
             }
             break;
         }
@@ -385,8 +386,7 @@ void FMDisplaySequencer::refreshStepSequencerByStep(int instrument, int &refresh
 
 bool FMDisplaySequencer::refreshSequence(int instrument) {
     bool subMode = isEditingSub();
-    StepSeqValue *sequence = subMode ? sequencer_->subGetSequence(seqUi.editingSub)
-                                     : sequencer_->stepGetSequence(instrument);
+    StepSeqValue *sequence = getActiveSequence(sequencer_, instrument);
     int numberOfBlocks = 0;
     int activeSubSteps = getActiveMaxSubSteps(instrument);
     while (stepRedrawSequenceIndex_ < 256 && numberOfBlocks < 10) {
@@ -469,17 +469,35 @@ void FMDisplaySequencer::alignStepCursor(int instrument) {
     if (!seqUi.stepSizeManual) {
         if (stepCursor_ < 0) stepCursor_ = 0;
         if (stepCursor_ >= maxSub) stepCursor_ = maxSub - 1;
-        const StepSeqValue *sequence = isEditingSub()
-            ? sequencer_->subGetSequence(seqUi.editingSub)
-            : sequencer_->stepGetSequence(instrument);
+        const StepSeqValue *sequence = getActiveSequence(sequencer_, instrument);
         if (countStepNotes(sequence[stepCursor_]) > 0) {
             snapCursorToEventAt(sequence, stepCursor_, maxSub, stepCursor_, stepSize_);
         } else {
-            stepCursor_ = (stepCursor_ / 4) * 4;
-            stepSize_ = (maxSub - stepCursor_ >= 4) ? 4 : (maxSub - stepCursor_);
-            if (stepSize_ < 1) stepSize_ = 1;
+            int cellStart = (stepCursor_ / 4) * 4;
+            int cellEnd = cellStart + 4;
+            if (cellEnd > maxSub) cellEnd = maxSub;
+            int found = -1;
+            for (int p = cellStart; p < cellEnd; ++p) {
+                if (countStepNotes(sequence[p]) > 0) {
+                    found = p;
+                    break;
+                }
+            }
+            if (found >= 0) {
+                snapCursorToEventAt(sequence, found, maxSub, stepCursor_, stepSize_);
+            } else {
+                stepCursor_ = cellStart;
+                stepSize_ = (maxSub - cellStart >= 4) ? 4 : (maxSub - cellStart);
+                if (stepSize_ < 1) stepSize_ = 1;
+            }
         }
         return;
+    }
+    if (stepSize_ > maxSub) {
+        stepSize_ = maxSub;
+    }
+    if (stepSize_ < 1) {
+        stepSize_ = 1;
     }
     stepCursor_ = (stepCursor_ / stepSize_) * stepSize_;
     if (stepCursor_ < 0) {
@@ -503,9 +521,7 @@ void FMDisplaySequencer::moveStepCursor(int instrument, int stepDelta) {
 
     // Auto-fit mode: snap exactly to each available event (any length or off-grid position),
     // and step cleanly on the 1/16 grid across empty rests.
-    const StepSeqValue *sequence = isEditingSub()
-        ? sequencer_->subGetSequence(seqUi.editingSub)
-        : sequencer_->stepGetSequence(instrument);
+    const StepSeqValue *sequence = getActiveSequence(sequencer_, instrument);
 
     int stepsToMove = (stepDelta >= 0) ? stepDelta : -stepDelta;
     for (int d = 0; d < stepsToMove; ++d) {
