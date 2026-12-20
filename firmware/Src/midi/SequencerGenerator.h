@@ -2,7 +2,7 @@
  * SequencerGenerator.h — Musical Sequence Generator, Diatonic Mutator,
  * Scene Arc Builder (SEQ_SCENE_RECIPES), and Auto-Evolve (Drift / Orbit).
  *
- * 0 bytes DTCMRAM: all runtime state & Undo/Anchor snapshots live in .ram_d1.
+ * 0 bytes DTCMRAM: all runtime state & Undo/Anchor snapshots live in .ram_d2c.
  * All heavy work runs in the main loop (never inside Audio ISR or SysTick).
  */
 #ifndef MIDI_SEQUENCER_GENERATOR_H_

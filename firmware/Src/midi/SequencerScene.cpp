@@ -267,6 +267,10 @@ uint8_t Sequencer::getTimbreMidiChannel(uint8_t timbre) const {
     return (synth_ != 0) ? synth_->getTimbreMidiChannel(timbre) : 0u;
 }
 
+uint8_t Sequencer::getTimbreVoiceRole(uint8_t timbre) const {
+    return (synth_ != 0 && timbre < NUMBER_OF_TIMBRES) ? synth_->getTimbre(timbre)->getCptPartMode() : 0u;
+}
+
 void Sequencer::setTimbreVoiceRole(uint8_t timbre, uint8_t role) {
     if (synth_ != 0 && timbre < NUMBER_OF_TIMBRES) {
         synth_->ccFromSequencer(timbre, SEQ_CC_VOICE_ROLE, role);

@@ -175,6 +175,7 @@ public:
     bool isArpDetached() const;
     bool isTimbreActive(uint8_t timbre) const;
     uint8_t getTimbreMidiChannel(uint8_t timbre) const;
+    uint8_t getTimbreVoiceRole(uint8_t timbre) const;
     void setTimbreVoiceRole(uint8_t timbre, uint8_t role);
     void applyGeneratedScene(uint8_t idx);
     bool processPendingEvolutions();
