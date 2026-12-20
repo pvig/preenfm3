@@ -894,25 +894,32 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
     clearTrackSteps(seq, track);
 
     // Special case: MOTIF (places 1 theme in Sub 1..3 — or reuses existing user Sub —
-    // and sequences 4 harmonically transposed Hyperstep blocks across the parent track)
+    // and sequences harmonically transposed Hyperstep blocks shaped by Density)
     if (style == SEQ_GEN_STYLE_MOTIF) {
         uint8_t subIdx = (uint8_t) (track % 3u);
         populateThemeSubIfEmpty(seq, subIdx, root, genScale, density, spice);
 
         uint8_t scale[24];
         int scLen = buildScaleNotes(root, genScale, 48u, 72u, scale, 24);
-        uint16_t blockSub = (limitSub >= 16u) ? (uint16_t) (limitSub / 4u) : limitSub;
+        uint8_t numBlocks = (density >= 75u && limitSub >= 32u) ? 8u : 4u;
+        uint16_t blockSub = (limitSub >= numBlocks * 4u) ? (uint16_t) (limitSub / numBlocks) : limitSub;
         if (blockSub < 4u) blockSub = limitSub;
 
         uint8_t slot = 0u;
-        for (uint16_t pos = 0u; pos < limitSub && slot < 4u; pos += blockSub, ++slot) {
-            uint8_t deg = seqGen.activeProg[slot];
+        for (uint16_t pos = 0u; pos < limitSub && slot < numBlocks; pos += blockSub, ++slot) {
+            // Low Density (<= 35%): call-and-response phrasing with breathing rests on odd blocks
+            if (density <= 35u && (slot & 1u) != 0u) {
+                continue;
+            }
+            uint8_t deg = seqGen.activeProg[slot & 3u];
             int trp = (scLen > 0) ? ((int) scale[deg % (uint8_t) scLen] - (int) scale[0]) : 0;
             if (trp > 12) trp -= 12;
-            if (slot == 2u && spice >= 60u && trp + 12 <= 19) {
+            if ((slot & 3u) == 2u && spice >= 60u && trp + 12 <= 19) {
                 trp += 12; // Octave lift on 3rd bar climax
             }
-            uint16_t len = (pos + blockSub <= limitSub) ? blockSub : (uint16_t) (limitSub - pos);
+            uint16_t maxLen = (pos + blockSub <= limitSub) ? blockSub : (uint16_t) (limitSub - pos);
+            // Medium Density (40..55%): leave a 1-step breath at the end of each block
+            uint16_t len = (density < 55u && maxLen >= 12u) ? (uint16_t) (maxLen - 4u) : maxLen;
             writeHyperstepEvent(buf, pos, len, limitSub, subIdx, (int8_t) trp);
         }
         refreshTrackStepActivated(seq, track);
@@ -920,11 +927,20 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
     }
 
     // Special case: CHORD (Tonnetz P/L/R, Quartal FM, or voice-led Markov progression)
+    // Density shapes harmonic rhythm: <=35% sparse breathing pads, 40..65% sustained 4-bar, >=70% rhythmic stabs/comping
     if (style == SEQ_GEN_STYLE_CHORD) {
         uint8_t scale[48];
         int scLen = buildScaleNotes(root, genScale, 45u, 76u, scale, 48);
-        uint8_t chordLenSteps = (steps >= 16u) ? (uint8_t) (steps / 4u)
-                              : ((steps >= 8u && density >= 55u) ? (uint8_t) (steps / 2u) : steps);
+        uint8_t chordLenSteps;
+        if (density <= 30u && steps >= 16u) {
+            chordLenSteps = (uint8_t) (steps / 2u); // 2 long slow chords across the loop
+        } else if (steps >= 16u) {
+            chordLenSteps = (uint8_t) (steps / 4u); // 4 chords across the loop
+        } else if (steps >= 8u && density >= 55u) {
+            chordLenSteps = (uint8_t) (steps / 2u);
+        } else {
+            chordLenSteps = steps;
+        }
         if (chordLenSteps < 2u) chordLenSteps = steps;
 
         int center = 60;
@@ -948,11 +964,38 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
                 nCount = buildVoiceLedChord(scale, scLen, deg, harmEngine, spice, center, notes);
             }
             uint8_t vel = (uint8_t) (70u + seqGenRandRange(24u));
+            uint16_t startSub = (uint16_t) s * 4u;
             uint16_t durSub = (uint16_t) chordLenSteps * 4u;
-            if ((uint16_t) s * 4u + durSub > limitSub) {
-                durSub = limitSub - (uint16_t) s * 4u;
+            if (startSub + durSub > limitSub) {
+                durSub = limitSub - startSub;
             }
-            writeStepEvent(buf, (uint16_t) s * 4u, durSub, limitSub, vel, notes, nCount);
+
+            if (density >= 70u && chordLenSteps >= 4u) {
+                // Rhythmic chord comping / stabs within each bar (house / Rhodes / dub feel)
+                uint8_t hits = (density >= 85u && chordLenSteps >= 8u) ? 4u : 2u;
+                uint16_t stabSpacing = (uint16_t) (durSub / hits);
+                if (stabSpacing < 8u) stabSpacing = 8u;
+                for (uint8_t h = 0; h < hits; ++h) {
+                    uint16_t pos = (uint16_t) (startSub + h * stabSpacing);
+                    // Syncopate 2nd hit slightly when Spice >= 40%
+                    if (h == 1u && spice >= 40u && pos + 4u < startSub + durSub) {
+                        pos += 4u;
+                    }
+                    uint16_t stabDur = (stabSpacing >= 12u) ? (uint16_t) (stabSpacing - 4u) : 4u;
+                    if (pos + stabDur > startSub + durSub) {
+                        stabDur = (uint16_t) ((startSub + durSub) - pos);
+                    }
+                    uint8_t hVel = (h == 0u) ? (uint8_t) (vel + 12u) : (uint8_t) (vel - 8u);
+                    if (hVel > 127u) hVel = 127u;
+                    writeStepEvent(buf, pos, stabDur, limitSub, hVel, notes, nCount);
+                }
+            } else {
+                // Sustained pad (<=35%: leave breathing silence at end of bar; 40..65%: full legato)
+                if (density <= 35u && durSub >= 16u) {
+                    durSub = (uint16_t) ((durSub * 3u) / 4u);
+                }
+                writeStepEvent(buf, startSub, durSub, limitSub, vel, notes, nCount);
+            }
             chordIdx++;
         }
         refreshTrackStepActivated(seq, track);
