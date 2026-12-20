@@ -605,6 +605,75 @@ static void writeRatchetEvent(StepSeqValue *buf, uint16_t startSub, uint16_t lim
     }
 }
 
+// ---------------------------------------------------------------------------
+// Hyperstep (Sub 1..6) Auto-Fill & Trigger Helpers (for Spice >= 70%)
+// ---------------------------------------------------------------------------
+static bool subHasNotes(Sequencer *seq, uint8_t subIdx) {
+    if (seq == 0 || subIdx >= SEQ_SUB_COUNT) return false;
+    StepSeqValue *sbuf = seq->subGetSequence(subIdx);
+    uint16_t lim = (uint16_t) seq->getSubSteps(subIdx) * 4u;
+    if (lim > 256u) lim = 256u;
+    for (uint16_t i = 0; i < lim; ++i) {
+        if (sbuf[i].values[2] > 0u && sbuf[i].values[3] > 0u) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void populateSubIfEmpty(Sequencer *seq, uint8_t subIdx, uint8_t style, uint8_t root, uint8_t genScale) {
+    if (seq == 0 || subIdx >= SEQ_SUB_COUNT || subHasNotes(seq, subIdx)) {
+        return; // Never overwrite an existing user Sub!
+    }
+    StepSeqValue *sbuf = seq->subGetSequence(subIdx);
+    memset(sbuf, 0, sizeof(StepSeqValue) * 256u);
+    seq->setSubSteps(subIdx, 4u);
+    seq->setSubClockDiv(subIdx, 1u);
+
+    if (style == SEQ_GEN_STYLE_PERC) {
+        // 4-step crescendo percussive fill (vel 62 -> 82 -> 104 -> 124)
+        static const uint8_t fillVel[4] = { 62u, 82u, 104u, 124u };
+        static const uint8_t fillPitch[4] = { 48u, 50u, 48u, 52u };
+        for (uint8_t k = 0; k < 4u; ++k) {
+            writeStepEvent(sbuf, (uint16_t) k * 4u, 2u, 16u, fillVel[k], &fillPitch[k], 1u);
+        }
+        return;
+    }
+
+    uint8_t minP = (style == SEQ_GEN_STYLE_BASS || style == SEQ_GEN_STYLE_ACID) ? 36u : 60u;
+    uint8_t maxP = (style == SEQ_GEN_STYLE_BASS || style == SEQ_GEN_STYLE_ACID) ? 55u : 84u;
+    uint8_t scale[32];
+    int scLen = buildScaleNotes(root, genScale, minP, maxP, scale, 32);
+
+    // 4-step musical ornament / arpeggio flourish in the active scale
+    static const uint8_t ornPatterns[3][4] = {
+        { 0u, 2u, 4u, 7u }, // Ascending triad + octave sparkle
+        { 4u, 2u, 4u, 0u }, // Mordent / turnaround
+        { 0u, 4u, 2u, 5u }  // Open 5th / 6th lift
+    };
+    uint8_t pSel = (uint8_t) (subIdx % 3u);
+    for (uint8_t k = 0; k < 4u; ++k) {
+        uint8_t note = scale[ornPatterns[pSel][k] % (uint8_t) scLen];
+        uint8_t vel = (uint8_t) (76u + k * 12u);
+        writeStepEvent(sbuf, (uint16_t) k * 4u, 3u, 16u, vel, &note, 1u);
+    }
+}
+
+static void writeHyperstepEvent(StepSeqValue *buf, uint16_t startSub, uint16_t lenSub, uint16_t limitSub,
+                                uint8_t subIdx, int8_t trp) {
+    if (subIdx >= SEQ_SUB_COUNT || startSub >= limitSub) return;
+    if (trp < -24) trp = -24;
+    if (trp > 24) trp = 24;
+    StepSeqValue cell;
+    cell.full = 0u;
+    cell.unique = nextUniqueId();
+    cell.values[2] = (uint8_t) ((int) SEQ_SUB_TRANSP_ZERO + (int) trp);
+    cell.values[3] = (uint8_t) (SEQ_STEP_SUB_BASE + subIdx);
+    for (uint16_t k = 0; k < lenSub && (startSub + k) < limitSub; ++k) {
+        buf[startSub + k] = cell;
+    }
+}
+
 // Generates a 4-chord progression using the 7x7 functional Markov chain
 static void buildMarkovProgression(uint8_t outProg[4]) {
     uint8_t cur = 0u; // Start on tonic (I)
@@ -1098,6 +1167,17 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
         } else {
             writeStepEvent(buf, (uint16_t) s * 4u, gateSub, limitSub, vel, notes, nCount);
         }
+    }
+
+    // High Spice (>= 70%): inject a Hyperstep (Sub 1..6) ornament on the final phrase turnaround
+    if (spice >= 70u && steps >= 16u && seqGenRandRange(100u) < (uint32_t) (spice - 30u)) {
+        uint8_t subIdx = (style == SEQ_GEN_STYLE_PERC)
+            ? (uint8_t) (3u + (track % 3u))  // Sub 4..6 reserved for percussive fills
+            : (uint8_t) (track % 3u);        // Sub 1..3 for melodic/harmonic flourishes
+        populateSubIfEmpty(seq, subIdx, style, root, genScale);
+        uint16_t hsLen = 16u; // 4 steps = full 4-step Sub ornament
+        uint16_t hsStart = (limitSub >= hsLen) ? (uint16_t) (limitSub - hsLen) : 0u;
+        writeHyperstepEvent(buf, hsStart, hsLen, limitSub, subIdx, 0);
     }
 
     refreshTrackStepActivated(seq, track);
@@ -1635,6 +1715,14 @@ static void generateDrumRoleTrack(Sequencer *seq, uint8_t track, uint8_t drumRol
                 writeStepEvent(buf, (uint16_t) s * 4u, 2u, limitSub, vel, &note, 1u);
             }
         }
+    }
+    // High Spice (>= 75%) on Snare or Perc: trigger a 4-step percussive Sub fill at end of loop
+    if (spice >= 75u && steps >= 16u && (drumRole == 1u || drumRole == 3u) && seqGenRandRange(100u) < 55u) {
+        uint8_t subIdx = (drumRole == 1u) ? 3u : 4u; // Sub 4 (Snare fill) or Sub 5 (Perc fill)
+        populateSubIfEmpty(seq, subIdx, SEQ_GEN_STYLE_PERC, 0u, 0u);
+        uint16_t hsLen = 16u;
+        uint16_t hsStart = (limitSub >= hsLen) ? (uint16_t) (limitSub - hsLen) : 0u;
+        writeHyperstepEvent(buf, hsStart, hsLen, limitSub, subIdx, 0);
     }
     refreshTrackStepActivated(seq, track);
 }
