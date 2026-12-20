@@ -72,17 +72,39 @@ struct SceneSlotSpec {
     uint8_t arp[3][SEQ_SCENE_ARP_PARAMS]; // Detached Arp presets for T1..T3
 };
 
+// Music-theory engine selectors (embedded in SceneArcRecipe, 0 bytes RAM)
+enum {
+    HARM_MARKOV  = 0, // Functional diatonic Markov chain (7x7 transition matrix)
+    HARM_TONNETZ = 1, // Neo-Riemannian P / L / R minimal-motion chord transformations
+    HARM_QUARTAL = 2  // Quartal / quintal open voicings (Debussy / FM ambient)
+};
+
+enum {
+    CP_CLOSE    = 0, // Standard smooth voice-leading
+    CP_CONTRARY = 1, // Contrary-motion counterpoint (melody opposes bass contour)
+    CP_MIRROR   = 2, // Diatonic mirror / negative-harmony inversion on answer/B phrase
+    CP_LSYSTEM  = 3  // Fibonacci L-System self-similar fractal phrasing
+};
+
+enum {
+    POLY_STANDARD = 0, // Standard loop lengths + harmonic NDiv
+    POLY_ENO      = 1  // Coprime prime loop lengths (7/11/13/15) + staggered NDiv
+};
+
 struct SceneArcRecipe {
-    const char   *name;      // Short label (max 7 chars)
-    uint8_t       baseStyle; // Motif style used in All+Scn mode
-    uint8_t       hasArp;    // 1 if arp[][] should be written when Arp in Preset == No
+    const char   *name;             // Short label (max 7 chars)
+    uint8_t       baseStyle;        // Motif style used in All+Scn mode
+    uint8_t       hasArp;           // 1 if arp[][] should be written when Arp in Preset == No
+    uint8_t       harmonicEngine;   // HARM_MARKOV / HARM_TONNETZ / HARM_QUARTAL
+    uint8_t       counterpointMode; // CP_CLOSE / CP_CONTRARY / CP_MIRROR / CP_LSYSTEM
+    uint8_t       polyMode;         // POLY_STANDARD / POLY_ENO
     SceneSlotSpec slots[SEQ_SCENE_COUNT];
 };
 
 static const SceneArcRecipe sceneArcRecipes[] = {
     // 1. Reflets dans l'eau — Mediantes chromatiques (+4 / +8 / -3)
     {
-        "Mediant", SEQ_GEN_STYLE_AIRY, 0,
+        "Mediant", SEQ_GEN_STYLE_AIRY, 0, HARM_TONNETZ, CP_CONTRARY, POLY_STANDARD,
         {
             {  0, SC_PMAJ,   0,  75, SPD_X1, 50, 0x00,
                { CPT_PART_LOWER, CPT_PART_UPPER, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
@@ -100,7 +122,7 @@ static const SceneArcRecipe sceneArcRecipes[] = {
     },
     // 2. Pagodes / Estampes — Pedale fixe (Trp = 0), rotation modale
     {
-        "Modal", SEQ_GEN_STYLE_AIRY, 0,
+        "Modal", SEQ_GEN_STYLE_AIRY, 0, HARM_QUARTAL, CP_MIRROR, POLY_STANDARD,
         {
             {  0, SC_PMAJ,   0,  80, SPD_X1, 50, 0x00,
                { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
@@ -118,7 +140,7 @@ static const SceneArcRecipe sceneArcRecipes[] = {
     },
     // 3. L'Apres-midi d'un faune — Triton (+6) et ton entier
     {
-        "Tritone", SEQ_GEN_STYLE_AIRY, 0,
+        "Tritone", SEQ_GEN_STYLE_AIRY, 0, HARM_TONNETZ, CP_CONTRARY, POLY_STANDARD,
         {
             {  0, SC_LYD,    0,  70, SPD_X1, 50, 0x00,
                { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
@@ -136,7 +158,7 @@ static const SceneArcRecipe sceneArcRecipes[] = {
     },
     // 4. La Cathedrale engloutie — Clair-obscur grave & solennel
     {
-        "Cathedr", SEQ_GEN_STYLE_CHORD, 0,
+        "Cathedr", SEQ_GEN_STYLE_CHORD, 0, HARM_QUARTAL, CP_CONTRARY, POLY_STANDARD,
         {
             {  0, SC_DOR,  -12,  60, SPD_D2, 54, 0x00,
                { CPT_PART_BASS, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
@@ -154,7 +176,7 @@ static const SceneArcRecipe sceneArcRecipes[] = {
     },
     // 5. Jeux d'eau / Harpe impressionniste (Arp detache)
     {
-        "Harp", SEQ_GEN_STYLE_CHORD, 1,
+        "Harp", SEQ_GEN_STYLE_CHORD, 1, HARM_QUARTAL, CP_CLOSE, POLY_STANDARD,
         {
             {  0, SC_PMAJ,   0,  70, SPD_X1, 50, 0x06, // T2, T3 muted
                { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
@@ -172,7 +194,7 @@ static const SceneArcRecipe sceneArcRecipes[] = {
     },
     // 6. Carillon polyrythmique (1/8 vs 1/12 triolet vs 1/16)
     {
-        "Chimes", SEQ_GEN_STYLE_CHORD, 1,
+        "Chimes", SEQ_GEN_STYLE_CHORD, 1, HARM_QUARTAL, CP_LSYSTEM, POLY_STANDARD,
         {
             {  0, SC_PMAJ,   0,  75, SPD_X1, 50, 0x04, // T3 muted
                { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
@@ -190,7 +212,7 @@ static const SceneArcRecipe sceneArcRecipes[] = {
     },
     // 7. Minimalisme FM (Steve Reich / Brian Eno)
     {
-        "Minimal", SEQ_GEN_STYLE_CHORD, 1,
+        "Minimal", SEQ_GEN_STYLE_CHORD, 1, HARM_MARKOV, CP_LSYSTEM, POLY_STANDARD,
         {
             {  0, SC_PMAJ,   0,  80, SPD_X1, 50, 0x00,
                { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
@@ -208,7 +230,7 @@ static const SceneArcRecipe sceneArcRecipes[] = {
     },
     // 8. Morphing Pad <-> Pulse (Intro / Couplet / Drop / Break)
     {
-        "PadPlse", SEQ_GEN_STYLE_CHORD, 1,
+        "PadPlse", SEQ_GEN_STYLE_CHORD, 1, HARM_MARKOV, CP_CONTRARY, POLY_STANDARD,
         {
             {  0, SC_MIN,    0,  70, SPD_X1, 50, 0x04, // T3 muted
                { CPT_PART_LOWER, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
@@ -223,6 +245,42 @@ static const SceneArcRecipe sceneArcRecipes[] = {
                { CPT_PART_LOWER, CPT_PART_ALL, CPT_PART_FALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
                { ARP_OFF(), ARP_OFF(), ARP_EXT(1, 1, 0, 10, 10) } }
         }
+    },
+    // 9. Tonnetz — Neo-Riemannian P/L/R minimal-motion harmonic voyage
+    {
+        "Tonnetz", SEQ_GEN_STYLE_CHORD, 0, HARM_TONNETZ, CP_CONTRARY, POLY_STANDARD,
+        {
+            {  0, SC_MAJ,    0,  78, SPD_X1, 50, 0x00,
+               { CPT_PART_BASS, CPT_PART_INNER, CPT_PART_SOPRANO, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  4, SC_MIN,    0,  92, SPD_X1, 50, 0x00,
+               { CPT_PART_BASS, CPT_PART_INNER, CPT_PART_SOPRANO, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  8, SC_LYD,    4, 112, SPD_X1, 52, 0x00,
+               { CPT_PART_LOWER, CPT_PART_UPPER, CPT_PART_RISE, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  0, SC_DOR,    0,  62, SPD_D2, 50, 0x00,
+               { CPT_PART_BASS, CPT_PART_ALL, CPT_PART_FALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } }
+        }
+    },
+    // 10. EnoPoly — Incommensurable prime-length loops (7/11/13/15) + quartal FM voicings
+    {
+        "EnoPoly", SEQ_GEN_STYLE_AIRY, 0, HARM_QUARTAL, CP_MIRROR, POLY_ENO,
+        {
+            {  0, SC_PMAJ,   0,  72, SPD_X1, 50, 0x00,
+               { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  0, SC_LYD,    0,  88, SPD_X1, 50, 0x00,
+               { CPT_PART_LOWER, CPT_PART_UPPER, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  5, SC_DOR,    0, 100, SPD_X1, 50, 0x00,
+               { CPT_PART_EVEN, CPT_PART_ODD, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } },
+            {  9, SC_PMIN,   0,  58, SPD_D2, 50, 0x00,
+               { CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL, CPT_PART_ALL },
+               { ARP_OFF(), ARP_OFF(), ARP_OFF() } }
+        }
     }
 };
 
@@ -231,22 +289,24 @@ static const uint8_t SEQ_SCENE_RECIPE_COUNT = (uint8_t) (sizeof(sceneArcRecipes)
 static const uint8_t SEQ_SCENE_STYLE_COUNT = SEQ_SCENE_RECIPE_COUNT + 1u;
 
 // ---------------------------------------------------------------------------
-// Shared Musical Chord Progressions (scale degrees 0..6, 0 bytes RAM)
+// Functional Harmonic Markov Transition Matrix (7x7 in Flash, 0 bytes RAM)
+// Rows = current degree 0..6 (I..vii); each row lists 4 weighted next degrees
 // ---------------------------------------------------------------------------
-static const uint8_t chordProgressions[8][4] = {
-    { 0, 5, 3, 4 }, // I - vi - IV - V  (classic electronic/pop)
-    { 0, 4, 5, 3 }, // I - V - vi - IV  (anthem / uplifting)
-    { 0, 3, 4, 0 }, // I - IV - V - I   (cadential)
-    { 0, 5, 2, 6 }, // i - VI - III - VII (cinematic minor)
-    { 0, 1, 3, 0 }, // I - II - IV - I  (Lydian / Debussy float)
-    { 0, 3, 0, 4 }, // i - iv - i - v   (hypnotic / modal)
-    { 0, 2, 5, 3 }, // I - iii - vi - IV (ambient / melancholic)
-    { 0, 6, 5, 4 }  // i - VII - VI - V (Andalusian / Phrygian)
+static const uint8_t markovNextDeg[7][4] = {
+    { 5, 3, 4, 1 }, // I   -> vi, IV, V, ii
+    { 4, 4, 3, 5 }, // ii  -> V, V, IV, vi
+    { 5, 3, 1, 4 }, // iii -> vi, IV, ii, V
+    { 4, 0, 1, 5 }, // IV  -> V, I, ii, vi
+    { 0, 0, 5, 3 }, // V   -> I, I, vi, IV
+    { 3, 1, 4, 2 }, // vi  -> IV, ii, V, iii
+    { 0, 2, 5, 0 }  // vii -> I, iii, vi, I
 };
 
-static const char* const chordProgNames[8] = {
-    "I-vi-IV-V", "I-V-vi-IV", "I-IV-V-I", "i-VI-III-VII",
-    "I-II-IV-I", "i-iv-i-v",  "I-iii-vi-IV", "i-VII-VI-V"
+// Fibonacci L-System sequence (A=0, B=1, C=2) pre-expanded to 32 steps (0 bytes RAM)
+// A -> AB, B -> AC, C -> A : self-similar non-repeating minimal phrasing
+static const uint8_t lsysSeq[32] = {
+    0, 1, 0, 2, 0, 1, 0, 0, 1, 0, 2, 0, 1, 0, 1, 0,
+    2, 0, 1, 0, 0, 1, 0, 2, 0, 1, 0, 2, 0, 1, 0, 0
 };
 
 static const char* const genRootNames[12] = {
@@ -282,7 +342,10 @@ struct SeqGenRamState {
     uint8_t      density;                            // 10..95 (%)
     uint8_t      mutPct;                             // 5..60 (%)
     uint8_t      spice;                              // 0..100 (%)
-    uint8_t      activeProgIdx;                      // 0..7 shared chord progression index
+    uint8_t      activeProg[4];                      // 4-chord degree progression (Markov / Tonnetz)
+    uint8_t      activeHarmEngine;                   // HARM_MARKOV / HARM_TONNETZ / HARM_QUARTAL
+    uint8_t      activeCpMode;                       // CP_CLOSE / CP_CONTRARY / CP_MIRROR / CP_LSYSTEM
+    uint8_t      activePolyMode;                     // POLY_STANDARD / POLY_ENO
     uint8_t      evolveMode[NUMBER_OF_TIMBRES];      // 0..8 per track
     uint8_t      evolveMutPct[NUMBER_OF_TIMBRES];    // 5..60 per track
     uint8_t      evolveBarCounter[NUMBER_OF_TIMBRES];
@@ -292,6 +355,7 @@ struct SeqGenRamState {
     uint8_t      undoTrackMask;                      // 6-bit mask of tracks saved in undoSteps
     uint8_t      undoStepActivated[NUMBER_OF_TIMBRES];
     uint8_t      undoNoteDiv[NUMBER_OF_TIMBRES];
+    uint8_t      undoNoteSteps[NUMBER_OF_TIMBRES];
     uint8_t      anchorValidMask;                    // 6-bit mask of tracks with valid anchor
     uint16_t     uniqueCounter;
     uint32_t     rngState;
@@ -467,6 +531,7 @@ static void saveUndoTracks(Sequencer *seq, uint8_t trackMask) {
             memcpy(seqGen.undoSteps[t], seq->stepGetSequence(t), sizeof(StepSeqValue) * 256u);
             seqGen.undoStepActivated[t] = seq->isStepActivated(t) ? 1u : 0u;
             seqGen.undoNoteDiv[t] = seq->getNoteClockDiv(t);
+            seqGen.undoNoteSteps[t] = seq->getNoteSteps(t);
         }
     }
     seqGen.undoValid = 1u;
@@ -519,9 +584,18 @@ static void writeRatchetEvent(StepSeqValue *buf, uint16_t startSub, uint16_t lim
     }
 }
 
+// Generates a 4-chord progression using the 7x7 functional Markov chain
+static void buildMarkovProgression(uint8_t outProg[4]) {
+    uint8_t cur = 0u; // Start on tonic (I)
+    outProg[0] = cur;
+    for (uint8_t i = 1u; i < 4u; ++i) {
+        cur = markovNextDeg[cur % 7u][seqGenRandRange(4u)];
+        outProg[i] = cur;
+    }
+}
+
 // Returns active chord root scale-degree (0..6) for step `s` out of `steps`
-static uint8_t getChordRootDegForStep(uint8_t s, uint8_t steps, uint8_t progIdx) {
-    if (progIdx >= 8u) progIdx = 0u;
+static uint8_t getChordRootDegForStep(uint8_t s, uint8_t steps) {
     uint8_t slot;
     if (steps >= 16u) {
         uint8_t barLen = (uint8_t) (steps / 4u);
@@ -532,29 +606,14 @@ static uint8_t getChordRootDegForStep(uint8_t s, uint8_t steps, uint8_t progIdx)
     } else {
         slot = 0u;
     }
-    return chordProgressions[progIdx][slot];
+    return seqGen.activeProg[slot];
 }
 
-// Builds a voice-led 3-4 note chord close to `targetCenter` (smooth inversions)
-static uint8_t buildVoiceLedChord(const uint8_t *scale, int scLen, uint8_t rootDeg,
-                                  uint8_t spice, int &targetCenter, uint8_t *outNotes) {
-    if (scLen <= 0) return 0u;
-    int baseIdx = (int) rootDeg % scLen;
-    uint8_t nCount = 0u;
-    int raw[4];
-    raw[nCount++] = scale[baseIdx];
-    raw[nCount++] = scale[(baseIdx + 2) % scLen];
-    raw[nCount++] = scale[(baseIdx + 4) % scLen];
-    if (spice >= 40u && scLen >= 6) {
-        // 7th or 9th/sus2 color
-        int extOff = (spice >= 70u && scLen >= 8) ? 8 : 6;
-        raw[nCount++] = scale[(baseIdx + extOff) % scLen];
-    }
-
+// Pulls raw chord pitches by +-12 semitones toward `targetCenter` for smooth voice-leading
+static void voiceLeadNotes(const int *raw, uint8_t nCount, int &targetCenter, uint8_t *outNotes) {
     int sum = 0;
     for (uint8_t i = 0; i < nCount; ++i) {
         int p = raw[i];
-        // Pull note by +-12 semitones toward targetCenter for smooth voice-leading
         while (p - targetCenter > 7 && p - 12 >= 42) {
             p -= 12;
         }
@@ -564,9 +623,78 @@ static uint8_t buildVoiceLedChord(const uint8_t *scale, int scLen, uint8_t rootD
         outNotes[i] = (uint8_t) p;
         sum += p;
     }
-    // Gently update centroid so the progression breathes without drifting out of range
-    targetCenter = (targetCenter * 2 + (sum / (int) nCount)) / 3;
+    if (nCount > 0u) {
+        targetCenter = (targetCenter * 2 + (sum / (int) nCount)) / 3;
+    }
+}
+
+// Builds a voice-led 3-4 note chord (diatonic triad/7th OR quartal/quintal FM voicing)
+static uint8_t buildVoiceLedChord(const uint8_t *scale, int scLen, uint8_t rootDeg,
+                                  uint8_t harmEngine, uint8_t spice, int &targetCenter, uint8_t *outNotes) {
+    if (scLen <= 0) return 0u;
+    int baseIdx = (int) rootDeg % scLen;
+    uint8_t nCount = 0u;
+    int raw[4];
+
+    if (harmEngine == HARM_QUARTAL) {
+        // Quartal / quintal open FM voicing (1 - 4 - b7 - 10): zero muddy harmonic beating
+        raw[nCount++] = scale[baseIdx];
+        raw[nCount++] = scale[(baseIdx + 3) % scLen];
+        raw[nCount++] = scale[(baseIdx + 6) % scLen];
+        if (spice >= 40u && scLen >= 10) {
+            raw[nCount++] = scale[(baseIdx + 9) % scLen];
+        }
+    } else {
+        raw[nCount++] = scale[baseIdx];
+        raw[nCount++] = scale[(baseIdx + 2) % scLen];
+        raw[nCount++] = scale[(baseIdx + 4) % scLen];
+        if (spice >= 40u && scLen >= 6) {
+            int extOff = (spice >= 70u && scLen >= 8) ? 8 : 6;
+            raw[nCount++] = scale[(baseIdx + extOff) % scLen];
+        }
+    }
+
+    voiceLeadNotes(raw, nCount, targetCenter, outNotes);
     return nCount;
+}
+
+// Neo-Riemannian Tonnetz transformation (P / L / R): moves ONLY 1 voice by 1-2 semitones!
+static void stepTonnetzTriad(int triad[3], bool &isMajor, uint8_t op) {
+    if (op == 0u) {
+        // P (Parallel): C maj (0,4,7) <-> C min (0,3,7)
+        triad[1] += isMajor ? -1 : 1;
+        isMajor = !isMajor;
+    } else if (op == 1u) {
+        // L (Leading-tone): C maj (0,4,7) -> E min (4,7,11) | E min -> C maj
+        if (isMajor) {
+            int newFifth = triad[0] - 1;
+            triad[0] = triad[1];
+            triad[1] = triad[2];
+            triad[2] = newFifth + 12;
+        } else {
+            int newRoot = triad[2] + 1;
+            triad[2] = triad[1];
+            triad[1] = triad[0];
+            triad[0] = newRoot - 12;
+        }
+        isMajor = !isMajor;
+    } else {
+        // R (Relative): C maj (0,4,7) -> A min (-3,0,4) | A min -> C maj
+        if (isMajor) {
+            int newRoot = triad[2] + 2 - 12;
+            triad[2] = triad[1];
+            triad[1] = triad[0];
+            triad[0] = newRoot;
+        } else {
+            int newFifth = triad[0] - 2 + 12;
+            triad[0] = triad[1];
+            triad[1] = triad[2];
+            triad[2] = newFifth;
+        }
+        isMajor = !isMajor;
+    }
+    while (triad[0] < 48) { triad[0] += 12; triad[1] += 12; triad[2] += 12; }
+    while (triad[0] > 67) { triad[0] -= 12; triad[1] -= 12; triad[2] -= 12; }
 }
 
 // ---------------------------------------------------------------------------
@@ -587,7 +715,7 @@ static uint8_t resolveAutoStyle(uint8_t track) {
 // Assigns musical clock divisions (NDiv) so harmonies span 4..8 bars without short 1-bar loops.
 // Never called during Mut / Note / Rhtm / Auto-Evolve (those always preserve NDiv).
 static void applyMusicalClockDiv(Sequencer *seq, uint8_t track, uint8_t style, bool forceEnsemble) {
-    if (seq == 0 || track >= NUMBER_OF_TIMBRES) return;
+    if (seq == 0 || track >= NUMBER_OF_TIMBRES || seqGen.activePolyMode == POLY_ENO) return;
     if (style == SEQ_GEN_STYLE_AUTO) {
         style = resolveAutoStyle(track);
     }
@@ -629,12 +757,13 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
     uint8_t root = seq->getScaleRoot();
     uint8_t scaleType = seq->getScaleType();
     uint8_t genScale = (scaleType == 0u) ? (uint8_t) ((style == SEQ_GEN_STYLE_AIRY) ? SC_PMAJ : SC_DOR) : scaleType;
-    uint8_t progIdx = seqGen.activeProgIdx & 7u;
+    uint8_t harmEngine = seqGen.activeHarmEngine;
+    uint8_t cpMode = seqGen.activeCpMode;
 
     StepSeqValue *buf = seq->stepGetSequence(track);
     clearTrackSteps(seq, track);
 
-    // Special case: CHORD (voice-led sustained 3-4 note chords aligned to shared progression)
+    // Special case: CHORD (Tonnetz P/L/R, Quartal FM, or voice-led Markov progression)
     if (style == SEQ_GEN_STYLE_CHORD) {
         uint8_t scale[48];
         int scLen = buildScaleNotes(root, genScale, 45u, 76u, scale, 48);
@@ -642,17 +771,33 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
                               : ((steps >= 8u && density >= 55u) ? (uint8_t) (steps / 2u) : steps);
         if (chordLenSteps < 2u) chordLenSteps = steps;
 
-        int center = 60; // C4 voice-leading anchor
+        int center = 60;
+        bool isMinorScale = (genScale == SC_MIN || genScale == SC_DOR || genScale == SC_PHR || genScale == SC_HMIN || genScale == SC_PMIN);
+        int tonnetzTriad[3] = { 48 + (int) (root % 12u), 48 + (int) (root % 12u) + (isMinorScale ? 3 : 4), 48 + (int) (root % 12u) + 7 };
+        bool tonnetzMaj = !isMinorScale;
+        uint8_t chordIdx = 0u;
+
         for (uint8_t s = 0; s < steps; s += chordLenSteps) {
-            uint8_t deg = getChordRootDegForStep(s, steps, progIdx);
             uint8_t notes[4];
-            uint8_t nCount = buildVoiceLedChord(scale, scLen, deg, spice, center, notes);
+            uint8_t nCount = 0u;
+            if (harmEngine == HARM_TONNETZ) {
+                if (chordIdx > 0u) {
+                    stepTonnetzTriad(tonnetzTriad, tonnetzMaj, (uint8_t) seqGenRandRange(3u));
+                }
+                int raw[4] = { tonnetzTriad[0], tonnetzTriad[1], tonnetzTriad[2], tonnetzTriad[0] + 14 };
+                nCount = (spice >= 45u) ? 4u : 3u;
+                voiceLeadNotes(raw, nCount, center, notes);
+            } else {
+                uint8_t deg = getChordRootDegForStep(s, steps);
+                nCount = buildVoiceLedChord(scale, scLen, deg, harmEngine, spice, center, notes);
+            }
             uint8_t vel = (uint8_t) (70u + seqGenRandRange(24u));
             uint16_t durSub = (uint16_t) chordLenSteps * 4u;
             if ((uint16_t) s * 4u + durSub > limitSub) {
                 durSub = limitSub - (uint16_t) s * 4u;
             }
             writeStepEvent(buf, (uint16_t) s * 4u, durSub, limitSub, vel, notes, nCount);
+            chordIdx++;
         }
         refreshTrackStepActivated(seq, track);
         return;
@@ -771,7 +916,12 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
         uint8_t pIdx = (phraseLen > 0u) ? (uint8_t) ((s / phraseLen) & 3u) : 0u;
         uint8_t pPos = (phraseLen > 0u) ? (uint8_t) (s % phraseLen) : s;
 
-        if (pIdx == 1u && pPos < (phraseLen / 2u) && rMask[pPos] != 0u) {
+        if (cpMode == CP_LSYSTEM && style != SEQ_GEN_STYLE_BASS) {
+            static const int8_t lsysDegMap[3] = { 0, 2, 4 };
+            curOff = lsysDegMap[lsysSeq[s & 31u]] + phraseLift[pIdx];
+        } else if (cpMode == CP_MIRROR && pIdx >= 1u && rMask[pPos] != 0u) {
+            curOff = -((int) fullDegOffset[pPos]) + 4;
+        } else if (pIdx == 1u && pPos < (phraseLen / 2u) && rMask[pPos] != 0u) {
             // A' echoes the opening of A with a subtle answer shift
             curOff = (int) fullDegOffset[pPos] + phraseLift[1];
         } else if (pPos == 0u) {
@@ -821,7 +971,11 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
             freeAfter++;
         }
 
-        uint8_t chordDeg = getChordRootDegForStep(s, steps, progIdx);
+        uint8_t chordDeg = getChordRootDegForStep(s, steps);
+        int8_t contraryBias = 0;
+        if (cpMode == CP_CONTRARY && (style == SEQ_GEN_STYLE_LEAD || style == SEQ_GEN_STYLE_AIRY)) {
+            contraryBias = (int8_t) (-(int) chordDeg);
+        }
         bool inTurnaround = (steps >= 16u && s >= (uint8_t) (steps - 4u));
         uint8_t notes[3];
         uint8_t nCount = 1u;
@@ -866,7 +1020,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
                 break;
             }
             case SEQ_GEN_STYLE_AIRY: {
-                int deg = (int) chordDeg + (int) fullDegOffset[s];
+                int deg = (int) chordDeg + (int) fullDegOffset[s] + (int) contraryBias;
                 if (inTurnaround) deg += 1;
                 while (deg < 0) deg += scLen;
                 deg %= scLen;
@@ -905,7 +1059,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
             }
             case SEQ_GEN_STYLE_LEAD:
             default: {
-                int deg = (int) chordDeg + (int) fullDegOffset[s];
+                int deg = (int) chordDeg + (int) fullDegOffset[s] + (int) contraryBias;
                 if (inTurnaround) {
                     deg += (seqGenRandRange(2u) == 0u) ? 2 : -1;
                 }
@@ -1354,7 +1508,6 @@ static void generateRoleSupportTrack(Sequencer *seq, uint8_t track, bool highLay
     uint8_t root = seq->getScaleRoot();
     uint8_t scaleType = seq->getScaleType();
     uint8_t genScale = (scaleType == 0u) ? (uint8_t) SC_PMAJ : scaleType;
-    uint8_t progIdx = seqGen.activeProgIdx & 7u;
 
     StepSeqValue *buf = seq->stepGetSequence(track);
     clearTrackSteps(seq, track);
@@ -1375,7 +1528,7 @@ static void generateRoleSupportTrack(Sequencer *seq, uint8_t track, bool highLay
 
     for (uint8_t s = 0; s < steps; ++s) {
         if (rMask[s] == 0u) continue;
-        uint8_t chordDeg = getChordRootDegForStep(s, steps, progIdx);
+        uint8_t chordDeg = getChordRootDegForStep(s, steps);
         int deg = (int) chordDeg;
         if (highLayer) {
             // Chord 3rd, 5th, or 9th color in high register
@@ -1506,20 +1659,31 @@ void seqGenActionGen(Sequencer *seq) {
     ensureInit();
     if (seq == 0) return;
 
-    // Pick a fresh shared harmonic progression for this generation pass
-    seqGen.activeProgIdx = (uint8_t) seqGenRandRange(8u);
+    // Generate a fresh Markov harmonic progression
+    buildMarkovProgression(seqGen.activeProg);
 
     if (seqGen.target < NUMBER_OF_TIMBRES) {
         uint8_t t = seqGen.target;
         saveUndoTracks(seq, (uint8_t) (1u << t));
+        // Cycle harmonic & counterpoint engines naturally for single-track variety
+        seqGen.activeHarmEngine = (seqGen.trackStyle == SEQ_GEN_STYLE_AIRY) ? (uint8_t) HARM_QUARTAL
+            : ((seqGen.trackStyle == SEQ_GEN_STYLE_CHORD) ? (uint8_t) seqGenRandRange(3u) : (uint8_t) HARM_MARKOV);
+        seqGen.activeCpMode = (seqGen.trackStyle == SEQ_GEN_STYLE_LEAD || seqGen.trackStyle == SEQ_GEN_STYLE_AIRY)
+            ? (uint8_t) (1u + seqGenRandRange(3u)) : (uint8_t) CP_CLOSE;
+        seqGen.activePolyMode = POLY_STANDARD;
         applyMusicalClockDiv(seq, t, seqGen.trackStyle, false);
         generateSingleTrack(seq, t, seqGen.trackStyle, seqGen.density, seqGen.spice);
         saveAnchorTrack(seq, t);
-        setLastActionMsg("Gen: ", chordProgNames[seqGen.activeProgIdx & 7u]);
+        static const char* const harmLabels[3] = { "Markov", "Tonnetz", "Quartal" };
+        setLastActionMsg("Gen: ", harmLabels[seqGen.activeHarmEngine % 3u]);
     } else if (seqGen.target == SEQ_GEN_TARGET_ALL6) {
         saveUndoTracks(seq, 0x3Fu);
+        seqGen.activeHarmEngine = (uint8_t) seqGenRandRange(3u);
+        seqGen.activeCpMode = CP_CONTRARY;
+        seqGen.activePolyMode = POLY_STANDARD;
         orchestrateActiveTracks(seq, false, SEQ_GEN_STYLE_CHORD);
-        setLastActionMsg("All: ", chordProgNames[seqGen.activeProgIdx & 7u]);
+        static const char* const harmLabels[3] = { "Markov", "Tonnetz", "Quartal" };
+        setLastActionMsg("All: ", harmLabels[seqGen.activeHarmEngine % 3u]);
     } else if (seqGen.target == SEQ_GEN_TARGET_SCENES) {
         seqGen.undoValid = 0u;
         saveUndoScenes();
@@ -1528,9 +1692,27 @@ void seqGenActionGen(Sequencer *seq) {
     } else { // SEQ_GEN_TARGET_ALL_AND_SCENES
         saveUndoTracks(seq, 0x3Fu);
         saveUndoScenes();
-        uint8_t baseStyle = (seqGen.sceneStyle < SEQ_SCENE_RECIPE_COUNT)
-            ? sceneArcRecipes[seqGen.sceneStyle].baseStyle
-            : SEQ_GEN_STYLE_CHORD;
+        uint8_t baseStyle = SEQ_GEN_STYLE_CHORD;
+        if (seqGen.sceneStyle < SEQ_SCENE_RECIPE_COUNT) {
+            const SceneArcRecipe &rec = sceneArcRecipes[seqGen.sceneStyle];
+            baseStyle = rec.baseStyle;
+            seqGen.activeHarmEngine = rec.harmonicEngine;
+            seqGen.activeCpMode = rec.counterpointMode;
+            seqGen.activePolyMode = rec.polyMode;
+        } else {
+            seqGen.activeHarmEngine = (uint8_t) seqGenRandRange(3u);
+            seqGen.activeCpMode = (uint8_t) seqGenRandRange(4u);
+            seqGen.activePolyMode = POLY_STANDARD;
+        }
+        // In EnoPoly mode, assign coprime prime loop lengths (7/11/13/15/9/17) & staggered NDivs
+        if (seqGen.activePolyMode == POLY_ENO) {
+            static const uint8_t enoSteps[NUMBER_OF_TIMBRES] = { 12u, 7u, 11u, 13u, 15u, 9u };
+            static const uint8_t enoDivs[NUMBER_OF_TIMBRES]  = {  4u, 2u,  3u,  2u,  5u, 3u };
+            for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+                seq->setNoteSteps(t, enoSteps[t]);
+                seq->setNoteClockDiv(t, enoDivs[t]);
+            }
+        }
         orchestrateActiveTracks(seq, true, baseStyle);
         applySceneArcRecipe(seq, seqGen.sceneStyle, seqGen.spice);
         setLastActionMsg("Full: ", seqGenGetStyleLabel());
@@ -1622,6 +1804,11 @@ void seqGenActionUndo(Sequencer *seq) {
                 uint8_t curDiv = seq->getNoteClockDiv(t);
                 seq->setNoteClockDiv(t, seqGen.undoNoteDiv[t]);
                 seqGen.undoNoteDiv[t] = curDiv;
+                uint8_t curSteps = seq->getNoteSteps(t);
+                if (seqGen.undoNoteSteps[t] >= 1u && seqGen.undoNoteSteps[t] <= 64u) {
+                    seq->setNoteSteps(t, seqGen.undoNoteSteps[t]);
+                }
+                seqGen.undoNoteSteps[t] = curSteps;
                 refreshTrackStepActivated(seq, t);
             }
         }
