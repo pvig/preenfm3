@@ -3,7 +3,6 @@
  */
 
 #include "SequencerInternal.h"
-#include "SequencerGenerator.h"
 #include "Synth.h"
 #include "FMDisplaySequencer.h"
 
@@ -167,7 +166,14 @@ void Sequencer::emitStepCellNotes(int instrument, const StepSeqValue &cell, int8
     }
 }
 
+static inline void markTrackAnchorDirty(int instrument) {
+    if (instrument >= 0 && instrument < NUMBER_OF_TIMBRES) {
+        seqExtra.tracks[instrument].anchorDirty = 1u;
+    }
+}
+
 void Sequencer::writeLiveStepCell(int instrument, uint8_t recIdx) {
+    markTrackAnchorDirty(instrument);
     if (instrument < 0 || instrument >= NUMBER_OF_TIMBRES || seqExtra.liveStepHeldCount == 0u) {
         return;
     }
@@ -214,7 +220,7 @@ void Sequencer::processStepTrack(int instrument, uint16_t endTimer) {
     uint8_t prevIndex = instrumentStepIndex_[instrument];
     instrumentStepIndex_[instrument] = currentIndex;
     if (currentIndex == 0u && prevIndex > 0u && prevIndex < 255u) {
-        seqGenNotifyTrackLoopWrap((uint8_t) instrument);
+        notifyTrackLoopWrap((uint8_t) instrument);
     }
     uint16_t newUnique = stepNotes[seqNumber][currentIndex].unique;
 
@@ -482,10 +488,12 @@ void Sequencer::setInstrumentStepSeq(int instrument, int index) {
 }
 
 bool Sequencer::stepRecordNotes(int instrument, int stepCursor, int stepSize) {
+    markTrackAnchorDirty(instrument);
     return recordNotesToSlot(instrumentStepSeq_[instrument], instrument, false, stepCursor, stepSize);
 }
 
 void Sequencer::stepClearPart(int instrument, int stepCursor, int stepSize) {
+    markTrackAnchorDirty(instrument);
     int seqNumber = instrumentStepSeq_[instrument];
     clearPartInSlot(seqNumber, instrument, stepCursor, stepSize);
     if (!stepTrackHasAnyNote(seqNumber)) {
@@ -500,6 +508,7 @@ StepSeqValue* Sequencer::stepGetSequence(int instrument) {
 }
 
 void Sequencer::stepClearAll(int instrument) {
+    markTrackAnchorDirty(instrument);
     int seqNumber = instrumentStepSeq_[instrument];
     seqExtra.tracks[instrument].activeSub = 0xFFu;
     emitTrackNoteOff((uint8_t) instrument);
@@ -513,6 +522,7 @@ void Sequencer::stepClearAll(int instrument) {
     if (instrument >= 0 && instrument < NUMBER_OF_TIMBRES) {
         SeqTrackProfile empty = { SEQ_TRK_FAM_UNKNOWN, 0u, 0u, 0u };
         setTrackProfile((uint8_t) instrument, empty);
+        setTrackEvolveMode((uint8_t) instrument, SEQ_EVO_OFF);
     }
 }
 
@@ -521,6 +531,7 @@ uint64_t Sequencer::getStepData(int instrument, int stepCursor) {
 }
 
 void Sequencer::changeCurrentNote(int instrument, int stepCursor, int stepSize, int ticks) {
+    markTrackAnchorDirty(instrument);
     int seqNumber = instrumentStepSeq_[instrument];
     uint8_t curV3 = stepNotes[seqNumber][stepCursor].values[3];
 
@@ -601,6 +612,7 @@ void Sequencer::changeCurrentNote(int instrument, int stepCursor, int stepSize, 
 }
 
 void Sequencer::changeCurrentVelocity(int instrument, int stepCursor, int stepSize, int ticks) {
+    markTrackAnchorDirty(instrument);
     int seqNumber = instrumentStepSeq_[instrument];
     uint8_t curV3 = stepNotes[seqNumber][stepCursor].values[3];
 
@@ -688,6 +700,9 @@ void Sequencer::changeStepNoteSlot(int instrument, int subIdx, int stepCursor, i
         return;
     }
     bool isSub = (subIdx >= 0 && subIdx < SEQ_SUB_COUNT);
+    if (!isSub) {
+        markTrackAnchorDirty(instrument);
+    }
     int seqSlot = isSub ? (NUMBER_OF_TIMBRES + subIdx) : instrumentStepSeq_[instrument];
 
     uint8_t cur = stepNotes[seqSlot][stepCursor].values[3 + noteSlot];
@@ -776,6 +791,9 @@ void Sequencer::changeStepVelocity(int instrument, int subIdx, int stepCursor, i
         return;
     }
     bool isSub = (subIdx >= 0 && subIdx < SEQ_SUB_COUNT);
+    if (!isSub) {
+        markTrackAnchorDirty(instrument);
+    }
     int seqSlot = isSub ? (NUMBER_OF_TIMBRES + subIdx) : instrumentStepSeq_[instrument];
 
     bool anyNote = false;

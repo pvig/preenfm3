@@ -72,6 +72,8 @@ void Sequencer::rewind() {
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
         seqExtra.tracks[i].activeSub = 0xFFu;
         seqExtra.tracks[i].phaseOriginTick = 0u;
+        seqExtra.tracks[i].evolveBarCounter = 0u;
+        seqExtra.tracks[i].evolveAckCount = seqExtra.tracks[i].evolveReqCount;
         emitTrackNoteOff((uint8_t) i);
         lastInstrument16bitTimer_[i] = 0;
         instrumentStepIndex_[i] = 255;
@@ -163,6 +165,10 @@ void Sequencer::reset(bool synthNoteOff) {
             seqExtra.tracks[i].profile.minPitch = 0u;
             seqExtra.tracks[i].profile.maxPitch = 0u;
             seqExtra.tracks[i].profile.subIdx = 0u;
+            seqExtra.tracks[i].evolveMode = SEQ_EVO_OFF;
+            seqExtra.tracks[i].evolveMutPct = 20u;
+            seqExtra.tracks[i].evolveBarCounter = 0u;
+            seqExtra.tracks[i].evolveAckCount = seqExtra.tracks[i].evolveReqCount;
         }
     }
 
@@ -180,8 +186,106 @@ void Sequencer::setStepActivated(uint8_t instrument, bool active) {
     }
 }
 
+static const uint8_t seqEvolveCadenceBars[SEQ_EVO_COUNT] = {
+    0u, 1u, 2u, 4u, 8u, 1u, 2u, 4u, 8u
+};
+
+uint8_t Sequencer::getTrackEvolveMode(uint8_t track) const {
+    if (track >= NUMBER_OF_TIMBRES) {
+        return SEQ_EVO_OFF;
+    }
+    uint8_t m = seqExtra.tracks[track].evolveMode;
+    return (m < SEQ_EVO_COUNT) ? m : (uint8_t) SEQ_EVO_OFF;
+}
+
+void Sequencer::setTrackEvolveMode(uint8_t track, uint8_t mode) {
+    if (track >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    if (mode >= SEQ_EVO_COUNT) {
+        mode = SEQ_EVO_OFF;
+    }
+    SeqTrackExtra &tr = seqExtra.tracks[track];
+    tr.evolveMode = mode;
+    tr.evolveBarCounter = 0u;
+    tr.anchorDirty = 0u;
+    if (mode >= SEQ_EVO_ORBIT_1B) {
+        seqGenCaptureAnchor(this, track);
+    }
+}
+
+uint8_t Sequencer::getTrackEvolveMutPct(uint8_t track) const {
+    if (track >= NUMBER_OF_TIMBRES) {
+        return 20u;
+    }
+    uint8_t p = seqExtra.tracks[track].evolveMutPct;
+    return (p < 5u) ? 20u : ((p > 60u) ? 60u : p);
+}
+
+void Sequencer::setTrackEvolveMutPct(uint8_t track, uint8_t pct) {
+    if (track >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    if (pct < 5u) pct = 5u;
+    if (pct > 60u) pct = 60u;
+    seqExtra.tracks[track].evolveMutPct = pct;
+}
+
+bool Sequencer::isAnyEvolveActive() const {
+    for (uint8_t t = 0u; t < NUMBER_OF_TIMBRES; ++t) {
+        if (seqExtra.tracks[t].evolveMode != SEQ_EVO_OFF) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void Sequencer::notifyTrackLoopWrap(uint8_t track) {
+    if (track >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    SeqTrackExtra &tr = seqExtra.tracks[track];
+    uint8_t mode = tr.evolveMode;
+    if (mode == SEQ_EVO_OFF || mode >= SEQ_EVO_COUNT) {
+        return;
+    }
+    uint8_t cadence = seqEvolveCadenceBars[mode];
+    if (cadence == 0u) {
+        return;
+    }
+    tr.evolveBarCounter++;
+    if (tr.evolveBarCounter >= cadence) {
+        tr.evolveBarCounter = 0u;
+        asm volatile("" ::: "memory");
+        tr.evolveReqCount = (uint8_t) (tr.evolveReqCount + 1u);
+    }
+}
+
 bool Sequencer::processPendingEvolutions() {
-    return seqGenProcessPendingEvolutions(this);
+    bool mutatedAny = false;
+    for (uint8_t t = 0u; t < NUMBER_OF_TIMBRES; ++t) {
+        SeqTrackExtra &tr = seqExtra.tracks[t];
+        uint8_t req = tr.evolveReqCount;
+        uint8_t ack = tr.evolveAckCount;
+        if ((uint8_t) (req - ack) == 0u) {
+            continue;
+        }
+        tr.evolveAckCount = req;
+        asm volatile("" ::: "memory");
+
+        uint8_t mode = tr.evolveMode;
+        if (mode == SEQ_EVO_OFF || mode >= SEQ_EVO_COUNT) {
+            continue;
+        }
+        if (tr.anchorDirty != 0u) {
+            tr.anchorDirty = 0u;
+            seqGenInvalidateAnchor(t);
+        }
+        if (seqGenEvolveTrack(this, t, mode, getTrackEvolveMutPct(t))) {
+            mutatedAny = true;
+        }
+    }
+    return mutatedAny;
 }
 
 // ---------------------------------------------------------------------------
@@ -459,6 +563,12 @@ void Sequencer::setTempo(float newTempo) {
 }
 
 void Sequencer::start() {
+    if (current16bitTimer_ == 0 && millisTimer_ == 0) {
+        for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
+            seqExtra.tracks[i].evolveBarCounter = 0u;
+            seqExtra.tracks[i].evolveAckCount = seqExtra.tracks[i].evolveReqCount;
+        }
+    }
     running_ = true;
     if (!externalClock_ && current16bitTimer_ == 0 && millisTimer_ == 0) {
         precount_ = 1023;

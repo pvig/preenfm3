@@ -357,6 +357,8 @@ void Sequencer::applySceneNow(uint8_t idx, bool synthOnly) {
                 if (muted_[t] != targetMute) {
                     setMuted((uint8_t) t, targetMute);
                 }
+                seqExtra.tracks[t].evolveBarCounter = 0u;
+                seqExtra.tracks[t].evolveAckCount = seqExtra.tracks[t].evolveReqCount;
             }
             if (synth_ != 0) {
                 synth_->ccFromSequencer((uint8_t) t, SEQ_CC_VOICE_ROLE, sc.roles[t]);

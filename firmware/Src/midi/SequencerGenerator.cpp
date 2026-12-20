@@ -27,11 +27,6 @@ struct SeqGenRamState {
     uint8_t      activeHarmEngine;                   // HARM_MARKOV / HARM_TONNETZ / HARM_QUARTAL
     uint8_t      activeCpMode;                       // CP_CLOSE / CP_CONTRARY / CP_MIRROR / CP_LSYSTEM
     uint8_t      activePolyMode;                     // POLY_STANDARD / POLY_ENO / POLY_GROOVE
-    uint8_t      evolveMode[NUMBER_OF_TIMBRES];      // 0..8 per track
-    uint8_t      evolveMutPct[NUMBER_OF_TIMBRES];    // 5..60 per track
-    uint8_t      evolveBarCounter[NUMBER_OF_TIMBRES];
-    volatile uint8_t evolveReqCount[NUMBER_OF_TIMBRES]; // SPSC lock-free: written ONLY by ISR
-    uint8_t      evolveAckCount[NUMBER_OF_TIMBRES];     // SPSC lock-free: written ONLY by main loop
     uint8_t      undoValid;                          // 0 = none, 1 = steps, 2 = scenes, 3 = both
     uint8_t      undoSwapped;                        // 0 = Undo available, 1 = currently showing original (Redo)
     uint8_t      undoTrackMask;                      // 6-bit mask of tracks saved in undoSteps
@@ -1704,11 +1699,6 @@ void seqGenOnEnterMenu(Sequencer *seq, uint8_t currentTrack) {
 
 void seqGenResetAll() {
     ensureInit();
-    for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
-        seqGen.evolveMode[t] = SEQ_GEN_EVO_OFF;
-        seqGen.evolveBarCounter[t] = 0u;
-        seqGen.evolveAckCount[t] = seqGen.evolveReqCount[t];
-    }
     seqGen.undoValid = 0u;
     seqGen.undoSwapped = 0u;
     seqGen.undoTrackMask = 0u;
@@ -1716,26 +1706,27 @@ void seqGenResetAll() {
     setLastActionMsg("", 0);
 }
 
-static uint8_t getActiveEvolveForTarget(bool *isMixedOut = 0) {
+static uint8_t getActiveEvolveForTarget(Sequencer *seq, bool *isMixedOut = 0) {
     if (isMixedOut != 0) *isMixedOut = false;
+    if (seq == 0) return SEQ_EVO_OFF;
     if (seqGen.target < NUMBER_OF_TIMBRES) {
-        return seqGen.evolveMode[seqGen.target];
+        return seq->getTrackEvolveMode(seqGen.target);
     }
-    uint8_t firstActive = SEQ_GEN_EVO_OFF;
+    uint8_t firstActive = SEQ_EVO_OFF;
     bool mixed = false;
     for (uint8_t t = 0u; t < NUMBER_OF_TIMBRES; ++t) {
-        uint8_t m = seqGen.evolveMode[t];
-        if (m != SEQ_GEN_EVO_OFF) {
-            if (firstActive == SEQ_GEN_EVO_OFF) {
+        uint8_t m = seq->getTrackEvolveMode(t);
+        if (m != SEQ_EVO_OFF) {
+            if (firstActive == SEQ_EVO_OFF) {
                 firstActive = m;
             } else if (m != firstActive) {
                 mixed = true;
             }
-        } else if (firstActive != SEQ_GEN_EVO_OFF) {
+        } else if (firstActive != SEQ_EVO_OFF) {
             mixed = true;
         }
     }
-    if (firstActive != SEQ_GEN_EVO_OFF && seqGen.evolveMode[0] == SEQ_GEN_EVO_OFF) {
+    if (firstActive != SEQ_EVO_OFF && seq->getTrackEvolveMode(0u) == SEQ_EVO_OFF) {
         mixed = true;
     }
     if (isMixedOut != 0) *isMixedOut = mixed;
@@ -1743,16 +1734,13 @@ static uint8_t getActiveEvolveForTarget(bool *isMixedOut = 0) {
 }
 
 static void setEvolveForTarget(Sequencer *seq, uint8_t mode) {
-    if (mode >= SEQ_GEN_EVO_COUNT) mode = SEQ_GEN_EVO_OFF;
+    if (seq == 0) return;
+    if (mode >= SEQ_EVO_COUNT) mode = SEQ_EVO_OFF;
     uint8_t startT = (seqGen.target < NUMBER_OF_TIMBRES) ? seqGen.target : 0u;
     uint8_t endT = (seqGen.target < NUMBER_OF_TIMBRES) ? (uint8_t) (seqGen.target + 1u) : NUMBER_OF_TIMBRES;
     for (uint8_t t = startT; t < endT; ++t) {
-        seqGen.evolveMode[t] = mode;
-        seqGen.evolveMutPct[t] = seqGen.mutPct;
-        seqGen.evolveBarCounter[t] = 0u;
-        if (mode >= SEQ_GEN_EVO_ORBIT_1B && seq != 0) {
-            saveAnchorTrack(seq, t);
-        }
+        seq->setTrackEvolveMutPct(t, seqGen.mutPct);
+        seq->setTrackEvolveMode(t, mode);
     }
 }
 
@@ -1801,8 +1789,10 @@ bool seqGenChangeParam(Sequencer *seq, int encoder, int ticks) {
             if (next > 60) next = 60;
             if (next == (int) seqGen.mutPct) return false;
             seqGen.mutPct = (uint8_t) next;
-            for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
-                seqGen.evolveMutPct[t] = seqGen.mutPct;
+            if (seq != 0) {
+                for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+                    seq->setTrackEvolveMutPct(t, seqGen.mutPct);
+                }
             }
             return true;
         }
@@ -1815,10 +1805,10 @@ bool seqGenChangeParam(Sequencer *seq, int encoder, int ticks) {
             return true;
         }
         case 5: { // E6: Evolve
-            int cur = (int) getActiveEvolveForTarget();
+            int cur = (int) getActiveEvolveForTarget(seq);
             int next = cur + delta;
             if (next < 0) next = 0;
-            if (next >= SEQ_GEN_EVO_COUNT) next = SEQ_GEN_EVO_COUNT - 1;
+            if (next >= SEQ_EVO_COUNT) next = SEQ_EVO_COUNT - 1;
             if (next == cur) return false;
             setEvolveForTarget(seq, (uint8_t) next);
             return true;
@@ -2303,66 +2293,47 @@ void seqGenActionUndo(Sequencer *seq) {
 }
 
 // ---------------------------------------------------------------------------
-// Auto-Evolve Hooks (SPSC Lock-Free ISR -> Main Loop Bridge, 0 IRQ masking)
+// Auto-Evolve Engine Hooks (Scheduled by Sequencer, Executed in Main Loop)
 // ---------------------------------------------------------------------------
-void seqGenNotifyTrackLoopWrap(uint8_t track) {
-    if (!seqGenInitialized || track >= NUMBER_OF_TIMBRES) {
-        return;
-    }
-    uint8_t mode = seqGen.evolveMode[track];
-    if (mode == SEQ_GEN_EVO_OFF || mode >= SEQ_GEN_EVO_COUNT) {
-        return;
-    }
-    uint8_t cadence = evolveCadenceBars[mode];
-    if (cadence == 0u) {
-        return;
-    }
-    seqGen.evolveBarCounter[track]++;
-    if (seqGen.evolveBarCounter[track] >= cadence) {
-        seqGen.evolveBarCounter[track] = 0u;
-        asm volatile("" ::: "memory");
-        seqGen.evolveReqCount[track] = (uint8_t) (seqGen.evolveReqCount[track] + 1u);
+void seqGenCaptureAnchor(Sequencer *seq, uint8_t track) {
+    ensureInit();
+    if (seq != 0 && track < NUMBER_OF_TIMBRES && trackHasNotes(seq, track)) {
+        saveAnchorTrack(seq, track);
     }
 }
 
-bool seqGenProcessPendingEvolutions(Sequencer *seq) {
-    if (!seqGenInitialized || seq == 0) {
+void seqGenInvalidateAnchor(uint8_t track) {
+    if (!seqGenInitialized || track >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    seqGen.anchorValidMask &= (uint8_t) (~(1u << track));
+}
+
+bool seqGenEvolveTrack(Sequencer *seq, uint8_t track, uint8_t mode, uint8_t mutPct) {
+    ensureInit();
+    if (seq == 0 || track >= NUMBER_OF_TIMBRES || mode == SEQ_EVO_OFF) {
         return false;
     }
-    bool mutatedAny = false;
-
-    for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
-        uint8_t req = seqGen.evolveReqCount[t];
-        uint8_t ack = seqGen.evolveAckCount[t];
-        if ((uint8_t) (req - ack) == 0u) continue;
-        // Consume all coalesced wraps cleanly (8-bit wrap-around safe)
-        seqGen.evolveAckCount[t] = req;
-        asm volatile("" ::: "memory");
-
-        uint8_t mode = seqGen.evolveMode[t];
-        if (mode == SEQ_GEN_EVO_OFF) continue;
-
-        if (mode >= SEQ_GEN_EVO_ORBIT_1B) {
-            // Orbit mode: restore anchor before applying fresh micro-mutation
-            if ((seqGen.anchorValidMask & (1u << t)) != 0u) {
-                memcpy(seq->stepGetSequence(t), seqGen.anchorSteps[t], sizeof(StepSeqValue) * 256u);
-            } else if (trackHasNotes(seq, t)) {
-                saveAnchorTrack(seq, t);
-            }
-        }
-        if (trackHasNotes(seq, t)) {
-            mutateSingleTrack(seq, t, seqGen.evolveMutPct[t], seqGen.spice, false, false);
-            // If user was viewing a restored Undo state (Redo pending), invalidate stale Redo
-            // so pressing Undo/Redo never silently overwrites the fresh Auto-Evolve state.
-            if (seqGen.undoSwapped != 0u && (seqGen.undoValid & 1u) != 0u
-                    && (seqGen.undoTrackMask & (1u << t)) != 0u) {
-                seqGen.undoValid &= (uint8_t) (~1u);
-                seqGen.undoSwapped = 0u;
-            }
-            mutatedAny = true;
+    if (mode >= SEQ_EVO_ORBIT_1B) {
+        // Orbit mode: restore anchor before applying fresh micro-mutation
+        if ((seqGen.anchorValidMask & (1u << track)) != 0u) {
+            memcpy(seq->stepGetSequence(track), seqGen.anchorSteps[track], sizeof(StepSeqValue) * 256u);
+        } else if (trackHasNotes(seq, track)) {
+            saveAnchorTrack(seq, track);
         }
     }
-    return mutatedAny;
+    if (!trackHasNotes(seq, track)) {
+        return false;
+    }
+    mutateSingleTrack(seq, track, mutPct, seqGen.spice, false, false);
+    // If user was viewing a restored Undo state (Redo pending), invalidate stale Redo
+    // so pressing Undo/Redo never silently overwrites the fresh Auto-Evolve state.
+    if (seqGen.undoSwapped != 0u && (seqGen.undoValid & 1u) != 0u
+            && (seqGen.undoTrackMask & (1u << track)) != 0u) {
+        seqGen.undoValid &= (uint8_t) (~1u);
+        seqGen.undoSwapped = 0u;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -2425,12 +2396,12 @@ uint8_t seqGenGetSpice() {
     return seqGen.spice;
 }
 
-const char* seqGenGetEvolveLabel() {
+const char* seqGenGetEvolveLabel(Sequencer *seq) {
     ensureInit();
     bool mixed = false;
-    uint8_t mode = getActiveEvolveForTarget(&mixed);
+    uint8_t mode = getActiveEvolveForTarget(seq, &mixed);
     if (mixed) return "Mix";
-    return (mode < SEQ_GEN_EVO_COUNT) ? evolveLabels[mode] : "Off";
+    return (mode < SEQ_EVO_COUNT) ? evolveLabels[mode] : "Off";
 }
 
 bool seqGenTargetHasData(Sequencer *seq) {
@@ -2466,17 +2437,9 @@ bool seqGenIsTargetScenesOnly() {
     return (seqGen.target == SEQ_GEN_TARGET_SCENES);
 }
 
-bool seqGenIsAnyEvolveActive() {
-    if (!seqGenInitialized) return false;
-    for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
-        if (seqGen.evolveMode[t] != SEQ_GEN_EVO_OFF) return true;
-    }
-    return false;
-}
-
 const char* seqGenGetStatusBadge(Sequencer *seq) {
     ensureInit();
-    if (getActiveEvolveForTarget() != SEQ_GEN_EVO_OFF) {
+    if (getActiveEvolveForTarget(seq) != SEQ_EVO_OFF) {
         return "EVO!";
     }
     if (seqGen.target == SEQ_GEN_TARGET_SCENES) {

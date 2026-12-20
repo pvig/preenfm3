@@ -140,6 +140,10 @@ void Sequencer::getFullDefaultState(uint8_t* buffer, uint32_t *size, uint8_t seq
             buffer[index++] = 0u;
         }
     }
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        buffer[index++] = (uint8_t) SEQ_EVO_OFF; // evolveMode
+        buffer[index++] = 20u;                   // evolveMutPct
+    }
 
     *size = index;
 }
@@ -226,6 +230,10 @@ void Sequencer::getFullState(uint8_t* buffer, uint32_t *size) {
             buffer[index++] = hg.slots[sl].notes[n];
         }
     }
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        buffer[index++] = getTrackEvolveMode((uint8_t) t);
+        buffer[index++] = getTrackEvolveMutPct((uint8_t) t);
+    }
 
     *size = index;
 }
@@ -245,6 +253,10 @@ void Sequencer::setFullState(uint8_t* buffer) {
         seqExtra.tracks[t].profile.minPitch = 0u;
         seqExtra.tracks[t].profile.maxPitch = 0u;
         seqExtra.tracks[t].profile.subIdx = 0u;
+        seqExtra.tracks[t].evolveMode = SEQ_EVO_OFF;
+        seqExtra.tracks[t].evolveMutPct = 20u;
+        seqExtra.tracks[t].evolveBarCounter = 0u;
+        seqExtra.tracks[t].evolveAckCount = seqExtra.tracks[t].evolveReqCount;
         transpose_[t] = 0;
     }
 
@@ -444,6 +456,13 @@ void Sequencer::loadStateVersion4(uint8_t* buffer) {
         }
     }
     setHarmonicGrid(hg);
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        uint8_t evoMode = buffer[index++];
+        uint8_t evoMut = buffer[index++];
+        if (evoMode >= SEQ_EVO_COUNT) evoMode = SEQ_EVO_OFF;
+        setTrackEvolveMutPct((uint8_t) t, (evoMut >= 5u && evoMut <= 60u) ? evoMut : 20u);
+        setTrackEvolveMode((uint8_t) t, evoMode);
+    }
 }
 
 const char* Sequencer::getSequenceNameInBuffer(char* buffer) {

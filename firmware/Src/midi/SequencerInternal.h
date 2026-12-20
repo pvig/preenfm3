@@ -65,6 +65,12 @@ struct SeqTrackExtra {
     uint32_t phaseOriginTick;      // Per-track phase origin for Track ReSync (0 = global aligned)
     uint8_t  soundingNotes[5];     // Actually emitted MIDI pitches per track
     SeqTrackProfile profile;       // Shared musical DNA (family, pitch range, subIdx) saved in V4
+    uint8_t  evolveMode;           // SeqEvolveMode (0=Off, 1..4=Drift, 5..8=Orbit) saved in V4
+    uint8_t  evolveMutPct;         // 5..60 (%) mutation intensity saved in V4
+    uint8_t  evolveBarCounter;     // Loop-wrap counter (written in ISR)
+    volatile uint8_t evolveReqCount; // SPSC lock-free: written ONLY by ISR
+    uint8_t  evolveAckCount;       // SPSC lock-free: written ONLY by main loop
+    uint8_t  anchorDirty;          // Set on manual Step edit so Orbit recaptures new anchor
 };
 
 // Per-Hyperstep sub-sequence settings (Sub 1..6 backed by stepNotes[6..11])

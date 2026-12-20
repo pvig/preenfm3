@@ -39,19 +39,6 @@ enum SeqGenTrackStyle {
     SEQ_GEN_TRACK_STYLE_COUNT = 9
 };
 
-enum SeqGenEvolveMode {
-    SEQ_GEN_EVO_OFF = 0,
-    SEQ_GEN_EVO_DRIFT_1B = 1,
-    SEQ_GEN_EVO_DRIFT_2B = 2,
-    SEQ_GEN_EVO_DRIFT_4B = 3,
-    SEQ_GEN_EVO_DRIFT_8B = 4,
-    SEQ_GEN_EVO_ORBIT_1B = 5,
-    SEQ_GEN_EVO_ORBIT_2B = 6,
-    SEQ_GEN_EVO_ORBIT_4B = 7,
-    SEQ_GEN_EVO_ORBIT_8B = 8,
-    SEQ_GEN_EVO_COUNT = 9
-};
-
 // Lifecycle & reset
 void seqGenOnEnterMenu(Sequencer *seq, uint8_t currentTrack);
 void seqGenResetAll();
@@ -66,9 +53,10 @@ void seqGenActionNotes(Sequencer *seq);
 void seqGenActionRhythm(Sequencer *seq);
 void seqGenActionUndo(Sequencer *seq);
 
-// Auto-Evolve hooks (ISR-safe trigger -> main loop execution)
-void seqGenNotifyTrackLoopWrap(uint8_t track);
-bool seqGenProcessPendingEvolutions(Sequencer *seq);
+// Auto-Evolve engine hooks (scheduled by Sequencer, executed in main loop)
+void seqGenCaptureAnchor(Sequencer *seq, uint8_t track);
+void seqGenInvalidateAnchor(uint8_t track);
+bool seqGenEvolveTrack(Sequencer *seq, uint8_t track, uint8_t mode, uint8_t mutPct);
 
 // UI query helpers for FMDisplayMenu
 uint8_t     seqGenGetTarget();
@@ -77,13 +65,12 @@ const char* seqGenGetStyleLabel();
 uint8_t     seqGenGetDensity();
 uint8_t     seqGenGetMutPct();
 uint8_t     seqGenGetSpice();
-const char* seqGenGetEvolveLabel();
+const char* seqGenGetEvolveLabel(Sequencer *seq);
 bool        seqGenTargetHasData(Sequencer *seq);
 bool        seqGenCanUndo();
 bool        seqGenIsUndoSwapped();
 bool        seqGenIsTargetSceneMode();
 bool        seqGenIsTargetScenesOnly();
-bool        seqGenIsAnyEvolveActive();
 const char* seqGenGetStatusBadge(Sequencer *seq);
 const char* seqGenGetLastActionMsg();
 void        seqGenGetScaleLabel(Sequencer *seq, char *buf);

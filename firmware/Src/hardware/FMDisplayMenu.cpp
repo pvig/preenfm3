@@ -352,7 +352,7 @@ void FMDisplayMenu::encoderTurned(int currentTimbre, int encoder, int ticks) {
                     tft_->print((int) seqGenGetSpice());
                     tft_->print('%');
                 } else if (encoder == 5) {
-                    const char *evoLbl = seqGenGetEvolveLabel();
+                    const char *evoLbl = seqGenGetEvolveLabel(seq);
                     TFT_COLOR evoCol = scenesOnly ? COLOR_DARK_GRAY
                                      : ((evoLbl[0] == 'O' && evoLbl[1] == 'f') ? COLOR_GRAY : COLOR_CYAN);
                     tft_->fillArea(168, 204, 68, 22, COLOR_BLACK);
@@ -1373,7 +1373,7 @@ displayChars: tft_->setCharBackgroundColor(COLOR_BLACK);
             tft_->print((int) seqGenGetSpice());
             tft_->print('%');
 
-            const char *evoLbl = seqGenGetEvolveLabel();
+            const char *evoLbl = seqGenGetEvolveLabel(seq);
             TFT_COLOR evoCol = scenesOnly ? COLOR_DARK_GRAY
                              : ((evoLbl[0] == 'O' && evoLbl[1] == 'f') ? COLOR_GRAY : COLOR_CYAN);
             tft_->setCharColor(evoCol);

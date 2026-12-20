@@ -59,6 +59,19 @@ enum SeqHarmMode {
     SEQ_HARM_COUNT = 3
 };
 
+enum SeqEvolveMode {
+    SEQ_EVO_OFF      = 0,
+    SEQ_EVO_DRIFT_1B = 1,
+    SEQ_EVO_DRIFT_2B = 2,
+    SEQ_EVO_DRIFT_4B = 3,
+    SEQ_EVO_DRIFT_8B = 4,
+    SEQ_EVO_ORBIT_1B = 5,
+    SEQ_EVO_ORBIT_2B = 6,
+    SEQ_EVO_ORBIT_4B = 7,
+    SEQ_EVO_ORBIT_8B = 8,
+    SEQ_EVO_COUNT    = 9
+};
+
 struct SeqHarmonicSlot {
     uint8_t rootMidi;     // Reference chord root MIDI pitch (C3..B3, 48..59)
     uint8_t scaleDeg;     // Diatonic degree 0..6
@@ -217,6 +230,11 @@ public:
     void setTimbreVoiceRole(uint8_t timbre, uint8_t role);
     SeqTrackProfile getTrackProfile(uint8_t instrument) const;
     void setTrackProfile(uint8_t instrument, const SeqTrackProfile &profile);
+    uint8_t getTrackEvolveMode(uint8_t track) const;
+    void setTrackEvolveMode(uint8_t track, uint8_t mode);
+    uint8_t getTrackEvolveMutPct(uint8_t track) const;
+    void setTrackEvolveMutPct(uint8_t track, uint8_t pct);
+    bool isAnyEvolveActive() const;
     void applyGeneratedScene(uint8_t idx);
     bool processPendingEvolutions();
     bool isTrackSounding(uint8_t instrument) const;
@@ -348,6 +366,7 @@ private:
     void emitTrackNoteOff(uint8_t instrument);
     void emitStepCellNotes(int instrument, const StepSeqValue &cell, int8_t extraTrp);
     uint8_t applyTrackPitch(uint8_t instrument, uint8_t rawNote, int8_t extraTrp) const;
+    void notifyTrackLoopWrap(uint8_t track);
     // Vector Motion Recording & Polymetric Loops (implemented in SequencerMotion.cpp, 0 bytes DTCMRAM)
     void initMotionState();
     void resetMotionState();

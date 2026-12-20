@@ -323,12 +323,8 @@ static const char* const trackStyleLabels[SEQ_GEN_TRACK_STYLE_COUNT] = {
     "Bass", "Lead", "Arp", "Chord", "Airy", "Acid", "Perc", "Motif", "Auto"
 };
 
-static const char* const evolveLabels[SEQ_GEN_EVO_COUNT] = {
+static const char* const evolveLabels[SEQ_EVO_COUNT] = {
     "Off", "Drft1", "Drft2", "Drft4", "Drft8", "Orbt1", "Orbt2", "Orbt4", "Orbt8"
-};
-
-static const uint8_t evolveCadenceBars[SEQ_GEN_EVO_COUNT] = {
-    0, 1, 2, 4, 8, 1, 2, 4, 8
 };
 
 #endif /* MIDI_SEQUENCER_GENERATOR_RECIPES_H_ */
