@@ -42,7 +42,25 @@ static void drawStepSizeLabel(TftDisplay *tft, int stepSize) {
     else if (stepSize == 8) seqPrintSmallStr(tft, "1/8");
     else if (stepSize == 16) seqPrintSmallStr(tft, "1/4");
     else if (stepSize == 32) seqPrintSmallStr(tft, "1/2");
-    else seqPrintSmallStr(tft, "1bar");
+    else if (stepSize == 64) seqPrintSmallStr(tft, "1bar");
+    else {
+        seqPrintSmallInt(tft, stepSize);
+        seqPrintSmallStr(tft, "/64");
+    }
+}
+
+static void snapCursorToEventAt(const StepSeqValue *seq, int pos, int maxSub, int &cursorOut, int &sizeOut) {
+    uint16_t uid = seq[pos].unique;
+    int start = pos;
+    while (start > 0 && countStepNotes(seq[start - 1]) > 0 && seq[start - 1].unique == uid) {
+        start--;
+    }
+    int end = pos + 1;
+    while (end < maxSub && countStepNotes(seq[end]) > 0 && seq[end].unique == uid) {
+        end++;
+    }
+    cursorOut = start;
+    sizeOut = (end > start) ? (end - start) : 1;
 }
 
 static void drawStepHeaderTitle(TftDisplay *tft, SynthState *synthState, int instrument, bool subMode, bool showTargets) {
@@ -283,7 +301,11 @@ void FMDisplaySequencer::refreshStepSequencerByStep(int instrument, int &refresh
             tft_->setCursorInPixel(86, Y_START_SEQ + 18);
             tft_->setCharColor(COLOR_LIGHT_GRAY);
             seqPrintSmallStr(tft_, "Sz:");
-            tft_->setCharColor(COLOR_WHITE);
+            tft_->setCharColor(seqUi.stepSizeManual ? COLOR_WHITE : COLOR_GOLD);
+            if (!seqUi.stepSizeManual) {
+                tft_->printSmallChar('A');
+                tft_->printSmallChar(':');
+            }
             drawStepSizeLabel(tft_, stepSize_);
             break;
         }
@@ -444,6 +466,21 @@ int FMDisplaySequencer::getActiveMaxSubSteps(int instrument) const {
 
 void FMDisplaySequencer::alignStepCursor(int instrument) {
     int maxSub = getActiveMaxSubSteps(instrument);
+    if (!seqUi.stepSizeManual) {
+        if (stepCursor_ < 0) stepCursor_ = 0;
+        if (stepCursor_ >= maxSub) stepCursor_ = maxSub - 1;
+        const StepSeqValue *sequence = isEditingSub()
+            ? sequencer_->subGetSequence(seqUi.editingSub)
+            : sequencer_->stepGetSequence(instrument);
+        if (countStepNotes(sequence[stepCursor_]) > 0) {
+            snapCursorToEventAt(sequence, stepCursor_, maxSub, stepCursor_, stepSize_);
+        } else {
+            stepCursor_ = (stepCursor_ / 4) * 4;
+            stepSize_ = (maxSub - stepCursor_ >= 4) ? 4 : (maxSub - stepCursor_);
+            if (stepSize_ < 1) stepSize_ = 1;
+        }
+        return;
+    }
     stepCursor_ = (stepCursor_ / stepSize_) * stepSize_;
     if (stepCursor_ < 0) {
         stepCursor_ = 0;
@@ -454,15 +491,103 @@ void FMDisplaySequencer::alignStepCursor(int instrument) {
 
 void FMDisplaySequencer::moveStepCursor(int instrument, int stepDelta) {
     int maxSub = getActiveMaxSubSteps(instrument);
-    stepCursor_ = (stepCursor_ / stepSize_) * stepSize_ + stepSize_ * stepDelta;
-    if (stepCursor_ < 0) {
-        stepCursor_ = ((maxSub - 1) / stepSize_) * stepSize_;
-    } else if (stepCursor_ >= maxSub) {
-        stepCursor_ = 0;
+    if (seqUi.stepSizeManual) {
+        stepCursor_ = (stepCursor_ / stepSize_) * stepSize_ + stepSize_ * stepDelta;
+        if (stepCursor_ < 0) {
+            stepCursor_ = ((maxSub - 1) / stepSize_) * stepSize_;
+        } else if (stepCursor_ >= maxSub) {
+            stepCursor_ = 0;
+        }
+        return;
+    }
+
+    // Auto-fit mode: snap exactly to each available event (any length or off-grid position),
+    // and step cleanly on the 1/16 grid across empty rests.
+    const StepSeqValue *sequence = isEditingSub()
+        ? sequencer_->subGetSequence(seqUi.editingSub)
+        : sequencer_->stepGetSequence(instrument);
+
+    int stepsToMove = (stepDelta >= 0) ? stepDelta : -stepDelta;
+    for (int d = 0; d < stepsToMove; ++d) {
+        if (stepDelta > 0) {
+            int nextPos = stepCursor_ + stepSize_;
+            if (nextPos >= maxSub) {
+                nextPos = 0;
+            }
+            if (countStepNotes(sequence[nextPos]) > 0) {
+                snapCursorToEventAt(sequence, nextPos, maxSub, stepCursor_, stepSize_);
+                continue;
+            }
+            // Look ahead inside the current 1/16 cell for an off-grid event start
+            int cellEnd = ((nextPos / 4) + 1) * 4;
+            if (cellEnd > maxSub) cellEnd = maxSub;
+            int found = -1;
+            for (int p = nextPos + 1; p < cellEnd; ++p) {
+                if (countStepNotes(sequence[p]) > 0) {
+                    found = p;
+                    break;
+                }
+            }
+            if (found >= 0) {
+                snapCursorToEventAt(sequence, found, maxSub, stepCursor_, stepSize_);
+            } else {
+                // Empty 1/16 slot
+                int emptyPos = (nextPos % 4 == 0) ? nextPos : cellEnd;
+                if (emptyPos >= maxSub) emptyPos = 0;
+                if (countStepNotes(sequence[emptyPos]) > 0) {
+                    snapCursorToEventAt(sequence, emptyPos, maxSub, stepCursor_, stepSize_);
+                } else {
+                    stepCursor_ = emptyPos;
+                    stepSize_ = (maxSub - emptyPos >= 4) ? 4 : (maxSub - emptyPos);
+                    if (stepSize_ < 1) stepSize_ = 1;
+                }
+            }
+        } else {
+            int prevPos = stepCursor_ - 1;
+            if (prevPos < 0) {
+                prevPos = maxSub - 1;
+            }
+            if (countStepNotes(sequence[prevPos]) > 0) {
+                snapCursorToEventAt(sequence, prevPos, maxSub, stepCursor_, stepSize_);
+                continue;
+            }
+            // Look back inside prevPos's 1/16 cell for an off-grid event
+            int cellStart = (prevPos / 4) * 4;
+            int found = -1;
+            for (int p = prevPos - 1; p >= cellStart; --p) {
+                if (countStepNotes(sequence[p]) > 0) {
+                    found = p;
+                    break;
+                }
+            }
+            if (found >= 0) {
+                snapCursorToEventAt(sequence, found, maxSub, stepCursor_, stepSize_);
+            } else {
+                stepCursor_ = cellStart;
+                stepSize_ = (maxSub - cellStart >= 4) ? 4 : (maxSub - cellStart);
+                if (stepSize_ < 1) stepSize_ = 1;
+            }
+        }
     }
 }
 
 bool FMDisplaySequencer::resizeStepCursor(int instrument, int ticks) {
+    if (!seqUi.stepSizeManual) {
+        // Leaving Auto mode: lock to nearest power-of-2 grid size
+        seqUi.stepSizeManual = 1;
+        int pow2 = 1;
+        while (pow2 < stepSize_ && pow2 < 64) {
+            pow2 *= 2;
+        }
+        stepSize_ = pow2;
+        if (ticks < 0 && stepSize_ > 1) {
+            stepSize_ /= 2;
+        } else if (ticks > 0 && stepSize_ < 64) {
+            stepSize_ *= 2;
+        }
+        alignStepCursor(instrument);
+        return true;
+    }
     if (ticks > 0) {
         if (stepSize_ >= 64) {
             return false;
@@ -470,7 +595,10 @@ bool FMDisplaySequencer::resizeStepCursor(int instrument, int ticks) {
         stepSize_ *= 2;
     } else {
         if (stepSize_ <= 1) {
-            return false;
+            // Turning below 1/64 returns to Auto-fit mode
+            seqUi.stepSizeManual = 0;
+            alignStepCursor(instrument);
+            return true;
         }
         stepSize_ /= 2;
     }

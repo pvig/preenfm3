@@ -50,6 +50,7 @@ struct SeqUiState {
     uint8_t muteComboAnchor;      // First button of an active multi-button Mute chord (0..5, 0xFF = none)
     uint32_t muteComboTick;       // HAL_GetTick() of last event in the Mute chord
     uint8_t ccGenShape;           // Cycles 0..3 (Wave / Ramp / Decay / S&H) for GenCC button on CC screen
+    uint8_t stepSizeManual;       // 0 = Auto-fit exact event span, 1 = explicit fixed stepSize_ grid
     float   lastVolume[NUMBER_OF_TIMBRES];
     float   lastGainReduction[NUMBER_OF_TIMBRES];
 };
