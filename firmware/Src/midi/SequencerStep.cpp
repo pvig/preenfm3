@@ -8,7 +8,7 @@
 #include "FMDisplaySequencer.h"
 
 // 12-bit pitch-class masks relative to scaleRoot (bit 0 = root, bit 1 = m2, ..., bit 11 = M7)
-static const uint16_t seqScaleMasks[SEQ_SCALE_COUNT] = {
+const uint16_t seqScaleMasks[SEQ_SCALE_COUNT] = {
     0x0FFFu, // 0: Chromatic (Off)
     0x0AB5u, // 1: Major          (0,2,4,5,7,9,11)
     0x05ADu, // 2: Natural Minor  (0,2,3,5,7,8,10)
@@ -21,11 +21,33 @@ static const uint16_t seqScaleMasks[SEQ_SCALE_COUNT] = {
     0x0295u  // 9: Pentatonic Maj (0,2,4,7,9)
 };
 
+static inline const SeqHarmonicSlot* getActiveLiveHarmonicSlot() {
+    if (seqExtra.harmGrid.valid == 0u) {
+        return 0;
+    }
+    uint16_t slotSteps = (seqExtra.harmGrid.slotRealSteps >= 4u) ? seqExtra.harmGrid.slotRealSteps : 16u;
+    uint32_t realStep = seqExtra.absTick >> 6; // 64 absTicks = 1 sixteenth-note step
+    uint8_t slotIdx = (uint8_t) ((realStep / (uint32_t) slotSteps) & 3u);
+    return &seqExtra.harmGrid.slots[slotIdx];
+}
+
 static inline uint8_t quantizeNoteToScale(uint8_t instrument, int16_t pitch) {
     if (pitch < 1) pitch = 1;
     if (pitch > 126) pitch = 126;
-    if (instrument >= NUMBER_OF_TIMBRES || seqExtra.tracks[instrument].harmFollow == 0) {
+    if (instrument >= NUMBER_OF_TIMBRES || seqExtra.tracks[instrument].harmFollow == SEQ_HARM_OFF) {
         return (uint8_t) pitch;
+    }
+    // In Chord-Follow mode, preserve exact chord tones (including chromatic Tonnetz mediants)
+    if (seqExtra.tracks[instrument].harmFollow == SEQ_HARM_CHORD) {
+        const SeqHarmonicSlot *sl = getActiveLiveHarmonicSlot();
+        if (sl != 0 && sl->noteCount > 0u) {
+            int pPc = (int) pitch % 12;
+            for (uint8_t i = 0u; i < sl->noteCount; ++i) {
+                if (((int) sl->notes[i] % 12) == pPc) {
+                    return (uint8_t) pitch;
+                }
+            }
+        }
     }
     uint8_t packed = seqExtra.globalScale;
     uint8_t st = packed & 0x0Fu;
@@ -54,10 +76,19 @@ static inline uint8_t quantizeNoteToScale(uint8_t instrument, int16_t pitch) {
 }
 
 uint8_t Sequencer::applyTrackPitch(uint8_t instrument, uint8_t rawNote, int8_t extraTrp) const {
-    int16_t sceneTrp = (instrument < NUMBER_OF_TIMBRES && seqExtra.tracks[instrument].harmFollow != 0)
-        ? (int16_t) seqExtra.globalTranspose
-        : 0;
-    int16_t pitch = (int16_t) rawNote + (int16_t) transpose_[instrument] + sceneTrp + (int16_t) extraTrp;
+    uint8_t hMode = (instrument < NUMBER_OF_TIMBRES) ? seqExtra.tracks[instrument].harmFollow : (uint8_t) SEQ_HARM_OFF;
+    int16_t sceneTrp = (hMode != SEQ_HARM_OFF) ? (int16_t) seqExtra.globalTranspose : 0;
+    int16_t chordTrp = 0;
+    if (hMode == SEQ_HARM_CHORD) {
+        const SeqHarmonicSlot *sl = getActiveLiveHarmonicSlot();
+        if (sl != 0) {
+            chordTrp = (int16_t) sl->rootMidi - (int16_t) seqExtra.harmGrid.slots[0].rootMidi;
+            // Shortest voice-leading interval (-6..+6 semitones) for smooth melodic/bass motion
+            while (chordTrp > 6) chordTrp -= 12;
+            while (chordTrp < -6) chordTrp += 12;
+        }
+    }
+    int16_t pitch = (int16_t) rawNote + (int16_t) transpose_[instrument] + sceneTrp + chordTrp + (int16_t) extraTrp;
     return quantizeNoteToScale(instrument, pitch);
 }
 
@@ -479,6 +510,10 @@ void Sequencer::stepClearAll(int instrument) {
     instrumentStepLastUnique_[instrument] = 0;
     stepNumberOfNotesOn_ = 0;
     stepActivated_[seqNumber] = false;
+    if (instrument >= 0 && instrument < NUMBER_OF_TIMBRES) {
+        SeqTrackProfile empty = { SEQ_TRK_FAM_UNKNOWN, 0u, 0u, 0u };
+        setTrackProfile((uint8_t) instrument, empty);
+    }
 }
 
 uint64_t Sequencer::getStepData(int instrument, int stepCursor) {

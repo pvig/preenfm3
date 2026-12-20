@@ -76,12 +76,20 @@ static void drawTrackValCCLen(TftDisplay *tft, Sequencer *seq, int instrument) {
 }
 
 static void drawTrackValHarm(TftDisplay *tft, Sequencer *seq, int instrument) {
-    bool follow = seq->isTrackHarmFollow((uint8_t) instrument);
+    uint8_t mode = seq->getTrackHarmMode((uint8_t) instrument);
     tft->fillArea(X_TRK_C2, Y_TRK_R2V, 60, 20, COLOR_BLACK);
     tft->setCharBackgroundColor(COLOR_BLACK);
     tft->setCursorInPixel(X_TRK_C2, Y_TRK_R2V);
-    tft->setCharColor(follow ? COLOR_CYAN : COLOR_GRAY);
-    tft->print(follow ? "On" : "Off");
+    if (mode == SEQ_HARM_CHORD) {
+        tft->setCharColor(COLOR_GOLD);
+        tft->print("Chd");
+    } else if (mode == SEQ_HARM_SCALE) {
+        tft->setCharColor(COLOR_CYAN);
+        tft->print("Scl");
+    } else {
+        tft->setCharColor(COLOR_GRAY);
+        tft->print("Off");
+    }
 }
 
 static void drawTrackValScn(TftDisplay *tft, Sequencer *seq, int instrument) {
@@ -314,11 +322,16 @@ void FMDisplaySequencer::encoderTurnedPerf(int instrument, int encoder, int tick
                 }
                 break;
             }
-            case 4: { // Enc 5: Follow global Scale/Harmony (On / Off — disable for drums/perc)
-                bool cur = sequencer_->isTrackHarmFollow((uint8_t) instrument);
-                bool next = (ticks > 0);
-                if (cur != next) {
-                    sequencer_->setTrackHarmFollow((uint8_t) instrument, next);
+            case 4: { // Enc 5: Harmony mode (Off / Scl / Chd — live Chord-Follow via shared HarmonicGrid)
+                int cur = (int) sequencer_->getTrackHarmMode((uint8_t) instrument);
+                int next = cur + ((ticks > 0) ? 1 : -1);
+                if (next < 0) next = 0;
+                if (next >= SEQ_HARM_COUNT) next = SEQ_HARM_COUNT - 1;
+                if (next != cur) {
+                    if (next == SEQ_HARM_CHORD) {
+                        sequencer_->ensureHarmonicGridFromTracks();
+                    }
+                    sequencer_->setTrackHarmMode((uint8_t) instrument, (uint8_t) next);
                     drawTrackValHarm(tft_, sequencer_, instrument);
                 }
                 break;

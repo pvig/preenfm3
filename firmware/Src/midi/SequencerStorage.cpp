@@ -124,6 +124,22 @@ void Sequencer::getFullDefaultState(uint8_t* buffer, uint32_t *size, uint8_t seq
     for (int sc = 0; sc < SEQ_SCENE_COUNT; sc++) {
         writeSceneToBuffer(defScene, buffer, index);
     }
+    // SEQ_VERSION4 extension: shared TrackProfile (24 B) + HarmonicGrid (32 B)
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        buffer[index++] = (uint8_t) SEQ_TRK_FAM_UNKNOWN;
+        buffer[index++] = 0u;
+        buffer[index++] = 0u;
+        buffer[index++] = 0u;
+    }
+    buffer[index++] = 4u;  // harmGrid.numSlots
+    buffer[index++] = 0u;  // harmGrid.valid
+    buffer[index++] = 16u; // harmGrid.slotRealSteps lo
+    buffer[index++] = 0u;  // harmGrid.slotRealSteps hi
+    for (int sl = 0; sl < 4; sl++) {
+        for (int b = 0; b < 7; b++) {
+            buffer[index++] = 0u;
+        }
+    }
 
     *size = index;
 }
@@ -175,7 +191,7 @@ void Sequencer::getFullState(uint8_t* buffer, uint32_t *size) {
         buffer[index++] = isKeyTranspose((uint8_t) t) ? 1 : 0;
     }
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        buffer[index++] = isTrackHarmFollow((uint8_t) t) ? 1 : 0;
+        buffer[index++] = getTrackHarmMode((uint8_t) t);
     }
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         buffer[index++] = isTrackSceneFollow((uint8_t) t) ? 1 : 0;
@@ -188,6 +204,27 @@ void Sequencer::getFullState(uint8_t* buffer, uint32_t *size) {
     buffer[index++] = getActiveScene();
     for (int sc = 0; sc < SEQ_SCENE_COUNT; sc++) {
         writeSceneToBuffer(seqExtra.scenes[sc], buffer, index);
+    }
+    // SEQ_VERSION4 extension: shared TrackProfile (24 B) + HarmonicGrid (32 B)
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        const SeqTrackProfile &p = seqExtra.tracks[t].profile;
+        buffer[index++] = p.family;
+        buffer[index++] = p.minPitch;
+        buffer[index++] = p.maxPitch;
+        buffer[index++] = p.subIdx;
+    }
+    const SeqHarmonicGrid &hg = seqExtra.harmGrid;
+    buffer[index++] = hg.numSlots;
+    buffer[index++] = hg.valid;
+    buffer[index++] = (uint8_t) (hg.slotRealSteps & 0xFFu);
+    buffer[index++] = (uint8_t) ((hg.slotRealSteps >> 8) & 0xFFu);
+    for (int sl = 0; sl < 4; sl++) {
+        buffer[index++] = hg.slots[sl].rootMidi;
+        buffer[index++] = hg.slots[sl].scaleDeg;
+        buffer[index++] = hg.slots[sl].noteCount;
+        for (int n = 0; n < 4; n++) {
+            buffer[index++] = hg.slots[sl].notes[n];
+        }
     }
 
     *size = index;
@@ -204,6 +241,10 @@ void Sequencer::setFullState(uint8_t* buffer) {
         setTrackHarmFollow((uint8_t) t, true);
         setTrackSceneFollow((uint8_t) t, true);
         setKeyTranspose((uint8_t) t, false);
+        seqExtra.tracks[t].profile.family = SEQ_TRK_FAM_UNKNOWN;
+        seqExtra.tracks[t].profile.minPitch = 0u;
+        seqExtra.tracks[t].profile.maxPitch = 0u;
+        seqExtra.tracks[t].profile.subIdx = 0u;
         transpose_[t] = 0;
     }
 
@@ -217,6 +258,9 @@ void Sequencer::setFullState(uint8_t* buffer) {
         break;
     case SEQ_VERSION3:
         loadStateVersion3(buffer);
+        break;
+    case SEQ_VERSION4:
+        loadStateVersion4(buffer);
         break;
     }
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
@@ -295,6 +339,13 @@ void Sequencer::loadStateVersion2(uint8_t* buffer) {
     }
 }
 
+static uint32_t readV3ScenesAndReturnIndex(const uint8_t *buffer, uint32_t index) {
+    for (int sc = 0; sc < SEQ_SCENE_COUNT; sc++) {
+        readSceneFromBuffer(seqExtra.scenes[sc], buffer, index);
+    }
+    return index;
+}
+
 void Sequencer::loadStateVersion3(uint8_t* buffer) {
     uint32_t index = 1; // skip VERSION
     for (int s = 0; s < 12; s++) {
@@ -344,7 +395,7 @@ void Sequencer::loadStateVersion3(uint8_t* buffer) {
         setKeyTranspose((uint8_t) t, buffer[index++] != 0);
     }
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        setTrackHarmFollow((uint8_t) t, buffer[index++] != 0);
+        setTrackHarmMode((uint8_t) t, buffer[index++]);
     }
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         setTrackSceneFollow((uint8_t) t, buffer[index++] != 0);
@@ -357,12 +408,50 @@ void Sequencer::loadStateVersion3(uint8_t* buffer) {
     uint8_t actSc = buffer[index++];
     seqExtra.activeScene = (actSc < SEQ_SCENE_COUNT) ? actSc : 0xFFu;
     seqExtra.pendingScene = 0xFFu;
-    for (int sc = 0; sc < SEQ_SCENE_COUNT; sc++) {
-        readSceneFromBuffer(seqExtra.scenes[sc], buffer, index);
-    }
+    index = readV3ScenesAndReturnIndex(buffer, index);
     if (seqExtra.activeScene < SEQ_SCENE_COUNT && seqExtra.scenes[seqExtra.activeScene].valid != 0) {
         applySceneNow(seqExtra.activeScene, true);
     }
+}
+
+void Sequencer::loadStateVersion4(uint8_t* buffer) {
+    loadStateVersion3(buffer);
+    // V3 header fixed byte length:
+    // 1 (ver) + 12 (name) + 1 (extClk) + 4 (tempo) + 2 (lastFree)
+    // + 6 * 8 (timbres) + 12 (stepAct)
+    // + 6*3 (motSteps/noteDiv/motDiv) + 6*2 (subSteps/subDiv) + 1 (scale)
+    // + 6*3 (kTrp/harm/scene) + 6 (global/scene meta) + 4 * 56 (scenes)
+    uint32_t index = 1u + 12u + 1u + 4u + 2u + (NUMBER_OF_TIMBRES * 8u) + NUMBER_OF_STEP_SEQUENCES
+        + (NUMBER_OF_TIMBRES * 3u) + (SEQ_SUB_COUNT * 2u) + 1u + (NUMBER_OF_TIMBRES * 3u) + 6u
+        + (SEQ_SCENE_COUNT * (6u + NUMBER_OF_TIMBRES + 1u + NUMBER_OF_TIMBRES * SEQ_SCENE_ARP_PARAMS + 1u));
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        SeqTrackProfile p;
+        p.family = buffer[index++];
+        if (p.family >= SEQ_TRK_FAM_COUNT) p.family = SEQ_TRK_FAM_UNKNOWN;
+        p.minPitch = buffer[index++];
+        p.maxPitch = buffer[index++];
+        p.subIdx = buffer[index++];
+        if (p.subIdx >= SEQ_SUB_COUNT) p.subIdx = 0u;
+        setTrackProfile((uint8_t) t, p);
+    }
+    SeqHarmonicGrid hg;
+    hg.numSlots = buffer[index++];
+    if (hg.numSlots == 0u || hg.numSlots > 4u) hg.numSlots = 4u;
+    hg.valid = (buffer[index++] != 0u) ? 1u : 0u;
+    uint16_t lo = buffer[index++];
+    uint16_t hi = buffer[index++];
+    hg.slotRealSteps = (uint16_t) (lo | (hi << 8));
+    if (hg.slotRealSteps < 4u || hg.slotRealSteps > 256u) hg.slotRealSteps = 16u;
+    for (int sl = 0; sl < 4; sl++) {
+        hg.slots[sl].rootMidi = buffer[index++];
+        hg.slots[sl].scaleDeg = buffer[index++] % 7u;
+        hg.slots[sl].noteCount = buffer[index++];
+        if (hg.slots[sl].noteCount > 4u) hg.slots[sl].noteCount = 4u;
+        for (int n = 0; n < 4; n++) {
+            hg.slots[sl].notes[n] = buffer[index++];
+        }
+    }
+    setHarmonicGrid(hg);
 }
 
 const char* Sequencer::getSequenceNameInBuffer(char* buffer) {
@@ -371,6 +460,7 @@ const char* Sequencer::getSequenceNameInBuffer(char* buffer) {
     case SEQ_VERSION1:
     case SEQ_VERSION2:
     case SEQ_VERSION3:
+    case SEQ_VERSION4:
         return buffer + 1;
     }
     return "##";

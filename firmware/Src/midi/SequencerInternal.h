@@ -51,7 +51,7 @@ struct SeqTrackExtra {
     uint8_t  noteClockDiv;         // 1..32 (/1../32)
     uint8_t  motionClockDiv;       // 0 = Sync to noteClockDiv, 1..32 = independent
     uint8_t  keyTransposeEnabled;  // 0/1 per track
-    uint8_t  harmFollow;           // 1 = follows global scale/harmony (default), 0 = bypass (drums/perc)
+    uint8_t  harmFollow;           // SeqHarmMode: 0=Off, 1=Scale (default), 2=Chord-Follow live
     uint8_t  sceneFollow;          // 1 = controlled by Scenes S1..S4 (mute/role/arp, default), 0 = independent
     uint8_t  motionSustainActive;
     uint8_t  motionCursorOutOfSync;
@@ -64,6 +64,7 @@ struct SeqTrackExtra {
     uint32_t activeSubStartTick;
     uint32_t phaseOriginTick;      // Per-track phase origin for Track ReSync (0 = global aligned)
     uint8_t  soundingNotes[5];     // Actually emitted MIDI pitches per track
+    SeqTrackProfile profile;       // Shared musical DNA (family, pitch range, subIdx) saved in V4
 };
 
 // Per-Hyperstep sub-sequence settings (Sub 1..6 backed by stepNotes[6..11])
@@ -116,6 +117,7 @@ struct SeqExtraState {
     uint8_t           liveStepDirty;        // Set when live step rec writes new data (for UI refresh)
     uint16_t          liveStepUid;          // Active unique ID for current legato hold
     uint32_t          liveStepChordTick;    // absTick of last chord-start NoteOn (for chord grouping)
+    SeqHarmonicGrid   harmGrid;             // Shared real-time 4-chord progression (32 bytes, saved in V4)
     SeqScene          scenes[SEQ_SCENE_COUNT];
     SeqTrackExtra     tracks[NUMBER_OF_TIMBRES];
     SeqSubExtra       subs[SEQ_SUB_COUNT];
@@ -126,6 +128,7 @@ struct SeqExtraState {
 extern SeqMidiAction actions[SEQ_ACTION_SIZE];
 extern StepSeqValue  stepNotes[NUMBER_OF_STEP_SEQUENCES][256];
 extern SeqExtraState seqExtra;
+extern const uint16_t seqScaleMasks[SEQ_SCALE_COUNT];
 
 void seqResetGlobalAndScenes();
 void seqResetLiveStepRec();

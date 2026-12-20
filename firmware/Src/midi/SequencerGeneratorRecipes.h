@@ -11,23 +11,7 @@
 #include "SequencerGenerator.h"
 #include "SequencerInternal.h"
 
-// ---------------------------------------------------------------------------
-// Scale Pitch-Class Masks (matching SequencerStep.cpp 0..9)
-// ---------------------------------------------------------------------------
-static const uint16_t genScaleMasks[SEQ_SCALE_COUNT] = {
-    0x0FFFu, // 0: Chromatic
-    0x0AB5u, // 1: Major          (0,2,4,5,7,9,11)
-    0x05ADu, // 2: Natural Minor  (0,2,3,5,7,8,10)
-    0x06ADu, // 3: Dorian         (0,2,3,5,7,9,10)
-    0x05ABu, // 4: Phrygian       (0,1,3,5,7,8,10)
-    0x0AC5u, // 5: Lydian         (0,2,4,6,7,9,11)
-    0x06B5u, // 6: Mixolydian     (0,2,4,5,7,9,10)
-    0x09ADu, // 7: Harmonic Minor (0,2,3,5,7,8,11)
-    0x04A9u, // 8: Pentatonic Min (0,3,5,7,10)
-    0x0295u  // 9: Pentatonic Maj (0,2,4,7,9)
-};
-
-// Scale indices for declarative recipes
+// Scale indices for declarative recipes (masks defined once in seqScaleMasks[] / SequencerStep.cpp)
 enum {
     SC_CHROM = 0,
     SC_MAJ   = 1,

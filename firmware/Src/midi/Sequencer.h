@@ -37,10 +37,48 @@ class FMDisplaySequencer;
 enum SEQ_VERSION {
     SEQ_VERSION1 = 1,
     SEQ_VERSION2,
-    SEQ_VERSION3
+    SEQ_VERSION3,
+    SEQ_VERSION4
 };
 
-#define SEQ_CURRENT_VERSION SEQ_VERSION3
+#define SEQ_CURRENT_VERSION SEQ_VERSION4
+
+enum SeqTrackFamily {
+    SEQ_TRK_FAM_UNKNOWN = 0,
+    SEQ_TRK_FAM_MELODIC = 1,
+    SEQ_TRK_FAM_CHORD   = 2,
+    SEQ_TRK_FAM_MOTIF   = 3,
+    SEQ_TRK_FAM_PERC    = 4,
+    SEQ_TRK_FAM_COUNT   = 5
+};
+
+enum SeqHarmMode {
+    SEQ_HARM_OFF   = 0,
+    SEQ_HARM_SCALE = 1,
+    SEQ_HARM_CHORD = 2,
+    SEQ_HARM_COUNT = 3
+};
+
+struct SeqHarmonicSlot {
+    uint8_t rootMidi;     // Reference chord root MIDI pitch (C3..B3, 48..59)
+    uint8_t scaleDeg;     // Diatonic degree 0..6
+    uint8_t noteCount;    // 1..4 deduplicated voice-led chord notes
+    uint8_t notes[4];     // Ascending deduplicated chord pitches (40..82)
+};
+
+struct SeqHarmonicGrid {
+    uint8_t         numSlots;      // 4 (4-chord progression)
+    uint8_t         valid;         // 1 once built or captured
+    uint16_t        slotRealSteps; // Real-time 16th-note steps per chord slot (e.g. 16 = 1 bar)
+    SeqHarmonicSlot slots[4];
+};
+
+struct SeqTrackProfile {
+    uint8_t family;    // SeqTrackFamily
+    uint8_t minPitch;  // Allowed pitch floor (0 = unspecified)
+    uint8_t maxPitch;  // Allowed pitch ceiling (0 = unspecified)
+    uint8_t subIdx;    // Associated Sub 0..5 (for MOTIF)
+};
 
 #define SEQ_SUB_COUNT          6
 #define SEQ_SCENE_COUNT        4
@@ -177,6 +215,8 @@ public:
     uint8_t getTimbreMidiChannel(uint8_t timbre) const;
     uint8_t getTimbreVoiceRole(uint8_t timbre) const;
     void setTimbreVoiceRole(uint8_t timbre, uint8_t role);
+    SeqTrackProfile getTrackProfile(uint8_t instrument) const;
+    void setTrackProfile(uint8_t instrument, const SeqTrackProfile &profile);
     void applyGeneratedScene(uint8_t idx);
     bool processPendingEvolutions();
     bool isTrackSounding(uint8_t instrument) const;
@@ -237,8 +277,14 @@ public:
     void setScaleType(uint8_t type);
     uint8_t getGlobalScalePacked() const;
     void setGlobalScalePacked(uint8_t packed);
+    uint8_t getTrackHarmMode(uint8_t instrument) const;
+    void setTrackHarmMode(uint8_t instrument, uint8_t mode);
     bool isTrackHarmFollow(uint8_t instrument) const;
     void setTrackHarmFollow(uint8_t instrument, bool enable);
+    const SeqHarmonicGrid& getHarmonicGrid() const;
+    void setHarmonicGrid(const SeqHarmonicGrid &grid);
+    bool captureHarmonicGridFromTrack(uint8_t track);
+    bool ensureHarmonicGridFromTracks();
     bool isTrackSceneFollow(uint8_t instrument) const;
     void setTrackSceneFollow(uint8_t instrument, bool enable);
 
@@ -338,6 +384,7 @@ private:
     void loadStateVersion1(uint8_t* buffer);
     void loadStateVersion2(uint8_t* buffer);
     void loadStateVersion3(uint8_t* buffer);
+    void loadStateVersion4(uint8_t* buffer);
     void applySceneNow(uint8_t idx, bool synthOnly = false);
     bool recordNotesToSlot(int seqSlot, int uidIdx, bool isSub, int stepCursor, int stepSize);
     void clearPartInSlot(int seqSlot, int uidIdx, int stepCursor, int stepSize);

@@ -17,35 +17,6 @@ extern RNG_HandleTypeDef hrng;
 // ---------------------------------------------------------------------------
 // Runtime State & Undo / Anchor Snapshots in .ram_d2c (0 bytes DTCMRAM!)
 // ---------------------------------------------------------------------------
-struct HarmonicSlot {
-    uint8_t rootMidi;     // Reference chord root MIDI pitch (C3..B3, 48..59)
-    uint8_t scaleDeg;     // Diatonic degree 0..6
-    uint8_t noteCount;    // 1..4 deduplicated voice-led chord notes
-    uint8_t notes[4];     // Ascending deduplicated chord pitches (40..82)
-};
-
-struct HarmonicGrid {
-    uint8_t      numSlots;      // 4 (4-chord progression)
-    uint8_t      valid;         // 1 once built
-    uint16_t     slotRealSteps; // Real-time 16th-note steps per chord slot (e.g. 16 = 1 bar)
-    HarmonicSlot slots[4];
-};
-
-enum SeqGenTrackFamily {
-    TRK_FAM_UNKNOWN = 0,
-    TRK_FAM_MELODIC = 1,
-    TRK_FAM_CHORD   = 2,
-    TRK_FAM_MOTIF   = 3,
-    TRK_FAM_PERC    = 4
-};
-
-struct TrackProfile {
-    uint8_t family;    // SeqGenTrackFamily
-    uint8_t minPitch;  // Allowed pitch floor during mutation
-    uint8_t maxPitch;  // Allowed pitch ceiling during mutation
-    uint8_t subIdx;    // Associated Sub 0..5 (for MOTIF)
-};
-
 struct SeqGenRamState {
     uint8_t      target;                             // 0..8 (SeqGenTarget)
     uint8_t      trackStyle;                         // 0..8 (SeqGenTrackStyle)
@@ -53,8 +24,6 @@ struct SeqGenRamState {
     uint8_t      density;                            // 10..95 (%)
     uint8_t      mutPct;                             // 5..60 (%)
     uint8_t      spice;                              // 0..100 (%)
-    HarmonicGrid harmGrid;                           // Unified real-time harmonic timeline
-    TrackProfile profiles[NUMBER_OF_TIMBRES];        // Persistent musical DNA per track
     uint8_t      activeHarmEngine;                   // HARM_MARKOV / HARM_TONNETZ / HARM_QUARTAL
     uint8_t      activeCpMode;                       // CP_CLOSE / CP_CONTRARY / CP_MIRROR / CP_LSYSTEM
     uint8_t      activePolyMode;                     // POLY_STANDARD / POLY_ENO / POLY_GROOVE
@@ -69,9 +38,10 @@ struct SeqGenRamState {
     uint8_t      undoStepActivated[NUMBER_OF_TIMBRES];
     uint8_t      undoNoteDiv[NUMBER_OF_TIMBRES];
     uint8_t      undoNoteSteps[NUMBER_OF_TIMBRES];
-    uint8_t      undoHarmFollow[NUMBER_OF_TIMBRES];
+    uint8_t      undoHarmMode[NUMBER_OF_TIMBRES];
     uint8_t      undoVoiceRole[NUMBER_OF_TIMBRES];
-    TrackProfile undoProfiles[NUMBER_OF_TIMBRES];
+    SeqTrackProfile undoProfiles[NUMBER_OF_TIMBRES];
+    SeqHarmonicGrid undoHarmGrid;
     uint8_t      anchorValidMask;                    // 6-bit mask of tracks with valid anchor
     uint16_t     uniqueCounter;
     uint32_t     rngState;
@@ -138,7 +108,7 @@ static int buildScaleNotes(uint8_t root, uint8_t scaleType, uint8_t minPitch, ui
     if (scaleType >= SEQ_SCALE_COUNT) {
         scaleType = 0;
     }
-    uint16_t mask = genScaleMasks[scaleType];
+    uint16_t mask = seqScaleMasks[scaleType];
     root = (uint8_t) (root % 12u);
     int count = 0;
     for (int p = (int) minPitch; p <= (int) maxPitch && count < maxOut; ++p) {
@@ -239,12 +209,14 @@ static void setLastActionMsg(const char *prefix, const char *detail) {
     dst[i] = '\0';
 }
 
-static void setTrackProfile(uint8_t track, uint8_t family, uint8_t minPitch, uint8_t maxPitch, uint8_t subIdx) {
-    if (track >= NUMBER_OF_TIMBRES) return;
-    seqGen.profiles[track].family = family;
-    seqGen.profiles[track].minPitch = minPitch;
-    seqGen.profiles[track].maxPitch = maxPitch;
-    seqGen.profiles[track].subIdx = subIdx;
+static void setTrackProfile(Sequencer *seq, uint8_t track, uint8_t family, uint8_t minPitch, uint8_t maxPitch, uint8_t subIdx) {
+    if (seq == 0 || track >= NUMBER_OF_TIMBRES) return;
+    SeqTrackProfile p;
+    p.family = family;
+    p.minPitch = minPitch;
+    p.maxPitch = maxPitch;
+    p.subIdx = subIdx;
+    seq->setTrackProfile(track, p);
 }
 
 static void saveUndoTracks(Sequencer *seq, uint8_t trackMask) {
@@ -256,11 +228,12 @@ static void saveUndoTracks(Sequencer *seq, uint8_t trackMask) {
             seqGen.undoStepActivated[t] = seq->isStepActivated(t) ? 1u : 0u;
             seqGen.undoNoteDiv[t] = seq->getNoteClockDiv(t);
             seqGen.undoNoteSteps[t] = seq->getNoteSteps(t);
-            seqGen.undoHarmFollow[t] = seq->isTrackHarmFollow(t) ? 1u : 0u;
+            seqGen.undoHarmMode[t] = seq->getTrackHarmMode(t);
             seqGen.undoVoiceRole[t] = seq->getTimbreVoiceRole(t);
-            seqGen.undoProfiles[t] = seqGen.profiles[t];
+            seqGen.undoProfiles[t] = seq->getTrackProfile(t);
         }
     }
+    seqGen.undoHarmGrid = seq->getHarmonicGrid();
     seqGen.undoValid = 1u;
     seqGen.undoSwapped = 0u;
 }
@@ -552,9 +525,10 @@ static void stepTonnetzTriad(int triad[3], bool &isMajor, uint8_t op) {
     while (triad[0] > 67) { triad[0] -= 12; triad[1] -= 12; triad[2] -= 12; }
 }
 
-// Builds the unified 4-chord HarmonicGrid (Markov / Tonnetz / Quartal) in real-time 16th steps
-static void buildHarmonicGrid(uint8_t root, uint8_t genScale, uint8_t harmEngine, uint8_t spice, uint16_t cycleRealSteps) {
-    HarmonicGrid &grid = seqGen.harmGrid;
+// Builds the unified 4-chord SeqHarmonicGrid (Markov / Tonnetz / Quartal) into Sequencer
+static void buildHarmonicGrid(Sequencer *seq, uint8_t root, uint8_t genScale, uint8_t harmEngine, uint8_t spice, uint16_t cycleRealSteps) {
+    if (seq == 0) return;
+    SeqHarmonicGrid grid;
     grid.numSlots = 4u;
     uint16_t slotSteps = (cycleRealSteps >= 16u) ? (uint16_t) (cycleRealSteps / 4u) : 4u;
     if (slotSteps < 4u) slotSteps = 4u;
@@ -577,7 +551,7 @@ static void buildHarmonicGrid(uint8_t root, uint8_t genScale, uint8_t harmEngine
             }
             int raw[4] = { triad[0], triad[1], triad[2], triad[0] + 14 };
             uint8_t wantCount = (spice >= 45u) ? 4u : 3u;
-            HarmonicSlot &sl = grid.slots[i];
+            SeqHarmonicSlot &sl = grid.slots[i];
             sl.rootMidi = fitPitchToRange((uint8_t) triad[0], 48u, 59u);
             // Approximate nearest diatonic degree for auxiliary contour offsets
             int semiOff = ((int) sl.rootMidi - (48 + basePc) + 12) % 12;
@@ -590,7 +564,7 @@ static void buildHarmonicGrid(uint8_t root, uint8_t genScale, uint8_t harmEngine
             if (i > 0u) {
                 curDeg = markovNextDeg[curDeg % 7u][seqGenRandRange(4u)];
             }
-            HarmonicSlot &sl = grid.slots[i];
+            SeqHarmonicSlot &sl = grid.slots[i];
             sl.scaleDeg = curDeg;
             sl.noteCount = buildVoiceLedChord(scale, scLen, curDeg, harmEngine, spice, center, sl.notes);
             uint8_t rootNote = (scLen > 0) ? scale[curDeg % (uint8_t) scLen] : (uint8_t) (48u + (root % 12u));
@@ -598,12 +572,13 @@ static void buildHarmonicGrid(uint8_t root, uint8_t genScale, uint8_t harmEngine
         }
     }
     grid.valid = 1u;
+    seq->setHarmonicGrid(grid);
 }
 
-// Queries the active HarmonicSlot at a track's step `s`, taking its real-time clock divider `trackDiv` into account.
+// Queries the active SeqHarmonicSlot at a track's step `s`, taking its real-time clock divider `trackDiv` into account.
 // Tracks with different NDivs (e.g. Chord at /4 vs Bass at /1) stay harmonically locked in real time!
-static const HarmonicSlot& getHarmonicSlotForStep(uint8_t step, uint8_t trackDiv) {
-    const HarmonicGrid &grid = seqGen.harmGrid;
+static const SeqHarmonicSlot& getHarmonicSlotForStep(Sequencer *seq, uint8_t step, uint8_t trackDiv) {
+    const SeqHarmonicGrid &grid = seq->getHarmonicGrid();
     uint16_t slotSteps = (grid.slotRealSteps >= 4u) ? grid.slotRealSteps : 16u;
     uint16_t div = (trackDiv >= 1u) ? (uint16_t) trackDiv : 1u;
     uint16_t realStep = (uint16_t) step * div;
@@ -678,8 +653,8 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
     uint8_t harmEngine = seqGen.activeHarmEngine;
     uint8_t cpMode = seqGen.activeCpMode;
 
-    if (seqGen.harmGrid.valid == 0u) {
-        buildHarmonicGrid(root, genScale, harmEngine, spice, (uint16_t) steps * (uint16_t) trackDiv);
+    if (seq->getHarmonicGrid().valid == 0u) {
+        buildHarmonicGrid(seq, root, genScale, harmEngine, spice, (uint16_t) steps * (uint16_t) trackDiv);
     }
 
     StepSeqValue *buf = seq->stepGetSequence(track);
@@ -694,7 +669,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
         uint8_t numBlocks = (density >= 75u && limitSub >= 32u) ? 8u : 4u;
         uint16_t blockSub = (limitSub >= numBlocks * 4u) ? (uint16_t) (limitSub / numBlocks) : limitSub;
         if (blockSub < 4u) blockSub = limitSub;
-        int homeRootMidi = (int) seqGen.harmGrid.slots[0].rootMidi;
+        int homeRootMidi = (int) seq->getHarmonicGrid().slots[0].rootMidi;
 
         uint8_t slot = 0u;
         for (uint16_t pos = 0u; pos < limitSub && slot < numBlocks; pos += blockSub, ++slot) {
@@ -702,7 +677,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
             if (density <= 35u && (slot & 1u) != 0u) {
                 continue;
             }
-            const HarmonicSlot &hs = getHarmonicSlotForStep((uint8_t) (pos / 4u), trackDiv);
+            const SeqHarmonicSlot &hs = getHarmonicSlotForStep(seq, (uint8_t) (pos / 4u), trackDiv);
             int trp = (int) hs.rootMidi - homeRootMidi;
             while (trp > 12) trp -= 12;
             while (trp < -12) trp += 12;
@@ -714,7 +689,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
             uint16_t len = (density < 55u && maxLen >= 12u) ? (uint16_t) (maxLen - 4u) : maxLen;
             writeHyperstepEvent(buf, pos, len, limitSub, subIdx, (int8_t) trp);
         }
-        setTrackProfile(track, TRK_FAM_MOTIF, 48u, 72u, subIdx);
+        setTrackProfile(seq, track, SEQ_TRK_FAM_MOTIF, 48u, 72u, subIdx);
         refreshTrackStepActivated(seq, track);
         return;
     }
@@ -735,7 +710,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
         if (chordLenSteps < 2u) chordLenSteps = steps;
 
         for (uint8_t s = 0; s < steps; s += chordLenSteps) {
-            const HarmonicSlot &hs = getHarmonicSlotForStep(s, trackDiv);
+            const SeqHarmonicSlot &hs = getHarmonicSlotForStep(seq, s, trackDiv);
             uint8_t nCount = hs.noteCount;
             if (nCount == 0u) continue;
             uint8_t vel = (uint8_t) (70u + seqGenRandRange(24u));
@@ -772,7 +747,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
                 writeStepEvent(buf, startSub, durSub, limitSub, vel, hs.notes, nCount);
             }
         }
-        setTrackProfile(track, TRK_FAM_CHORD, 42u, 80u, 0u);
+        setTrackProfile(seq, track, SEQ_TRK_FAM_CHORD, 42u, 80u, 0u);
         refreshTrackStepActivated(seq, track);
         return;
     }
@@ -945,7 +920,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
             freeAfter++;
         }
 
-        const HarmonicSlot &hs = getHarmonicSlotForStep(s, trackDiv);
+        const SeqHarmonicSlot &hs = getHarmonicSlotForStep(seq, s, trackDiv);
         uint8_t chordDeg = hs.scaleDeg;
         int8_t contraryBias = 0;
         if (cpMode == CP_CONTRARY && (style == SEQ_GEN_STYLE_LEAD || style == SEQ_GEN_STYLE_AIRY)) {
@@ -1105,7 +1080,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
         writeHyperstepEvent(buf, hsStart, hsLen, limitSub, subIdx, 0);
     }
 
-    setTrackProfile(track, (style == SEQ_GEN_STYLE_PERC) ? (uint8_t) TRK_FAM_PERC : (uint8_t) TRK_FAM_MELODIC,
+    setTrackProfile(seq, track, (style == SEQ_GEN_STYLE_PERC) ? (uint8_t) SEQ_TRK_FAM_PERC : (uint8_t) SEQ_TRK_FAM_MELODIC,
                     minPitch, maxPitch, 0u);
     refreshTrackStepActivated(seq, track);
 }
@@ -1129,9 +1104,9 @@ static bool isStepSlotSwappable(const StepSeqValue *buf, uint8_t step, uint16_t 
     return true;
 }
 
-// Resolves (or infers for user-recorded tracks) the musical profile of a track
-static TrackProfile resolveTrackProfile(Sequencer *seq, uint8_t track, const StepSeqValue *buf, uint16_t limitSub) {
-    TrackProfile prof = seqGen.profiles[track];
+// Resolves (or infers for user-recorded / legacy V1-V3 tracks) the shared musical profile of a track
+static SeqTrackProfile resolveTrackProfile(Sequencer *seq, uint8_t track, const StepSeqValue *buf, uint16_t limitSub) {
+    SeqTrackProfile prof = seq->getTrackProfile(track);
     uint8_t hyperCount = 0u;
     uint8_t noteCount = 0u;
     uint8_t chordCount = 0u;
@@ -1162,30 +1137,30 @@ static TrackProfile resolveTrackProfile(Sequencer *seq, uint8_t track, const Ste
 
     // Hard safety overrides: Harm:Off is always percussion, pure Hyperstep is always Motif
     if (!seq->isTrackHarmFollow(track)) {
-        prof.family = TRK_FAM_PERC;
+        prof.family = SEQ_TRK_FAM_PERC;
         if (prof.minPitch == 0u) { prof.minPitch = 36u; prof.maxPitch = 64u; }
         return prof;
     }
     if (hyperCount > 0u && noteCount == 0u) {
-        prof.family = TRK_FAM_MOTIF;
+        prof.family = SEQ_TRK_FAM_MOTIF;
         prof.subIdx = firstSub;
         return prof;
     }
 
-    if (prof.family == TRK_FAM_UNKNOWN || prof.minPitch >= prof.maxPitch) {
+    if (prof.family == SEQ_TRK_FAM_UNKNOWN || prof.minPitch >= prof.maxPitch) {
         if (chordCount > 0u && chordCount * 2u >= noteCount) {
-            prof.family = TRK_FAM_CHORD;
+            prof.family = SEQ_TRK_FAM_CHORD;
             prof.minPitch = (lo > 42u) ? (uint8_t) (lo - 6u) : 36u;
             prof.maxPitch = (hi < 78u) ? (uint8_t) (hi + 6u) : 84u;
         } else {
-            prof.family = TRK_FAM_MELODIC;
+            prof.family = SEQ_TRK_FAM_MELODIC;
             prof.minPitch = (lo > 33u && lo < 127u) ? (uint8_t) (lo - 5u) : 36u;
             prof.maxPitch = (hi > 0u && hi < 87u) ? (uint8_t) (hi + 5u) : 84u;
             if (prof.maxPitch < prof.minPitch + 12u) {
                 prof.maxPitch = (uint8_t) (prof.minPitch + 12u);
             }
         }
-        seqGen.profiles[track] = prof;
+        seq->setTrackProfile(track, prof);
     }
     return prof;
 }
@@ -1337,7 +1312,7 @@ static void mutatePercTrack(StepSeqValue *buf, uint8_t steps, uint16_t limitSub,
 // Family 3: CHORD — inversions, upper-voice color shifts & comping splits (never holes chords!)
 static void mutateChordTrack(StepSeqValue *buf, uint8_t steps, uint16_t limitSub,
                              const uint8_t *activeSteps, uint8_t activeCount,
-                             const TrackProfile &prof, uint8_t root, uint8_t scaleType,
+                             const SeqTrackProfile &prof, uint8_t root, uint8_t scaleType,
                              uint8_t mutPct, bool rhythmOnly) {
     if (rhythmOnly) {
         // Rotate by 1 bar/half-bar or split one long sustained chord into 2 rhythmic stabs
@@ -1438,10 +1413,10 @@ static void mutateSingleTrack(Sequencer *seq, uint8_t track, uint8_t mutPct, uin
     uint8_t root = seq->getScaleRoot();
     uint8_t scaleType = seq->getScaleType();
 
-    TrackProfile prof = resolveTrackProfile(seq, track, buf, limitSub);
+    SeqTrackProfile prof = resolveTrackProfile(seq, track, buf, limitSub);
 
     // Dispatch 1: MOTIF (Hyperstep blocks)
-    if (prof.family == TRK_FAM_MOTIF) {
+    if (prof.family == SEQ_TRK_FAM_MOTIF) {
         mutateMotifTrack(buf, steps, limitSub, mutPct, spice, rhythmOnly);
         refreshTrackStepActivated(seq, track);
         return;
@@ -1466,14 +1441,14 @@ static void mutateSingleTrack(Sequencer *seq, uint8_t track, uint8_t mutPct, uin
     }
 
     // Dispatch 2: PERC (Harm:Off / Drums)
-    if (prof.family == TRK_FAM_PERC) {
+    if (prof.family == SEQ_TRK_FAM_PERC) {
         mutatePercTrack(buf, steps, limitSub, activeSteps, activeCount, mutPct, spice, rhythmOnly);
         refreshTrackStepActivated(seq, track);
         return;
     }
 
     // Dispatch 3: CHORD (Polyphonic voicings)
-    if (prof.family == TRK_FAM_CHORD) {
+    if (prof.family == SEQ_TRK_FAM_CHORD) {
         mutateChordTrack(buf, steps, limitSub, activeSteps, activeCount, prof, root, scaleType, mutPct, rhythmOnly);
         refreshTrackStepActivated(seq, track);
         return;
@@ -1722,7 +1697,6 @@ void seqGenResetAll() {
         seqGen.evolveMode[t] = SEQ_GEN_EVO_OFF;
         seqGen.evolveBarCounter[t] = 0u;
         seqGen.evolveAckCount[t] = seqGen.evolveReqCount[t];
-        seqGen.profiles[t].family = TRK_FAM_UNKNOWN;
     }
     seqGen.undoValid = 0u;
     seqGen.undoSwapped = 0u;
@@ -1877,7 +1851,7 @@ static void generateRoleSupportTrack(Sequencer *seq, uint8_t track, bool highLay
     if (trackDiv < 1u) trackDiv = 1u;
     for (uint8_t s = 0; s < steps; ++s) {
         if (rMask[s] == 0u) continue;
-        const HarmonicSlot &hs = getHarmonicSlotForStep(s, trackDiv);
+        const SeqHarmonicSlot &hs = getHarmonicSlotForStep(seq, s, trackDiv);
         uint8_t note;
         if (seqGen.activeHarmEngine == HARM_TONNETZ && hs.noteCount > 0u) {
             if (highLayer) {
@@ -1904,7 +1878,7 @@ static void generateRoleSupportTrack(Sequencer *seq, uint8_t track, bool highLay
         uint16_t gateSub = highLayer ? 4u : 3u;
         writeStepEvent(buf, (uint16_t) s * 4u, gateSub, limitSub, vel, &note, 1u);
     }
-    setTrackProfile(track, TRK_FAM_MELODIC, minPitch, maxPitch, 0u);
+    setTrackProfile(seq, track, SEQ_TRK_FAM_MELODIC, minPitch, maxPitch, 0u);
     refreshTrackStepActivated(seq, track);
 }
 
@@ -1991,7 +1965,7 @@ static void generateDrumRoleTrack(Sequencer *seq, uint8_t track, uint8_t drumRol
         uint16_t hsStart = (limitSub >= hsLen) ? (uint16_t) (limitSub - hsLen) : 0u;
         writeHyperstepEvent(buf, hsStart, hsLen, limitSub, subIdx, 0);
     }
-    setTrackProfile(track, TRK_FAM_PERC, 36u, 64u, 0u);
+    setTrackProfile(seq, track, SEQ_TRK_FAM_PERC, 36u, 64u, 0u);
     refreshTrackStepActivated(seq, track);
 }
 
@@ -2121,7 +2095,7 @@ void seqGenActionGen(Sequencer *seq) {
         applyMusicalClockDiv(seq, t, seqGen.trackStyle, false);
         uint8_t genScale = (scaleType == 0u) ? (uint8_t) ((seqGen.trackStyle == SEQ_GEN_STYLE_AIRY) ? SC_PMAJ : SC_DOR) : scaleType;
         uint16_t cycleReal = (uint16_t) seq->getNoteSteps(t) * (uint16_t) seq->getNoteClockDiv(t);
-        buildHarmonicGrid(root, genScale, seqGen.activeHarmEngine, seqGen.spice, cycleReal);
+        buildHarmonicGrid(seq, root, genScale, seqGen.activeHarmEngine, seqGen.spice, cycleReal);
         generateSingleTrack(seq, t, seqGen.trackStyle, seqGen.density, seqGen.spice);
         saveAnchorTrack(seq, t);
         static const char* const harmLabels[3] = { "Markov", "Tonnetz", "Quartal" };
@@ -2133,7 +2107,7 @@ void seqGenActionGen(Sequencer *seq) {
         seqGen.activePolyMode = POLY_STANDARD;
         uint8_t genScale = (scaleType == 0u) ? (uint8_t) SC_DOR : scaleType;
         uint16_t cycleReal = (seqGen.density < 45u) ? 128u : 64u;
-        buildHarmonicGrid(root, genScale, seqGen.activeHarmEngine, seqGen.spice, cycleReal);
+        buildHarmonicGrid(seq, root, genScale, seqGen.activeHarmEngine, seqGen.spice, cycleReal);
         orchestrateActiveTracks(seq, false, SEQ_GEN_STYLE_CHORD);
         static const char* const harmLabels[3] = { "Markov", "Tonnetz", "Quartal" };
         setLastActionMsg("All: ", harmLabels[seqGen.activeHarmEngine % 3u]);
@@ -2160,7 +2134,7 @@ void seqGenActionGen(Sequencer *seq) {
             seqGen.activePolyMode = POLY_STANDARD;
         }
         uint16_t cycleReal = (seqGen.density < 45u) ? 128u : 64u;
-        buildHarmonicGrid(root, recipeScale, seqGen.activeHarmEngine, seqGen.spice, cycleReal);
+        buildHarmonicGrid(seq, root, recipeScale, seqGen.activeHarmEngine, seqGen.spice, cycleReal);
         // In Groove mode, build a dedicated Kick / Snare / Hat / Perc kit (+ Bass/Chord on tracks 5..6)
         if (seqGen.activePolyMode == POLY_GROOVE) {
             uint8_t drumSlot = 0u;
@@ -2286,18 +2260,21 @@ void seqGenActionUndo(Sequencer *seq) {
                     seq->setNoteSteps(t, seqGen.undoNoteSteps[t]);
                 }
                 seqGen.undoNoteSteps[t] = curSteps;
-                uint8_t curHarm = seq->isTrackHarmFollow(t) ? 1u : 0u;
-                seq->setTrackHarmFollow(t, seqGen.undoHarmFollow[t] != 0u);
-                seqGen.undoHarmFollow[t] = curHarm;
+                uint8_t curHarm = seq->getTrackHarmMode(t);
+                seq->setTrackHarmMode(t, seqGen.undoHarmMode[t]);
+                seqGen.undoHarmMode[t] = curHarm;
                 uint8_t curRole = seq->getTimbreVoiceRole(t);
                 seq->setTimbreVoiceRole(t, seqGen.undoVoiceRole[t]);
                 seqGen.undoVoiceRole[t] = curRole;
-                TrackProfile curProf = seqGen.profiles[t];
-                seqGen.profiles[t] = seqGen.undoProfiles[t];
+                SeqTrackProfile curProf = seq->getTrackProfile(t);
+                seq->setTrackProfile(t, seqGen.undoProfiles[t]);
                 seqGen.undoProfiles[t] = curProf;
                 refreshTrackStepActivated(seq, t);
             }
         }
+        SeqHarmonicGrid curGrid = seq->getHarmonicGrid();
+        seq->setHarmonicGrid(seqGen.undoHarmGrid);
+        seqGen.undoHarmGrid = curGrid;
     }
     if ((seqGen.undoValid & 2u) != 0u) {
         for (uint8_t sc = 0; sc < SEQ_SCENE_COUNT; ++sc) {

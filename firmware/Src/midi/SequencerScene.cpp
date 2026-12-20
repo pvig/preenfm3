@@ -41,14 +41,136 @@ void Sequencer::setGlobalScalePacked(uint8_t packed) {
     seqExtra.globalScale = (uint8_t) ((root << 4) | st);
 }
 
+uint8_t Sequencer::getTrackHarmMode(uint8_t instrument) const {
+    if (instrument >= NUMBER_OF_TIMBRES) {
+        return SEQ_HARM_OFF;
+    }
+    uint8_t m = seqExtra.tracks[instrument].harmFollow;
+    return (m < SEQ_HARM_COUNT) ? m : (uint8_t) SEQ_HARM_SCALE;
+}
+
+void Sequencer::setTrackHarmMode(uint8_t instrument, uint8_t mode) {
+    if (instrument >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    if (mode >= SEQ_HARM_COUNT) {
+        mode = SEQ_HARM_SCALE;
+    }
+    if (seqExtra.tracks[instrument].profile.family == SEQ_TRK_FAM_PERC) {
+        mode = SEQ_HARM_OFF;
+    }
+    seqExtra.tracks[instrument].harmFollow = mode;
+}
+
 bool Sequencer::isTrackHarmFollow(uint8_t instrument) const {
-    if (instrument >= NUMBER_OF_TIMBRES) return true;
-    return seqExtra.tracks[instrument].harmFollow != 0;
+    return (getTrackHarmMode(instrument) != SEQ_HARM_OFF);
 }
 
 void Sequencer::setTrackHarmFollow(uint8_t instrument, bool enable) {
-    if (instrument >= NUMBER_OF_TIMBRES) return;
-    seqExtra.tracks[instrument].harmFollow = enable ? 1u : 0u;
+    setTrackHarmMode(instrument, enable ? (uint8_t) SEQ_HARM_SCALE : (uint8_t) SEQ_HARM_OFF);
+}
+
+const SeqHarmonicGrid& Sequencer::getHarmonicGrid() const {
+    return seqExtra.harmGrid;
+}
+
+void Sequencer::setHarmonicGrid(const SeqHarmonicGrid &grid) {
+    seqExtra.harmGrid = grid;
+}
+
+bool Sequencer::captureHarmonicGridFromTrack(uint8_t track) {
+    if (track >= NUMBER_OF_TIMBRES) {
+        return false;
+    }
+    StepSeqValue *buf = stepGetSequence(track);
+    uint8_t steps = getNoteSteps(track);
+    uint8_t div = getNoteClockDiv(track);
+    if (div < 1u) div = 1u;
+    uint16_t limitSub = (uint16_t) steps * 4u;
+    if (limitSub > 256u) limitSub = 256u;
+
+    SeqHarmonicGrid grid;
+    grid.numSlots = 4u;
+    grid.valid = 0u;
+    uint16_t cycleReal = (uint16_t) steps * (uint16_t) div;
+    grid.slotRealSteps = (cycleReal >= 16u) ? (uint16_t) (cycleReal / 4u) : 4u;
+    if (grid.slotRealSteps < 4u) grid.slotRealSteps = 4u;
+
+    uint8_t found = 0u;
+    for (uint16_t i = 0u; i < limitSub && found < 4u; i += 4u) {
+        if (i > 0u && buf[i].unique != 0u && buf[i].unique == buf[i - 1u].unique) {
+            continue;
+        }
+        uint8_t v3 = buf[i].values[3];
+        if (buf[i].values[2] == 0u || v3 == 0u || v3 >= SEQ_STEP_SUB_BASE) {
+            continue;
+        }
+        SeqHarmonicSlot &sl = grid.slots[found];
+        sl.noteCount = 0u;
+        uint8_t lowest = 127u;
+        for (uint8_t n = 0u; n < 5u && sl.noteCount < 4u; ++n) {
+            uint8_t p = buf[i].values[3u + n];
+            if (p > 0u && p < SEQ_STEP_SUB_BASE) {
+                sl.notes[sl.noteCount++] = p;
+                if (p < lowest) lowest = p;
+            }
+        }
+        if (sl.noteCount == 0u) continue;
+        // Sort ascending
+        for (uint8_t a = 1u; a < sl.noteCount; ++a) {
+            uint8_t key = sl.notes[a];
+            int b = (int) a - 1;
+            while (b >= 0 && sl.notes[b] > key) {
+                sl.notes[b + 1] = sl.notes[b];
+                --b;
+            }
+            sl.notes[b + 1] = key;
+        }
+        int r = (int) lowest;
+        while (r < 48) r += 12;
+        while (r > 59) r -= 12;
+        sl.rootMidi = (uint8_t) r;
+        int semiOff = (r - (48 + (int) (getScaleRoot() % 12u)) + 12) % 12;
+        sl.scaleDeg = (uint8_t) ((semiOff * 7 + 6) / 12) % 7u;
+        found++;
+    }
+    if (found == 0u) {
+        return false;
+    }
+    // Fill remaining slots by repeating captured chords cleanly
+    for (uint8_t k = found; k < 4u; ++k) {
+        grid.slots[k] = grid.slots[k % found];
+    }
+    grid.valid = 1u;
+    seqExtra.harmGrid = grid;
+    return true;
+}
+
+bool Sequencer::ensureHarmonicGridFromTracks() {
+    if (seqExtra.harmGrid.valid != 0u) {
+        return true;
+    }
+    // Pass 1: prefer a track explicitly profiled as CHORD
+    for (uint8_t t = 0u; t < NUMBER_OF_TIMBRES; ++t) {
+        if (seqExtra.tracks[t].profile.family == SEQ_TRK_FAM_CHORD && captureHarmonicGridFromTrack(t)) {
+            return true;
+        }
+    }
+    // Pass 2: fallback to any active track with polyphonic chords
+    for (uint8_t t = 0u; t < NUMBER_OF_TIMBRES; ++t) {
+        StepSeqValue *buf = stepGetSequence(t);
+        uint16_t lim = (uint16_t) getNoteSteps(t) * 4u;
+        if (lim > 256u) lim = 256u;
+        for (uint16_t i = 0u; i < lim; i += 4u) {
+            if (buf[i].values[2] > 0u && buf[i].values[3] > 0u && buf[i].values[3] < SEQ_STEP_SUB_BASE && buf[i].values[4] > 0u) {
+                if (captureHarmonicGridFromTrack(t)) {
+                    return true;
+                }
+                break;
+            }
+        }
+    }
+    return false;
 }
 
 bool Sequencer::isTrackSceneFollow(uint8_t instrument) const {

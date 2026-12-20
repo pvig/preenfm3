@@ -161,8 +161,12 @@ void Sequencer::reset(bool synthNoteOff) {
             stepUniqueValue_[i] = 1;
             transpose_[i] = 0;
             seqExtra.tracks[i].keyTransposeEnabled = 0;
-            seqExtra.tracks[i].harmFollow = 1;
+            seqExtra.tracks[i].harmFollow = SEQ_HARM_SCALE;
             seqExtra.tracks[i].sceneFollow = 1;
+            seqExtra.tracks[i].profile.family = SEQ_TRK_FAM_UNKNOWN;
+            seqExtra.tracks[i].profile.minPitch = 0u;
+            seqExtra.tracks[i].profile.maxPitch = 0u;
+            seqExtra.tracks[i].profile.subIdx = 0u;
         }
     }
 
@@ -388,6 +392,30 @@ void Sequencer::setTranspose(uint8_t instrument, int16_t newValue) {
     }
 }
 
+SeqTrackProfile Sequencer::getTrackProfile(uint8_t instrument) const {
+    SeqTrackProfile empty = { SEQ_TRK_FAM_UNKNOWN, 0u, 0u, 0u };
+    if (instrument >= NUMBER_OF_TIMBRES) {
+        return empty;
+    }
+    return seqExtra.tracks[instrument].profile;
+}
+
+void Sequencer::setTrackProfile(uint8_t instrument, const SeqTrackProfile &profile) {
+    if (instrument >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    uint8_t prevFamily = seqExtra.tracks[instrument].profile.family;
+    seqExtra.tracks[instrument].profile = profile;
+    if (profile.family == SEQ_TRK_FAM_PERC) {
+        // Percussion tracks stay tuned across Scenes and Keyboard Transpose
+        seqExtra.tracks[instrument].harmFollow = SEQ_HARM_OFF;
+        seqExtra.tracks[instrument].keyTransposeEnabled = 0u;
+    } else if (prevFamily == SEQ_TRK_FAM_PERC && seqExtra.tracks[instrument].harmFollow == SEQ_HARM_OFF) {
+        // Leaving PERC back to a harmonic/unknown track restores Scale follow
+        seqExtra.tracks[instrument].harmFollow = SEQ_HARM_SCALE;
+    }
+}
+
 bool Sequencer::isKeyTranspose(uint8_t instrument) const {
     return (instrument < NUMBER_OF_TIMBRES) && (seqExtra.tracks[instrument].keyTransposeEnabled != 0);
 }
@@ -406,7 +434,8 @@ void Sequencer::toggleKeyTranspose(uint8_t instrument) {
 }
 
 bool Sequencer::handleKeyTransposeNote(uint8_t instrument, uint8_t note, bool isNoteOn) {
-    if (instrument >= NUMBER_OF_TIMBRES || seqExtra.tracks[instrument].keyTransposeEnabled == 0) {
+    if (instrument >= NUMBER_OF_TIMBRES || seqExtra.tracks[instrument].keyTransposeEnabled == 0
+        || seqExtra.tracks[instrument].profile.family == SEQ_TRK_FAM_PERC) {
         return false;
     }
     if (!running_ || stepMode_ || recording_[instrument] || precount_ > 0.0f) {

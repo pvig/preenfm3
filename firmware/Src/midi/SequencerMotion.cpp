@@ -248,6 +248,9 @@ void seqResetGlobalAndScenes() {
     seqExtra.tempoHalfRem = 0;
     seqExtra.activeScene = 0xFFu;
     seqExtra.pendingScene = 0xFFu;
+    seqExtra.harmGrid.numSlots = 4u;
+    seqExtra.harmGrid.valid = 0u;
+    seqExtra.harmGrid.slotRealSteps = 16u;
     seqExtra.sceneSyncMode = 0;
     for (int sc = 0; sc < SEQ_SCENE_COUNT; ++sc) {
         SeqScene &s = seqExtra.scenes[sc];
@@ -920,18 +923,29 @@ void Sequencer::generateCCMotion(uint8_t instrument, uint8_t ccFilter, uint8_t s
             insertOrderedAction(instrument, when, SEQ_ACTION_CC, cc, val, SEQ_MOTION_CURVE_HOLD);
         }
     } else {
-        uint8_t sh = shapeIdx & 3u;
+        uint8_t fam = seqExtra.tracks[instrument].profile.family;
+        // Tailor shape cycle order & modulation depth to the track's shared TrackProfile
+        // CHORD: favors lush breathing waves & slow swells first
+        // PERC:  favors punchy rhythmic decays & stepped S&H groove first
+        static const uint8_t shapeOrderChord[4] = { 0u, 1u, 0u, 2u };
+        static const uint8_t shapeOrderPerc[4]  = { 2u, 3u, 2u, 1u };
+        uint8_t sh = (fam == SEQ_TRK_FAM_CHORD) ? shapeOrderChord[shapeIdx & 3u]
+                   : ((fam == SEQ_TRK_FAM_PERC) ? shapeOrderPerc[shapeIdx & 3u] : (shapeIdx & 3u));
+        bool gentle = (fam == SEQ_TRK_FAM_CHORD);
+
         if (sh == 0u) {
             // 0: Smooth Wave (4 Bezier nodes breathing across loop)
-            static const uint8_t waveVals[4] = { 16u, 114u, 24u, 118u };
+            static const uint8_t waveStd[4]    = { 16u, 114u, 24u, 118u };
+            static const uint8_t waveGentle[4] = { 32u,  98u, 42u, 106u };
+            const uint8_t *w = gentle ? waveGentle : waveStd;
             for (uint8_t k = 0; k < 4u; ++k) {
                 uint16_t when = (uint16_t) (((uint32_t) k * (uint32_t) loopLen) / 4u);
-                insertOrderedAction(instrument, when, SEQ_ACTION_CC, cc, waveVals[k], 0);
+                insertOrderedAction(instrument, when, SEQ_ACTION_CC, cc, w[k], 0);
             }
         } else if (sh == 1u) {
             // 1: Exponential Rising Ramp (build-up sweep)
-            insertOrderedAction(instrument, 0u, SEQ_ACTION_CC, cc, 12u, 45);
-            insertOrderedAction(instrument, (uint16_t) (loopLen - 16u), SEQ_ACTION_CC, cc, 122u, SEQ_MOTION_CURVE_HOLD);
+            insertOrderedAction(instrument, 0u, SEQ_ACTION_CC, cc, gentle ? 28u : 12u, gentle ? 25 : 45);
+            insertOrderedAction(instrument, (uint16_t) (loopLen - 16u), SEQ_ACTION_CC, cc, gentle ? 108u : 122u, SEQ_MOTION_CURVE_HOLD);
         } else if (sh == 2u) {
             // 2: Rhythmic Falling Pluck / Decay (4 exponential decays per loop)
             uint16_t seg = (uint16_t) (loopLen / 4u);
@@ -940,7 +954,7 @@ void Sequencer::generateCCMotion(uint8_t instrument, uint8_t ccFilter, uint8_t s
                 uint16_t t0 = (uint16_t) (k * seg);
                 uint16_t t1 = (uint16_t) (t0 + seg - 8u);
                 if (t1 >= loopLen) t1 = (uint16_t) (loopLen - 1u);
-                insertOrderedAction(instrument, t0, SEQ_ACTION_CC, cc, (k & 1u) ? 98u : 122u, -55);
+                insertOrderedAction(instrument, t0, SEQ_ACTION_CC, cc, (k & 1u) ? 98u : 122u, (fam == SEQ_TRK_FAM_PERC) ? -70 : -55);
                 insertOrderedAction(instrument, t1, SEQ_ACTION_CC, cc, 18u, SEQ_MOTION_CURVE_HOLD);
             }
         } else {
