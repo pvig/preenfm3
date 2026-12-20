@@ -27,7 +27,7 @@ class Sequencer;
 
 enum SequencerButtonMode {
     SEQ_MODE_NORMAL = 0, // Perf (6-track overview)
-    SEQ_MODE_MUTE,       // Quick Mute 1..6 overlay (long press B1)
+    SEQ_MODE_MUTE,       // Quick Mute 1..6 overlay (Hold B4)
     SEQ_MODE_STEP,       // Step sequencer
     SEQ_MODE_CC,         // Motion CC & dephasing
     SEQ_MODE_SCENE,      // Global performance modifiers & 4 Scenes (S1..S4)
@@ -53,7 +53,6 @@ public:
     void buttonLongPressed(int instrument, int button);
     void twoButtonsPressed(int button1, int button2);
     void encoderTurnedWhileButtonPressed(int encoder6, int ticks, int button);
-    void* getValuePointer(int valueType, int encoder);
     void setRefreshStatusPointer(int *refreshStatus, int *endRefreshStatus) {
         refreshStatusP_ = refreshStatus;
         endRefreshStatusP_ = endRefreshStatus;
@@ -142,7 +141,6 @@ private:
 
     TftDisplay *tft_;
     SynthState *synthState_;
-    uint8_t valueChangedCounter_[NUMBER_OF_ENCODERS];
     Sequencer *sequencer_;
     int *refreshStatusP_;
     int *endRefreshStatusP_;

@@ -174,10 +174,6 @@ uint16_t Sequencer::insertOrderedAction(
     na->curve = curve;
     na->nextIndex = curr;
     actions[prev].nextIndex = newIdx;
-
-    if (previousActionIndex_[instrument] == prev && nextActionIndex_[instrument] == curr) {
-        previousActionIndex_[instrument] = newIdx;
-    }
     return newIdx;
 }
 
@@ -202,12 +198,6 @@ void Sequencer::eraseCCInWindow(
                 && actions[curr].param1 == cc && inRange) {
             actions[prev].nextIndex = next;
             freeActionSlot(curr);
-            if (nextActionIndex_[instrument] == curr) {
-                nextActionIndex_[instrument] = next;
-            }
-            if (previousActionIndex_[instrument] == curr) {
-                previousActionIndex_[instrument] = prev;
-            }
             curr = next;
         } else {
             prev = curr;
@@ -836,12 +826,6 @@ void Sequencer::clearCC(uint8_t instrument, uint8_t ccFilter) {
                 && (ccFilter == 0xFF || actions[curr].param1 == ccFilter)) {
             actions[prev].nextIndex = next;
             freeActionSlot(curr);
-            if (nextActionIndex_[instrument] == curr) {
-                nextActionIndex_[instrument] = next;
-            }
-            if (previousActionIndex_[instrument] == curr) {
-                previousActionIndex_[instrument] = prev;
-            }
             curr = next;
         } else {
             prev = curr;

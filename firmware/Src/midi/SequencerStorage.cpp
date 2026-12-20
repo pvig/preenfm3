@@ -264,7 +264,6 @@ void Sequencer::setFullState(uint8_t* buffer) {
         break;
     }
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        nextActionTimerOutOfSync_[t] = true;
         instrumentStepIndex_[t] = 255;
         instrumentStepLastUnique_[t] = 0;
         seqExtra.tracks[t].activeSub = 0xFFu;

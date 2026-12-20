@@ -391,6 +391,22 @@ static void writeHyperstepEvent(StepSeqValue *buf, uint16_t startSub, uint16_t l
     }
 }
 
+// Smooth boundary reflection for scale degrees (0..scLen-1): prevents brutal 2-octave
+// modulo teleportation that breaks CP_CONTRARY / CP_MIRROR melodic contour direction.
+static int foldDegreeSmooth(int deg, int scLen) {
+    if (scLen <= 1) return 0;
+    int maxIdx = scLen - 1;
+    while (deg < 0 || deg > maxIdx) {
+        if (deg < 0) {
+            deg = -deg;
+        }
+        if (deg > maxIdx) {
+            deg = 2 * maxIdx - deg;
+        }
+    }
+    return deg;
+}
+
 // Transposes a reference MIDI pitch by +-12 into [minPitch..maxPitch]
 static uint8_t fitPitchToRange(uint8_t pitch, uint8_t minPitch, uint8_t maxPitch) {
     int p = (int) pitch;
@@ -949,8 +965,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
                     if (inTurnaround && s == steps - 1u) {
                         deg = (int) chordDeg + 4; // dominant pickup back to beat 1
                     }
-                    while (deg < 0) deg += scLen;
-                    deg %= scLen;
+                    deg = foldDegreeSmooth(deg, scLen);
                     notes[0] = scale[deg];
                 }
                 if (spice >= 50u && (s & 3u) != 0u && seqGenRandRange(100u) < (uint32_t) (spice / 3u) && notes[0] + 12u <= 64u) {
@@ -975,8 +990,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
                     notes[0] = fitPitchToRange((uint8_t) p, minPitch, maxPitch);
                 } else {
                     int idx = (int) chordDeg + arpPatterns[arpPat][patIdx];
-                    while (idx < 0) idx += scLen;
-                    idx %= scLen;
+                    idx = foldDegreeSmooth(idx, scLen);
                     notes[0] = scale[idx];
                 }
                 arpStep++;
@@ -999,8 +1013,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
                 } else {
                     int deg = (int) chordDeg + (int) fullDegOffset[s] + (int) contraryBias;
                     if (inTurnaround) deg += 1;
-                    while (deg < 0) deg += scLen;
-                    deg %= scLen;
+                    deg = foldDegreeSmooth(deg, scLen);
                     notes[0] = scale[deg];
                     if (spice >= 40u && seqGenRandRange(100u) < 40u && deg + 4 < scLen) {
                         notes[1] = scale[deg + 4]; // open 5th dyad
@@ -1017,8 +1030,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
                 } else {
                     int deg = (int) chordDeg + (((s & 3u) == 0u && seqGenRandRange(100u) < 55u) ? 0 : (int) fullDegOffset[s]);
                     if (inTurnaround) deg += (int) seqGenRandRange(3u) - 1;
-                    while (deg < 0) deg += scLen;
-                    deg %= scLen;
+                    deg = foldDegreeSmooth(deg, scLen);
                     notes[0] = scale[deg];
                 }
                 bool accent = (seqGenRandRange(100u) < (uint32_t) (20u + spice / 2u));
@@ -1047,8 +1059,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
                     if (inTurnaround) {
                         deg += (seqGenRandRange(2u) == 0u) ? 2 : -1;
                     }
-                    while (deg < 0) deg += scLen;
-                    deg %= scLen;
+                    deg = foldDegreeSmooth(deg, scLen);
                     notes[0] = scale[deg];
                 }
                 vel = (uint8_t) (76u + seqGenRandRange(38u));
@@ -2309,6 +2320,7 @@ void seqGenNotifyTrackLoopWrap(uint8_t track) {
     seqGen.evolveBarCounter[track]++;
     if (seqGen.evolveBarCounter[track] >= cadence) {
         seqGen.evolveBarCounter[track] = 0u;
+        asm volatile("" ::: "memory");
         seqGen.evolveReqCount[track] = (uint8_t) (seqGen.evolveReqCount[track] + 1u);
     }
 }
@@ -2321,8 +2333,11 @@ bool seqGenProcessPendingEvolutions(Sequencer *seq) {
 
     for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
         uint8_t req = seqGen.evolveReqCount[t];
-        if (req == seqGen.evolveAckCount[t]) continue;
+        uint8_t ack = seqGen.evolveAckCount[t];
+        if ((uint8_t) (req - ack) == 0u) continue;
+        // Consume all coalesced wraps cleanly (8-bit wrap-around safe)
         seqGen.evolveAckCount[t] = req;
+        asm volatile("" ::: "memory");
 
         uint8_t mode = seqGen.evolveMode[t];
         if (mode == SEQ_GEN_EVO_OFF) continue;
@@ -2337,6 +2352,13 @@ bool seqGenProcessPendingEvolutions(Sequencer *seq) {
         }
         if (trackHasNotes(seq, t)) {
             mutateSingleTrack(seq, t, seqGen.evolveMutPct[t], seqGen.spice, false, false);
+            // If user was viewing a restored Undo state (Redo pending), invalidate stale Redo
+            // so pressing Undo/Redo never silently overwrites the fresh Auto-Evolve state.
+            if (seqGen.undoSwapped != 0u && (seqGen.undoValid & 1u) != 0u
+                    && (seqGen.undoTrackMask & (1u << t)) != 0u) {
+                seqGen.undoValid &= (uint8_t) (~1u);
+                seqGen.undoSwapped = 0u;
+            }
             mutatedAny = true;
         }
     }

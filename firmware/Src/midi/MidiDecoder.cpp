@@ -2060,10 +2060,89 @@ uint8_t MidiDecoder::analyseSysexBuffer(uint8_t *sysexBuffer, uint16_t size) {
 }
 
 
+// SPSC lock-free ring buffer for Sequencer Note MIDI Out (ISR -> main loop, 0 bytes DTCMRAM)
+struct SeqMidiOutMsg {
+    uint8_t status;
+    uint8_t data1;
+    uint8_t data2;
+};
+static SeqMidiOutMsg seqMidiOutQueue[64] __attribute__((section(".ram_d3")));
+static volatile uint8_t seqMidiOutWrt = 0u;
+static volatile uint8_t seqMidiOutRd = 0u;
+
+void MidiDecoder::enqueueSequencerNote(uint8_t channel0to15, bool isNoteOn, uint8_t note, uint8_t velocity) {
+    if (this->synthState_ == 0) {
+        return;
+    }
+    uint8_t mode = this->synthState_->fullState.midiConfigValue[MIDICONFIG_SEQ_MIDI_OUT];
+    if (mode == SEQ_MIDIOUT_OFF) {
+        return;
+    }
+    uint8_t w = seqMidiOutWrt;
+    uint8_t r = seqMidiOutRd;
+    if ((uint8_t) (w - r) >= 64u) {
+        return;
+    }
+    SeqMidiOutMsg &m = seqMidiOutQueue[w & 63u];
+    m.status = (uint8_t) ((isNoteOn ? 0x90u : 0x80u) | (channel0to15 & 0x0Fu));
+    m.data1 = (uint8_t) (note & 0x7Fu);
+    m.data2 = isNoteOn ? (uint8_t) (velocity & 0x7Fu) : 0u;
+    seqMidiOutWrt = (uint8_t) (w + 1u);
+}
+
+void MidiDecoder::flushSequencerMidiOut() {
+    uint8_t r = seqMidiOutRd;
+    uint8_t w = seqMidiOutWrt;
+    if (r == w || this->synthState_ == 0) {
+        return;
+    }
+    uint8_t mode = this->synthState_->fullState.midiConfigValue[MIDICONFIG_SEQ_MIDI_OUT];
+    bool wantDin5 = (mode == SEQ_MIDIOUT_DIN5 || mode == SEQ_MIDIOUT_BOTH);
+    bool wantUsb = (mode == SEQ_MIDIOUT_USB || mode == SEQ_MIDIOUT_BOTH)
+                   && (this->synthState_->fullState.midiConfigValue[MIDICONFIG_USB] == USBMIDI_IN_AND_OUT);
+    bool dinDirty = false;
+    bool usbDirty = false;
+
+    while (r != w) {
+        const SeqMidiOutMsg &m = seqMidiOutQueue[r & 63u];
+        if (wantDin5) {
+            HAL_NVIC_DisableIRQ(OTG_FS_IRQn);
+            usartBufferOut.insert(m.status);
+            usartBufferOut.insert(m.data1);
+            usartBufferOut.insert(m.data2);
+            HAL_NVIC_EnableIRQ(OTG_FS_IRQn);
+            dinDirty = true;
+        }
+        if (wantUsb) {
+            if ((usbMidiOutBuffWrt - usbMidiOutBuff) > 60) {
+                sendMidiUsbOut();
+            }
+            if ((usbMidiOutBuffWrt - usbMidiOutBuff) > 60) {
+                usbMidiOutBuffWrt = usbMidiOutBuff;
+            }
+            *usbMidiOutBuffWrt++ = (uint8_t) (m.status >> 4);
+            *usbMidiOutBuffWrt++ = m.status;
+            *usbMidiOutBuffWrt++ = m.data1;
+            *usbMidiOutBuffWrt++ = m.data2;
+            usbDirty = true;
+        }
+        r = (uint8_t) (r + 1u);
+    }
+    seqMidiOutRd = r;
+
+    if (dinDirty) {
+        sendMidiDin5Out();
+    }
+    if (usbDirty) {
+        sendMidiUsbOut();
+    }
+}
+
 /**
  * Here we process the actions that cannot be executed inside the main midi loop
  */
 void MidiDecoder::processAsyncActions() {
+    flushSequencerMidiOut();
     while (asyncActions.getCount() > 0) {
         AsyncAction asyncAction = asyncActions.remove();
         switch (asyncAction.action.actionType) {

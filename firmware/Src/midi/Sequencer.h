@@ -236,12 +236,6 @@ public:
     }
     uint8_t getMemory();
 
-    uint8_t getNumberOfBars(int instrument) {
-        return (instrumentTimerMask_[instrument] >> (BITS_PER_BEAT + 2)) + 1;
-    }
-
-    void setNumberOfBars(int instrument, uint8_t bars);
-
     uint8_t getNoteSteps(int instrument) const {
         uint16_t steps = (uint16_t) ((instrumentTimerMask_[instrument] + 1u) >> 6);
         return (steps < 1u) ? 1u : ((steps > 64u) ? 64u : (uint8_t) steps);
@@ -348,15 +342,12 @@ public:
 
 
 private:
-    void processActionBetwen(int instrument, uint16_t startTimer, uint16_t endTimer);
     void processStepTrack(int instrument, uint16_t endTimer);
     void writeLiveStepCell(int instrument, uint8_t recIdx);
     void processSubTrack(int instrument);
     void emitTrackNoteOff(uint8_t instrument);
     void emitStepCellNotes(int instrument, const StepSeqValue &cell, int8_t extraTrp);
     uint8_t applyTrackPitch(uint8_t instrument, uint8_t rawNote, int8_t extraTrp) const;
-    void processNotesTrack(int instrument, uint16_t startTimer, uint16_t endTimer);
-    void resyncNextAction(int instrument, uint16_t newInstrumentTimer);
     // Vector Motion Recording & Polymetric Loops (implemented in SequencerMotion.cpp, 0 bytes DTCMRAM)
     void initMotionState();
     void resetMotionState();
@@ -401,7 +392,6 @@ private:
 
     bool externalClock_;
     float tempo_;
-    float oneBitInMillis_;
     float millisInBits_;
     uint32_t millisTimer_;
     float midiClockTimer_;
@@ -430,9 +420,6 @@ private:
     bool seqActivated_[NUMBER_OF_TIMBRES];
     // Per sequence
     bool stepActivated_[NUMBER_OF_STEP_SEQUENCES];
-    uint16_t nextActionIndex_[NUMBER_OF_TIMBRES];
-    uint16_t previousActionIndex_[NUMBER_OF_TIMBRES];
-    bool nextActionTimerOutOfSync_[NUMBER_OF_TIMBRES];
     bool recording_[NUMBER_OF_TIMBRES];
     bool muted_[NUMBER_OF_TIMBRES];
     int8_t transpose_[NUMBER_OF_TIMBRES];

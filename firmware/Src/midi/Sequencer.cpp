@@ -74,7 +74,6 @@ void Sequencer::rewind() {
         seqExtra.tracks[i].phaseOriginTick = 0u;
         emitTrackNoteOff((uint8_t) i);
         lastInstrument16bitTimer_[i] = 0;
-        nextActionTimerOutOfSync_[i] = true;
         instrumentStepIndex_[i] = 255;
         instrumentStepLastUnique_[i] = 0;
     }
@@ -113,7 +112,6 @@ void Sequencer::requestTrackResync(uint8_t instrument) {
         seqExtra.tracks[instrument].activeSub = 0xFFu;
         emitTrackNoteOff(instrument);
         lastInstrument16bitTimer_[instrument] = 0;
-        nextActionTimerOutOfSync_[instrument] = true;
         instrumentStepIndex_[instrument] = 255;
         instrumentStepLastUnique_[instrument] = 0;
         seqExtra.tracks[instrument].motionLastTimer = 0;
@@ -133,8 +131,6 @@ void Sequencer::reset(bool synthNoteOff) {
             synth_->allNoteOff(i);
         }
 
-        nextActionIndex_[i] = (uint16_t) (i * 2 + 1);
-        previousActionIndex_[i] = (uint16_t) (i * 2);
         seqActivated_[i] = false;
         lastInstrument16bitTimer_[i] = 0;
         instrumentStepIndex_[i] = 255;
@@ -192,13 +188,6 @@ bool Sequencer::processPendingEvolutions() {
 // Polymetric lengths, clock dividers & per-track controls
 // ---------------------------------------------------------------------------
 
-void Sequencer::setNumberOfBars(int instrument, uint8_t bars) {
-    if (bars < 1 || bars > 4) {
-        return;
-    }
-    setNoteSteps(instrument, (uint8_t) (bars * 16u));
-}
-
 void Sequencer::setNoteSteps(int instrument, uint8_t steps) {
     if (instrument < 0 || instrument >= NUMBER_OF_TIMBRES) {
         return;
@@ -216,7 +205,6 @@ void Sequencer::setNoteSteps(int instrument, uint8_t steps) {
         emitTrackNoteOff((uint8_t) instrument);
     }
 
-    nextActionTimerOutOfSync_[instrument] = true;
     if (getMotionSteps(instrument) == 0) {
         markMotionCursorsOutOfSync();
     }
@@ -260,7 +248,6 @@ void Sequencer::setNoteClockDiv(int instrument, uint8_t div) {
     if (div > 32u) div = 32u;
     SeqTrackExtra &tr = seqExtra.tracks[instrument];
     tr.noteClockDiv = div;
-    nextActionTimerOutOfSync_[instrument] = true;
     if (tr.motionClockDiv == 0) {
         tr.motionCursorOutOfSync = 1;
         for (int i = 0; i < MOTION_MAX_PLAY_SLOTS; ++i) {
@@ -465,8 +452,8 @@ void Sequencer::setExternalClock(bool enable) {
 
 void Sequencer::setTempo(float newTempo) {
     tempo_ = newTempo;
-    oneBitInMillis_ = 60.0f * 1000.0f / newTempo / (MAX_PER_BEAT + 1);
-    millisInBits_ = 1.0f / oneBitInMillis_;
+    float oneBitInMillis = 60.0f * 1000.0f / newTempo / (MAX_PER_BEAT + 1);
+    millisInBits_ = 1.0f / oneBitInMillis;
     sequenceDuration_ = (uint32_t) (60.0f * 16.0f * 1000.0f / tempo_);
     midiTickCounterInc_ = 384.0f / sequenceDuration_;
 }
@@ -618,7 +605,6 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
             seqExtra.tracks[t].activeSub = 0xFFu;
             emitTrackNoteOff(t);
             lastInstrument16bitTimer_[t] = 0;
-            nextActionTimerOutOfSync_[t] = true;
             instrumentStepIndex_[t] = 255;
             instrumentStepLastUnique_[t] = 0;
             seqExtra.tracks[t].motionLastTimer = 0;
@@ -681,24 +667,13 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
             continue;
         }
 
-        uint16_t instrument16bitTimer = getNoteTimerNow((uint8_t) i);
-
-        bool justResynced = false;
-        if (nextActionTimerOutOfSync_[i]) {
-            nextActionTimerOutOfSync_[i] = false;
-            resyncNextAction(i, instrument16bitTimer);
-            justResynced = true;
-        }
-
-        // Skip note/step dispatch when a divided clock (NDiv > 1) hasn't advanced this tick
-        if (justResynced || instrument16bitTimer != lastInstrument16bitTimer_[i]) {
-            if (unlikely(lastInstrument16bitTimer_[i] > instrument16bitTimer)) {
-                processActionBetwen(i, lastInstrument16bitTimer_[i], instrumentTimerMask_[i]);
-                lastInstrument16bitTimer_[i] = 0;
+        if (stepActivated_[instrumentStepSeq_[i]] || liveRecTrack) {
+            uint16_t instrument16bitTimer = getNoteTimerNow((uint8_t) i);
+            // Skip step dispatch when a divided clock (NDiv > 1) hasn't advanced this tick
+            if (instrument16bitTimer != lastInstrument16bitTimer_[i] || instrumentStepIndex_[i] == 255u) {
+                processStepTrack(i, instrument16bitTimer);
+                lastInstrument16bitTimer_[i] = instrument16bitTimer;
             }
-
-            processActionBetwen(i, lastInstrument16bitTimer_[i], instrument16bitTimer);
-            lastInstrument16bitTimer_[i] = instrument16bitTimer;
         }
 
         // Process active Hyperstep (Sub 1..6) on its own independent clock divider

@@ -62,6 +62,7 @@ SynthState::SynthState() {
     fullState.midiConfigValue[MIDICONFIG_TFT_AUTO_REINIT] = 0;
     fullState.midiConfigValue[MIDICONFIG_ENCODER_PUSH] = 0;
     fullState.midiConfigValue[MIDICONFIG_REVERB_PARAMS] = 0;
+    fullState.midiConfigValue[MIDICONFIG_SEQ_MIDI_OUT] = SEQ_MIDIOUT_OFF;
     // Init randomizer values to 1
     fullState.randomizer.Oper = 1;
     fullState.randomizer.EnvT = 1;

@@ -1,88 +1,10 @@
 /*
- * SequencerNotes.cpp — Realtime linked-list note playback, capture, clear & defrag
+ * SequencerNotes.cpp — Track clear & Step / Live Legato MIDI note capture
  */
 
 #include "SequencerInternal.h"
 #include "Synth.h"
 #include "FMDisplaySequencer.h"
-
-void Sequencer::resyncNextAction(int instrument, uint16_t newInstrumentTimer) {
-    uint16_t instLen = getInstrumentTimerLen(instrument);
-    if (instLen == 0) {
-        instLen = 64;
-    }
-    int32_t stepTicks = externalClock_ ? (int32_t) (256.0f / 24.0f) : (int32_t) millisInBits_;
-    int32_t prev = (int32_t) newInstrumentTimer - stepTicks;
-    while (prev < 0) {
-        prev += (int32_t) instLen;
-    }
-    while (prev >= (int32_t) instLen) {
-        prev -= (int32_t) instLen;
-    }
-    lastInstrument16bitTimer_[instrument] = (uint16_t) prev;
-
-    uint16_t head = (uint16_t) (instrument * 2);
-    uint16_t tail = (uint16_t) (instrument * 2 + 1);
-    uint16_t prevIdx = head;
-    uint16_t currIdx = actions[head].nextIndex;
-    while (currIdx != tail && actions[currIdx].when < lastInstrument16bitTimer_[instrument]) {
-        prevIdx = currIdx;
-        currIdx = actions[currIdx].nextIndex;
-    }
-    if (currIdx == tail || actions[currIdx].when > instrumentTimerMask_[instrument]) {
-        previousActionIndex_[instrument] = head;
-        nextActionIndex_[instrument] = actions[head].nextIndex;
-    } else {
-        previousActionIndex_[instrument] = prevIdx;
-        nextActionIndex_[instrument] = currIdx;
-    }
-}
-
-void Sequencer::processActionBetwen(int instrument, uint16_t startTimer, uint16_t endTimer) {
-    processStepTrack(instrument, endTimer);
-    processNotesTrack(instrument, startTimer, endTimer);
-}
-
-void Sequencer::processNotesTrack(int instrument, uint16_t startTimer, uint16_t endTimer) {
-    if (!seqActivated_[instrument]) {
-        return;
-    }
-    uint16_t head = (uint16_t) (instrument * 2);
-    uint16_t tail = (uint16_t) (instrument * 2 + 1);
-    if (startTimer == 0 && (nextActionIndex_[instrument] == tail
-            || actions[nextActionIndex_[instrument]].when > instrumentTimerMask_[instrument])) {
-        previousActionIndex_[instrument] = head;
-        nextActionIndex_[instrument] = actions[head].nextIndex;
-    }
-
-    while (nextActionIndex_[instrument] != tail
-            && actions[nextActionIndex_[instrument]].when >= startTimer
-            && actions[nextActionIndex_[instrument]].when <= endTimer
-            && seqActivated_[instrument]) {
-        if (!muted_[instrument] && actions[nextActionIndex_[instrument]].actionType == SEQ_ACTION_NOTE) {
-            if (actions[nextActionIndex_[instrument]].param2 > 0) {
-                synth_->noteOnFromSequencer(
-                    instrument,
-                    actions[nextActionIndex_[instrument]].param1 + transpose_[instrument],
-                    actions[nextActionIndex_[instrument]].param2);
-            } else {
-                synth_->noteOffFromSequencer(
-                    instrument,
-                    actions[nextActionIndex_[instrument]].param1 + transpose_[instrument]);
-            }
-        }
-
-        previousActionIndex_[instrument] = nextActionIndex_[instrument];
-        nextActionIndex_[instrument] = actions[nextActionIndex_[instrument]].nextIndex;
-
-        if (nextActionIndex_[instrument] == tail
-                || actions[nextActionIndex_[instrument]].when > instrumentTimerMask_[instrument]) {
-            previousActionIndex_[instrument] = head;
-            nextActionIndex_[instrument] = actions[head].nextIndex;
-            break;
-        }
-    }
-}
 
 void Sequencer::clear(uint8_t instrument) {
     if (!isSeqActivated(instrument)) {
@@ -96,8 +18,6 @@ void Sequencer::clear(uint8_t instrument) {
     uint16_t index = actions[instrument * 2].nextIndex;
     uint16_t end = (uint16_t) (instrument * 2 + 1);
 
-    nextActionIndex_[instrument] = end;
-    previousActionIndex_[instrument] = (uint16_t) (instrument * 2);
     actions[instrument * 2].nextIndex = end;
 
     bool allInactive = true;
