@@ -172,15 +172,21 @@ void FMDisplaySequencer::refreshSceneScreenByStep(int &refreshStatus, int &endRe
             tft_->fillArea(2, Y_START_SEQ + 2, 236, 13, COLOR_BLACK);
             tft_->setCharBackgroundColor(COLOR_BLACK);
             tft_->setCursorInPixel(6, Y_START_SEQ + 4);
-            tft_->setCharColor(COLOR_YELLOW);
-            seqPrintSmallStr(tft_, "SCENES");
+            if (sequencer_->isFillActive()) {
+                tft_->setCharColor(COLOR_CYAN);
+                seqPrintSmallStr(tft_, "FILL! ");
+            } else {
+                tft_->setCharColor(COLOR_YELLOW);
+                seqPrintSmallStr(tft_, "SCENES");
+            }
             tft_->setCursorInPixel(62, Y_START_SEQ + 4);
             tft_->setCharColor(COLOR_GOLD);
             seqPrintSmallStr(tft_, "Sync:");
             seqPrintSmallStr(tft_, seqSyncNames[sequencer_->getSceneSyncMode()]);
-            tft_->setCursorInPixel(152, Y_START_SEQ + 4);
+            tft_->setCursorInPixel(146, Y_START_SEQ + 4);
             tft_->setCharColor(COLOR_LIGHT_GRAY);
-            seqPrintSmallStr(tft_, "Hold:Save");
+            seqPrintSmallStr(tft_, "H1:Fill");
+            seqUi.fillActiveCache = sequencer_->isFillActive() ? 1u : 0u;
             break;
         }
         case 14:
@@ -281,8 +287,14 @@ void FMDisplaySequencer::encoderTurnedScene(int encoder, int ticks) {
 }
 
 void FMDisplaySequencer::buttonPressedScene(int button) {
-    if (button == BUTTON_PFM3_MENU || button == BUTTON_PFM3_1) {
+    if (button == BUTTON_PFM3_1) {
         enterScreen(SEQ_MODE_NORMAL);
+        return;
+    }
+    if (button == BUTTON_PFM3_MENU) {
+        uint8_t nextSync = (uint8_t) ((sequencer_->getSceneSyncMode() + 1u) % 3u);
+        sequencer_->setSceneSyncMode(nextSync);
+        refresh(15, 15);
         return;
     }
     if (button >= BUTTON_PFM3_2 && button <= BUTTON_PFM3_5) {
@@ -305,13 +317,25 @@ void FMDisplaySequencer::buttonPressedScene(int button) {
 }
 
 void FMDisplaySequencer::tempoClickScene() {
+    uint16_t chdSig = sequencer_->getLiveChordSignature();
+    if (chdSig != seqUi.liveChordSigCache) {
+        seqUi.liveChordSigCache = chdSig;
+        seqDrawHeaderScale(tft_, sequencer_);
+    }
     uint8_t act = sequencer_->getActiveScene();
     uint8_t pend = sequencer_->getPendingScene();
+    uint8_t fill = sequencer_->isFillActive() ? 1u : 0u;
     if (act != seqUi.activeSceneCache || pend != seqUi.pendingSceneCache) {
         seqUi.activeSceneCache = act;
         seqUi.pendingSceneCache = pend;
+        seqUi.fillActiveCache = fill;
         syncSeqTheme(0, false);
         seqDrawHeaderScale(tft_, sequencer_);
-        refresh(14, 2);
+        refresh(15, 2);
+    } else if (fill != seqUi.fillActiveCache) {
+        seqUi.fillActiveCache = fill;
+        syncSeqTheme(0, false);
+        refresh(15, 15);
+        refresh(6, 6);
     }
 }

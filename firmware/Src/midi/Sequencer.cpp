@@ -74,12 +74,16 @@ void Sequencer::rewind() {
         seqExtra.tracks[i].phaseOriginTick = 0u;
         seqExtra.tracks[i].evolveBarCounter = 0u;
         seqExtra.tracks[i].evolveAckCount = seqExtra.tracks[i].evolveReqCount;
+        seqExtra.tracks[i].lastPlayedCell.full = 0;
         emitTrackNoteOff((uint8_t) i);
         lastInstrument16bitTimer_[i] = 0;
         instrumentStepIndex_[i] = 255;
         instrumentStepLastUnique_[i] = 0;
     }
     seqExtra.resyncTrackMask = 0u;
+    seqExtra.fillActive = 0u;
+    seqExtra.mutePendingMask = 0u;
+    clearLiveChord();
     onSequencerRewind();
 }
 
@@ -505,43 +509,227 @@ void Sequencer::setTrackProfile(uint8_t instrument, const SeqTrackProfile &profi
     }
 }
 
+uint8_t Sequencer::getKeyMode(uint8_t instrument) const {
+    if (instrument >= NUMBER_OF_TIMBRES) {
+        return SEQ_KEY_OFF;
+    }
+    uint8_t m = seqExtra.tracks[instrument].keyTransposeEnabled;
+    return (m < SEQ_KEY_COUNT) ? m : (uint8_t) SEQ_KEY_OFF;
+}
+
+void Sequencer::setKeyMode(uint8_t instrument, uint8_t mode) {
+    if (instrument >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    if (mode >= SEQ_KEY_COUNT) {
+        mode = SEQ_KEY_OFF;
+    }
+    seqExtra.tracks[instrument].keyTransposeEnabled = mode;
+    if (mode < SEQ_KEY_CHD) {
+        bool anyConductor = false;
+        for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+            if (seqExtra.tracks[t].keyTransposeEnabled >= SEQ_KEY_CHD) {
+                anyConductor = true;
+                break;
+            }
+        }
+        if (!anyConductor) {
+            clearLiveChord();
+        }
+    }
+}
+
 bool Sequencer::isKeyTranspose(uint8_t instrument) const {
-    return (instrument < NUMBER_OF_TIMBRES) && (seqExtra.tracks[instrument].keyTransposeEnabled != 0);
+    return (getKeyMode(instrument) == SEQ_KEY_TRP);
 }
 
 void Sequencer::setKeyTranspose(uint8_t instrument, bool enable) {
-    if (instrument < NUMBER_OF_TIMBRES) {
-        seqExtra.tracks[instrument].keyTransposeEnabled = enable ? 1u : 0u;
-    }
+    setKeyMode(instrument, enable ? (uint8_t) SEQ_KEY_TRP : (uint8_t) SEQ_KEY_OFF);
 }
 
 void Sequencer::toggleKeyTranspose(uint8_t instrument) {
     if (instrument < NUMBER_OF_TIMBRES) {
-        uint8_t &en = seqExtra.tracks[instrument].keyTransposeEnabled;
-        en = en ? 0u : 1u;
+        uint8_t cur = getKeyMode(instrument);
+        setKeyMode(instrument, (cur == SEQ_KEY_OFF) ? (uint8_t) SEQ_KEY_TRP : (uint8_t) SEQ_KEY_OFF);
     }
 }
 
+bool Sequencer::isLiveChordActive() const {
+    return (seqExtra.liveChordActive != 0u && seqExtra.liveChordMask != 0u);
+}
+
+uint16_t Sequencer::getLiveChordSignature() const {
+    if (!isLiveChordActive()) {
+        return 0u;
+    }
+    uint16_t rootPc = (uint16_t) (seqExtra.liveChordSlot.rootMidi % 12u);
+    return (uint16_t) (((rootPc + 1u) << 12) | (seqExtra.liveChordMask & 0x0FFFu));
+}
+
+void Sequencer::getLiveChordLabel(char *buf) const {
+    static const char * const noteNames[12] = {
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
+    };
+    if (!isLiveChordActive()) {
+        buf[0] = '\0';
+        return;
+    }
+    uint8_t rootPc = (uint8_t) (seqExtra.liveChordSlot.rootMidi % 12u);
+    const char *rn = noteNames[rootPc];
+    int pos = 0;
+    while (rn[pos] != '\0') {
+        buf[pos] = rn[pos];
+        pos++;
+    }
+    // Rotate 12-bit mask to intervals relative to rootPc (bit 0=root, 3=m3, 4=M3, 6=b5, 7=P5, 8=#5, 10=b7, 11=M7)
+    uint16_t m = seqExtra.liveChordMask & 0x0FFFu;
+    uint16_t rel = (uint16_t) (((m >> rootPc) | (m << (12u - rootPc))) & 0x0FFFu);
+    const char *qual = "";
+    if (seqExtra.liveChordSlot.noteCount >= 2u) {
+        bool hasM3 = (rel & (1u << 4)) != 0u;
+        bool hasm3 = (rel & (1u << 3)) != 0u;
+        bool hasb5 = (rel & (1u << 6)) != 0u;
+        bool hasP5 = (rel & (1u << 7)) != 0u;
+        bool hasA5 = (rel & (1u << 8)) != 0u;
+        bool hasb7 = (rel & (1u << 10)) != 0u;
+        bool hasM7 = (rel & (1u << 11)) != 0u;
+        bool has4  = (rel & (1u << 5)) != 0u;
+        bool has2  = (rel & (1u << 2)) != 0u;
+        if (hasm3 && !hasM3) {
+            if (hasb5 && !hasP5) {
+                qual = hasb7 ? "m7b5" : "dim";
+            } else if (hasM7) {
+                qual = "mM7";
+            } else if (hasb7) {
+                qual = "m7";
+            } else {
+                qual = "m";
+            }
+        } else if (hasM3 && !hasm3) {
+            if (hasA5 && !hasP5) {
+                qual = "aug";
+            } else if (hasM7) {
+                qual = "M7";
+            } else if (hasb7) {
+                qual = "7";
+            }
+        } else if (!hasM3 && !hasm3) {
+            if (has4) {
+                qual = hasb7 ? "7sus4" : "sus4";
+            } else if (has2) {
+                qual = "sus2";
+            } else if (hasP5) {
+                qual = "5";
+            }
+        }
+    }
+    while (*qual != '\0' && pos < 7) {
+        buf[pos++] = *qual++;
+    }
+    buf[pos] = '\0';
+}
+
+void Sequencer::clearLiveChord() {
+    seqExtra.liveChordActive = 0u;
+    seqExtra.liveChordHeldCount = 0u;
+    seqExtra.liveChordMask = 0u;
+    seqExtra.liveChordSlot.noteCount = 0u;
+}
+
 bool Sequencer::handleKeyTransposeNote(uint8_t instrument, uint8_t note, bool isNoteOn) {
-    if (instrument >= NUMBER_OF_TIMBRES || seqExtra.tracks[instrument].keyTransposeEnabled == 0
-        || seqExtra.tracks[instrument].profile.family == SEQ_TRK_FAM_PERC) {
+    if (instrument >= NUMBER_OF_TIMBRES) {
+        return false;
+    }
+    uint8_t mode = getKeyMode(instrument);
+    if (mode == SEQ_KEY_OFF) {
         return false;
     }
     if (!running_ || stepMode_ || recording_[instrument] || precount_ > 0.0f) {
         return false;
     }
-    if (isNoteOn) {
-        int16_t trp = (int16_t) note - 48; // C3 = MIDI 48 = 0 semitones
-        if (trp < -24) trp = -24;
-        else if (trp > 24) trp = 24;
-        if (trp != transpose_[instrument]) {
-            setTranspose(instrument, trp);
-            if (displaySequencer_ != 0) {
-                displaySequencer_->refreshInstrument(instrument);
+    if (mode == SEQ_KEY_TRP) {
+        if (seqExtra.tracks[instrument].profile.family == SEQ_TRK_FAM_PERC) {
+            return false;
+        }
+        if (isNoteOn) {
+            int16_t trp = (int16_t) note - 48; // C3 = MIDI 48 = 0 semitones
+            if (trp < -24) trp = -24;
+            else if (trp > 24) trp = 24;
+            if (trp != transpose_[instrument]) {
+                setTranspose(instrument, trp);
+                if (displaySequencer_ != 0) {
+                    displaySequencer_->refreshInstrument(instrument);
+                }
             }
         }
+        return true;
     }
-    return true;
+
+    // Live Chord Conductor (SEQ_KEY_CHD = silent, SEQ_KEY_CHD_PLAY = audible)
+    // Legato-aware grouping: a new NoteOn arriving > 72 absTicks (~90ms @120BPM) after the
+    // previous attack starts a fresh chord even if a finger from the previous chord lingers.
+    if (isNoteOn) {
+        uint32_t dt = seqExtra.absTick - seqExtra.liveChordLastAttackTick;
+        bool freshChord = (seqExtra.liveChordHeldCount == 0u) || (dt > 72u);
+        seqExtra.liveChordLastAttackTick = seqExtra.absTick;
+
+        bool alreadyHeld = false;
+        for (uint8_t i = 0u; i < seqExtra.liveChordHeldCount; ++i) {
+            if (seqExtra.liveChordHeldNotes[i] == note) {
+                alreadyHeld = true;
+                break;
+            }
+        }
+        if (!alreadyHeld) {
+            if (seqExtra.liveChordHeldCount < 6u) {
+                seqExtra.liveChordHeldNotes[seqExtra.liveChordHeldCount++] = note;
+            } else {
+                // Shift oldest held note out so a 7th key is never silently dropped
+                for (uint8_t k = 0u; k < 5u; ++k) {
+                    seqExtra.liveChordHeldNotes[k] = seqExtra.liveChordHeldNotes[k + 1u];
+                }
+                seqExtra.liveChordHeldNotes[5] = note;
+            }
+        }
+
+        if (freshChord) {
+            seqExtra.liveChordMask = (uint16_t) (1u << (note % 12u));
+            seqExtra.liveChordSlot.rootMidi = note;
+            seqExtra.liveChordSlot.notes[0] = note;
+            seqExtra.liveChordSlot.notes[1] = 0u;
+            seqExtra.liveChordSlot.notes[2] = 0u;
+            seqExtra.liveChordSlot.notes[3] = 0u;
+            seqExtra.liveChordSlot.noteCount = 1u;
+        } else {
+            seqExtra.liveChordMask |= (uint16_t) (1u << (note % 12u));
+            if (note < seqExtra.liveChordSlot.rootMidi) {
+                seqExtra.liveChordSlot.rootMidi = note;
+            }
+            bool dupInSlot = false;
+            for (uint8_t i = 0u; i < seqExtra.liveChordSlot.noteCount; ++i) {
+                if ((seqExtra.liveChordSlot.notes[i] % 12u) == (note % 12u)) {
+                    dupInSlot = true;
+                    break;
+                }
+            }
+            if (!dupInSlot && seqExtra.liveChordSlot.noteCount < 4u) {
+                seqExtra.liveChordSlot.notes[seqExtra.liveChordSlot.noteCount++] = note;
+            }
+        }
+        seqExtra.liveChordActive = 1u;
+    } else {
+        for (uint8_t i = 0u; i < seqExtra.liveChordHeldCount; ++i) {
+            if (seqExtra.liveChordHeldNotes[i] == note) {
+                for (uint8_t k = i; (uint8_t) (k + 1u) < seqExtra.liveChordHeldCount; ++k) {
+                    seqExtra.liveChordHeldNotes[k] = seqExtra.liveChordHeldNotes[k + 1u];
+                }
+                seqExtra.liveChordHeldCount--;
+                break;
+            }
+        }
+        // Keep liveChordSlot & liveChordMask latched until next chord, Scene recall, or Stop/Rewind
+    }
+    return (mode == SEQ_KEY_CHD);
 }
 
 // ---------------------------------------------------------------------------
@@ -581,8 +769,12 @@ void Sequencer::stop() {
     running_ = false;
     seqExtra.resyncPending = 0u;
     seqExtra.resyncTrackMask = 0u;
+    seqExtra.fillActive = 0u;
+    seqExtra.mutePendingMask = 0u;
+    clearLiveChord();
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
         seqExtra.tracks[i].activeSub = 0xFFu;
+        seqExtra.tracks[i].lastPlayedCell.full = 0;
         emitTrackNoteOff((uint8_t) i);
         resetMotionInstrument((uint8_t) i, true);
         synth_->stopArpegiator(i);
@@ -745,10 +937,19 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
     }
 
     // Scene quantized sync follows the speed-divided musical clock (absTick: 256=beat, 1024=bar)
+    const bool barWrapped = ((seqExtra.absTick >> 10) != (prevAbsTick >> 10));
     if (unlikely(seqExtra.pendingScene < SEQ_SCENE_COUNT)) {
         if ((seqExtra.sceneSyncMode == 1u && (seqExtra.absTick >> 8) != (prevAbsTick >> 8))
-                || (seqExtra.sceneSyncMode == 2u && (seqExtra.absTick >> 10) != (prevAbsTick >> 10))) {
+                || (seqExtra.sceneSyncMode == 2u && barWrapped)) {
             applySceneNow(seqExtra.pendingScene);
+        }
+    }
+    if (unlikely(barWrapped)) {
+        if (seqExtra.fillActive != 0u) {
+            seqExtra.fillActive = 0u;
+        }
+        if (seqExtra.mutePendingMask != 0u) {
+            applyPendingMutesNow();
         }
     }
 

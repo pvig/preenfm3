@@ -129,9 +129,14 @@ void FMDisplaySequencer::refreshInstrument(int instrument) {
 }
 
 static void drawMuteOverlayButton(TftDisplay *tft, Sequencer *seq, uint8_t idx) {
-    char lbl[2] = {(char) ('1' + idx), '\0'};
-    tft->drawSimpleButton(lbl, 270, 29, idx,
-        seq->isMuted(idx) ? COLOR_GRAY : COLOR_GREEN, COLOR_DARK_YELLOW);
+    bool pend = seq->isMutePending(idx);
+    char lbl[3] = {(char) ('1' + idx), pend ? '*' : '\0', '\0'};
+    if (pend) {
+        tft->drawSimpleButton(lbl, 270, 29, idx, COLOR_BLACK, COLOR_CYAN);
+    } else {
+        tft->drawSimpleButton(lbl, 270, 29, idx,
+            seq->isMuted(idx) ? COLOR_GRAY : COLOR_GREEN, COLOR_DARK_YELLOW);
+    }
 }
 
 static void drawHoldHintMark(TftDisplay *tft, uint8_t btn) {
@@ -172,7 +177,11 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
     }
     if (seqMode_ == SEQ_MODE_SCENE) {
         if (btn == 0) {
-            tft_->drawSimpleButton("Perf", 270, 29, 0, COLOR_BLACK, COLOR_GOLD);
+            if (sequencer_->isFillActive()) {
+                tft_->drawSimpleButton("FILL!", 270, 29, 0, COLOR_BLACK, COLOR_CYAN);
+            } else {
+                tft_->drawSimpleButton("Perf", 270, 29, 0, COLOR_BLACK, COLOR_GOLD);
+            }
             drawHoldHintMark(tft_, 0);
         } else if (btn <= SEQ_SCENE_COUNT) {
             drawSceneRecallButton(tft_, sequencer_, (uint8_t) (btn - 1));
@@ -299,10 +308,17 @@ static SeqPageTheme resolveSeqPageTheme(SequencerButtonMode mode, const SeqUiSta
     // Level 0 (DARK_YELLOW) -> Level 1 (YELLOW / ORANGE) -> Level 2 (WHITE)
     // Alert overrides: Rec = RED, Pending Scene = CYAN
     switch (mode) {
-        case SEQ_MODE_MUTE:
-            return {1, COLOR_DARK_YELLOW, COLOR_GREEN, "MUT"};
+        case SEQ_MODE_MUTE: {
+            bool barSync = (seq != 0 && seq->isMuteSyncBar());
+            return {barSync ? (uint8_t) 11 : (uint8_t) 1, COLOR_DARK_YELLOW,
+                barSync ? COLOR_CYAN : COLOR_GREEN, barSync ? "M:Bar" : "M:Imm"};
+        }
         case SEQ_MODE_SCENE: {
+            bool isFill = (seq != 0 && seq->isFillActive());
             bool isPend = (seq != 0 && seq->getPendingScene() < SEQ_SCENE_COUNT);
+            if (isFill) {
+                return {12, COLOR_DARK_YELLOW, COLOR_CYAN, "FILL"};
+            }
             return {2, COLOR_DARK_YELLOW, isPend ? COLOR_CYAN : COLOR_GRAY, "SCN"};
         }
         case SEQ_MODE_CC: {
@@ -580,12 +596,13 @@ void FMDisplaySequencer::twoButtonsPressed(int button1, int button2) {
         // When 3..6 buttons are pressed simultaneously, Encoders emits (B1,B2), (B1,B3), (B1,B4)...
         // Only toggle the anchor button t1 on the first pair of the chord.
         if (t1 != seqUi.muteComboAnchor || (now - seqUi.muteComboTick) >= 350u) {
-            sequencer_->toggleMuted(t1);
+            sequencer_->toggleMuteOrQueue(t1);
             refreshInstrument(t1);
             seqUi.muteComboAnchor = t1;
         }
-        sequencer_->toggleMuted(t2);
+        sequencer_->toggleMuteOrQueue(t2);
         refreshInstrument(t2);
+        seqUi.mutePendingCache = sequencer_->getMutePendingMask();
         seqUi.muteComboTick = now;
         refresh(6, 0);
         return;
@@ -622,9 +639,11 @@ void FMDisplaySequencer::buttonLongPressed(int instrument, int button) {
 
     if (seqMode_ == SEQ_MODE_SCENE) {
         if (button == BUTTON_PFM3_1) {
-            uint8_t nextSync = (uint8_t) ((sequencer_->getSceneSyncMode() + 1u) % 3u);
-            sequencer_->setSceneSyncMode(nextSync);
+            sequencer_->toggleFill();
+            seqUi.fillActiveCache = sequencer_->isFillActive() ? 1u : 0u;
+            syncSeqTheme(0, false);
             refresh(15, 15);
+            drawSeqButton(0, 0);
         } else if (button >= BUTTON_PFM3_2 && button <= BUTTON_PFM3_5) {
             uint8_t scIdx = (uint8_t) (button - BUTTON_PFM3_2);
             sequencer_->storeCurrentToScene(scIdx);
@@ -730,17 +749,19 @@ void FMDisplaySequencer::buttonPressed(int instrument, int button) {
         return;
     }
 
-    // Quick Mute 1..6 overlay
+    // Quick Mute 1..6 overlay (MENU toggles Imm / Bar quantized mute; SEQ or Hold B4 exits)
     if (seqMode_ == SEQ_MODE_MUTE) {
         if (button == BUTTON_PFM3_MENU) {
-            seqMode_ = SEQ_MODE_NORMAL;
+            sequencer_->toggleMuteSyncBar();
+            seqUi.mutePendingCache = sequencer_->getMutePendingMask();
             syncSeqTheme(instrument, false);
-            refresh(8, 0);
+            refresh(6, 0);
             return;
         }
         if (button >= BUTTON_PFM3_1 && button <= BUTTON_PFM3_6) {
             int actionInst = button - BUTTON_PFM3_1;
-            sequencer_->toggleMuted((uint8_t) actionInst);
+            sequencer_->toggleMuteOrQueue((uint8_t) actionInst);
+            seqUi.mutePendingCache = sequencer_->getMutePendingMask();
             refreshInstrument(actionInst);
             refresh(6 - actionInst, 6 - actionInst);
         }

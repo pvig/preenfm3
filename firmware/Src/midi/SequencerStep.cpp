@@ -21,6 +21,9 @@ const uint16_t seqScaleMasks[SEQ_SCALE_COUNT] = {
 };
 
 static inline const SeqHarmonicSlot* getActiveLiveHarmonicSlot() {
+    if (seqExtra.liveChordActive != 0u && seqExtra.liveChordSlot.noteCount > 0u) {
+        return &seqExtra.liveChordSlot;
+    }
     if (seqExtra.harmGrid.valid == 0u) {
         return 0;
     }
@@ -36,8 +39,52 @@ static inline uint8_t quantizeNoteToScale(uint8_t instrument, int16_t pitch) {
     if (instrument >= NUMBER_OF_TIMBRES || seqExtra.tracks[instrument].harmFollow == SEQ_HARM_OFF) {
         return (uint8_t) pitch;
     }
-    // In Chord-Follow mode, preserve exact chord tones (including chromatic Tonnetz mediants)
-    if (seqExtra.tracks[instrument].harmFollow == SEQ_HARM_CHORD) {
+    uint8_t hMode = seqExtra.tracks[instrument].harmFollow;
+    uint8_t overrideRoot = 0xFFu;
+    uint16_t overrideMask = 0u;
+
+    if (seqExtra.liveChordActive != 0u && seqExtra.liveChordMask != 0u) {
+        uint8_t rootPc = (uint8_t) (seqExtra.liveChordSlot.rootMidi % 12u);
+        uint16_t absMask = seqExtra.liveChordMask & 0x0FFFu;
+        uint16_t relChord = (uint16_t) (((absMask >> rootPc) | (absMask << (12u - rootPc))) & 0x0FFFu);
+
+        if (hMode == SEQ_HARM_CHORD && seqExtra.liveChordSlot.noteCount >= 2u) {
+            // Harm=Chd: lock strictly to exact played chord pitch classes
+            int pPc = (int) pitch % 12;
+            if (absMask & (1u << pPc)) {
+                return (uint8_t) pitch;
+            }
+            for (int d = 1; d <= 6; ++d) {
+                int downPc = (pPc - d + 12) % 12;
+                if ((absMask & (1u << downPc)) && (pitch - d >= 1)) {
+                    return (uint8_t) (pitch - d);
+                }
+                int upPc = (pPc + d) % 12;
+                if ((absMask & (1u << upPc)) && (pitch + d <= 126)) {
+                    return (uint8_t) (pitch + d);
+                }
+            }
+            return (uint8_t) pitch;
+        }
+
+        // Harm=Scl (or single-note conductor): follow root + adapt scale to chord quality + preserve passing tones
+        overrideRoot = rootPc;
+        uint8_t st = seqExtra.globalScale & 0x0Fu;
+        uint16_t baseScale = (st > 0u && st < SEQ_SCALE_COUNT) ? seqScaleMasks[st] : seqScaleMasks[1];
+        if (seqExtra.liveChordSlot.noteCount >= 2u) {
+            bool hasm3 = (relChord & (1u << 3)) != 0u;
+            bool hasM3 = (relChord & (1u << 4)) != 0u;
+            if (hasm3 && !hasM3 && (baseScale & (1u << 4))) {
+                baseScale = seqScaleMasks[2]; // Adapt to Natural Minor for minor chords
+            } else if (hasM3 && !hasm3 && (baseScale & (1u << 3))) {
+                baseScale = seqScaleMasks[1]; // Adapt to Major for major chords
+            }
+            overrideMask = (uint16_t) ((baseScale | relChord) & 0x0FFFu);
+        } else {
+            overrideMask = baseScale;
+        }
+    } else if (hMode == SEQ_HARM_CHORD) {
+        // Auto HarmonicGrid: preserve exact chord tones (including chromatic Tonnetz mediants)
         const SeqHarmonicSlot *sl = getActiveLiveHarmonicSlot();
         if (sl != 0 && sl->noteCount > 0u) {
             int pPc = (int) pitch % 12;
@@ -48,13 +95,18 @@ static inline uint8_t quantizeNoteToScale(uint8_t instrument, int16_t pitch) {
             }
         }
     }
-    uint8_t packed = seqExtra.globalScale;
-    uint8_t st = packed & 0x0Fu;
-    if (st == 0 || st >= SEQ_SCALE_COUNT) {
-        return (uint8_t) pitch;
+
+    uint16_t mask = overrideMask;
+    uint8_t root = overrideRoot;
+    if (mask == 0u) {
+        uint8_t packed = seqExtra.globalScale;
+        uint8_t st = packed & 0x0Fu;
+        if (st == 0 || st >= SEQ_SCALE_COUNT) {
+            return (uint8_t) pitch;
+        }
+        mask = seqScaleMasks[st];
+        root = (uint8_t) (((packed >> 4) & 0x0Fu) % 12u);
     }
-    uint16_t mask = seqScaleMasks[st];
-    uint8_t root = ((packed >> 4) & 0x0Fu) % 12u;
     int pc = ((int) pitch - (int) root) % 12;
     if (pc < 0) pc += 12;
     if (mask & (1u << pc)) {
@@ -78,10 +130,14 @@ uint8_t Sequencer::applyTrackPitch(uint8_t instrument, uint8_t rawNote, int8_t e
     uint8_t hMode = (instrument < NUMBER_OF_TIMBRES) ? seqExtra.tracks[instrument].harmFollow : (uint8_t) SEQ_HARM_OFF;
     int16_t sceneTrp = (hMode != SEQ_HARM_OFF) ? (int16_t) seqExtra.globalTranspose : 0;
     int16_t chordTrp = 0;
-    if (hMode == SEQ_HARM_CHORD) {
+    bool followLive = (seqExtra.liveChordActive != 0u && seqExtra.liveChordMask != 0u && hMode != SEQ_HARM_OFF);
+    if (hMode == SEQ_HARM_CHORD || followLive) {
         const SeqHarmonicSlot *sl = getActiveLiveHarmonicSlot();
         if (sl != 0) {
-            chordTrp = (int16_t) sl->rootMidi - (int16_t) seqExtra.harmGrid.slots[0].rootMidi;
+            int16_t refRoot = (seqExtra.harmGrid.valid != 0u && hMode == SEQ_HARM_CHORD)
+                ? (int16_t) seqExtra.harmGrid.slots[0].rootMidi
+                : (int16_t) (60u + (((seqExtra.globalScale >> 4) & 0x0Fu) % 12u));
+            chordTrp = (int16_t) sl->rootMidi - refRoot;
             // Shortest voice-leading interval (-6..+6 semitones) for smooth melodic/bass motion
             while (chordTrp > 6) chordTrp -= 12;
             while (chordTrp < -6) chordTrp += 12;
@@ -223,8 +279,51 @@ void Sequencer::processStepTrack(int instrument, uint16_t endTimer) {
         notifyTrackLoopWrap((uint8_t) instrument);
     }
     uint16_t newUnique = stepNotes[seqNumber][currentIndex].unique;
+    const bool fillOn = (seqExtra.fillActive != 0u && isTrackSceneFollow((uint8_t) instrument));
+    const uint16_t barPos = (uint16_t) (seqExtra.absTick & 1023u);
+    const uint8_t sub = (uint8_t) (currentIndex & 3u);
 
     if (instrumentStepLastUnique_[instrument] == newUnique && currentIndex != 0) {
+        if (unlikely(fillOn)) {
+            const StepSeqValue &curCell = stepNotes[seqNumber][currentIndex];
+            if (curCell.values[2] > 0u && curCell.values[3] < SEQ_STEP_SUB_BASE) {
+                bool retrigger = false;
+                int8_t fillTrp = 0;
+                if (barPos >= 768u) {
+                    // Beat 4: 4x stutter on last two 16ths, 2x on first two 16ths
+                    retrigger = (barPos >= 896u) ? (sub >= 1u) : (sub == 2u);
+                    if (barPos >= 960u && tr.profile.family != SEQ_TRK_FAM_PERC && curCell.values[3] >= 54u) {
+                        fillTrp = 12;
+                    }
+                } else if (barPos >= 512u) {
+                    // Beat 3: 32nd-note 2x ratchet
+                    retrigger = (sub == 2u);
+                }
+                if (retrigger) {
+                    StepSeqValue fillCell = curCell;
+                    int boost = (barPos >= 896u) ? 115 : ((barPos >= 768u) ? 105 : 88);
+                    int v = ((int) fillCell.values[2] * boost + 50) / 100;
+                    if (v < 1) v = 1;
+                    else if (v > 127) v = 127;
+                    fillCell.values[2] = (uint8_t) v;
+                    emitTrackNoteOff((uint8_t) instrument);
+                    emitStepCellNotes(instrument, fillCell, fillTrp);
+                }
+            } else if (barPos >= 768u && tr.lastPlayedCell.values[2] > 0u) {
+                // Empty step during Beat 4: crescendo ghost-roll pickup from last played note
+                bool pickup = (barPos >= 896u) ? (sub == 0u || sub == 2u) : (sub == 0u);
+                if (pickup) {
+                    StepSeqValue ghost = tr.lastPlayedCell;
+                    int pct = 55 + (((int) (barPos - 768u) * 40) >> 8);
+                    int v = ((int) ghost.values[2] * pct + 50) / 100;
+                    if (v < 1) v = 1;
+                    else if (v > 127) v = 127;
+                    ghost.values[2] = (uint8_t) v;
+                    emitTrackNoteOff((uint8_t) instrument);
+                    emitStepCellNotes(instrument, ghost, 0);
+                }
+            }
+        }
         return;
     }
     instrumentStepLastUnique_[instrument] = newUnique;
@@ -232,11 +331,12 @@ void Sequencer::processStepTrack(int instrument, uint16_t endTimer) {
     // Release exactly the notes previously emitted by this track
     emitTrackNoteOff((uint8_t) instrument);
 
-    uint8_t v3 = stepNotes[seqNumber][currentIndex].values[3];
+    const StepSeqValue &cell = stepNotes[seqNumber][currentIndex];
+    uint8_t v3 = cell.values[3];
     if (v3 >= SEQ_STEP_SUB_BASE && v3 < (SEQ_STEP_SUB_BASE + SEQ_SUB_COUNT)) {
         // Hyperstep: trigger Sub 1..6 looping over this parent step's duration
         uint8_t subIdx = (uint8_t) (v3 - SEQ_STEP_SUB_BASE);
-        int16_t trp = (int16_t) stepNotes[seqNumber][currentIndex].values[2] - (int16_t) SEQ_SUB_TRANSP_ZERO;
+        int16_t trp = (int16_t) cell.values[2] - (int16_t) SEQ_SUB_TRANSP_ZERO;
         if (trp < -24) trp = -24;
         else if (trp > 24) trp = 24;
         tr.activeSub = subIdx;
@@ -249,7 +349,17 @@ void Sequencer::processStepTrack(int instrument, uint16_t endTimer) {
 
     // Normal note(s) or empty step: stop any active Hyperstep on this track
     tr.activeSub = 0xFFu;
-    emitStepCellNotes(instrument, stepNotes[seqNumber][currentIndex], 0);
+    if (cell.values[2] > 0u) {
+        tr.lastPlayedCell = cell;
+        if (unlikely(fillOn && barPos >= 512u)) {
+            StepSeqValue boosted = cell;
+            int v = ((int) boosted.values[2] * 112 + 50) / 100;
+            boosted.values[2] = (uint8_t) (v > 127 ? 127 : v);
+            emitStepCellNotes(instrument, boosted, 0);
+            return;
+        }
+    }
+    emitStepCellNotes(instrument, cell, 0);
 }
 
 void Sequencer::processSubTrack(int instrument) {

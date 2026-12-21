@@ -59,6 +59,14 @@ enum SeqHarmMode {
     SEQ_HARM_COUNT = 3
 };
 
+enum SeqKeyMode {
+    SEQ_KEY_OFF      = 0,
+    SEQ_KEY_TRP      = 1, // Silent per-track Key Transpose (C3 = 0)
+    SEQ_KEY_CHD      = 2, // Silent Live Chord Conductor (drives all Harm=Chd tracks)
+    SEQ_KEY_CHD_PLAY = 3, // Audible Live Chord Conductor (plays timbre + drives Harm=Chd tracks)
+    SEQ_KEY_COUNT    = 4
+};
+
 enum SeqEvolveMode {
     SEQ_EVO_OFF      = 0,
     SEQ_EVO_DRIFT_1B = 1,
@@ -198,10 +206,16 @@ public:
     }
     void setTranspose(uint8_t instrument, int16_t newValue);
 
+    uint8_t getKeyMode(uint8_t instrument) const;
+    void setKeyMode(uint8_t instrument, uint8_t mode);
     bool isKeyTranspose(uint8_t instrument) const;
     void setKeyTranspose(uint8_t instrument, bool enable);
     void toggleKeyTranspose(uint8_t instrument);
     bool handleKeyTransposeNote(uint8_t instrument, uint8_t note, bool isNoteOn);
+    bool isLiveChordActive() const;
+    uint16_t getLiveChordSignature() const;
+    void getLiveChordLabel(char *buf) const;
+    void clearLiveChord();
 
     bool isRecording(uint8_t instrument) {
         return recording_[instrument];
@@ -321,6 +335,17 @@ public:
     void    storeCurrentToScene(uint8_t idx);
     void    copyScene(uint8_t srcIdx, uint8_t dstIdx);
     void    recallScene(uint8_t idx, bool fromMidi = false);
+
+    // 1-Bar Performance Fill & Bar-quantized Mute Queue (0 bytes DTCMRAM — .ram_d3)
+    bool    isFillActive() const;
+    void    toggleFill();
+    void    clearFill();
+    bool    isMuteSyncBar() const;
+    void    toggleMuteSyncBar();
+    uint8_t getMutePendingMask() const;
+    bool    isMutePending(uint8_t track) const;
+    void    toggleMuteOrQueue(uint8_t track);
+    void    applyPendingMutesNow();
 
     bool isExternalClockEnabled() {
         return externalClock_;

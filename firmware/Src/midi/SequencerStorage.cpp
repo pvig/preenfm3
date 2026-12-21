@@ -192,7 +192,7 @@ void Sequencer::getFullState(uint8_t* buffer, uint32_t *size) {
     }
     buffer[index++] = getGlobalScalePacked();
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        buffer[index++] = isKeyTranspose((uint8_t) t) ? 1 : 0;
+        buffer[index++] = getKeyMode((uint8_t) t);
     }
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         buffer[index++] = getTrackHarmMode((uint8_t) t);
@@ -403,7 +403,7 @@ uint32_t Sequencer::loadStateVersion3(uint8_t* buffer) {
     }
     setGlobalScalePacked(buffer[index++]);
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        setKeyTranspose((uint8_t) t, buffer[index++] != 0);
+        setKeyMode((uint8_t) t, buffer[index++]);
     }
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         setTrackHarmMode((uint8_t) t, buffer[index++]);

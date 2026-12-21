@@ -43,17 +43,28 @@ static void drawTrackValNDiv(TftDisplay *tft, Sequencer *seq, int instrument) {
 static void drawTrackValKTrp(TftDisplay *tft, Sequencer *seq, int instrument) {
     tft->fillArea(X_TRK_C3, Y_TRK_R1V, 64, 20, COLOR_BLACK);
     tft->setCharBackgroundColor(COLOR_BLACK);
-    bool kTrp = seq->isKeyTranspose((uint8_t) instrument);
-    int8_t trp = seq->getTranspose((uint8_t) instrument);
+    uint8_t kMode = seq->getKeyMode((uint8_t) instrument);
     tft->setCursorInPixel(X_TRK_C3, Y_TRK_R1V);
-    if (kTrp) {
+    if (kMode == SEQ_KEY_TRP) {
+        int8_t trp = seq->getTranspose((uint8_t) instrument);
         tft->setCharColor(COLOR_CYAN);
-        tft->print("On");
+        tft->print("Trp");
         if (trp != 0) {
             tft->setCharColor(COLOR_YELLOW);
-            tft->setCursorInPixel(X_TRK_C3 + 28, Y_TRK_R1V + 4);
+            tft->setCursorInPixel(X_TRK_C3 + 36, Y_TRK_R1V + 4);
             if (trp > 0) tft->printSmallChar('+');
             seqPrintSmallInt(tft, (int) trp);
+        }
+    } else if (kMode == SEQ_KEY_CHD || kMode == SEQ_KEY_CHD_PLAY) {
+        tft->setCharColor(kMode == SEQ_KEY_CHD_PLAY ? COLOR_YELLOW : COLOR_GOLD);
+        tft->print(kMode == SEQ_KEY_CHD_PLAY ? "Chd+" : "Chd");
+        if (seq->isLiveChordActive()) {
+            uint8_t r = seq->getActiveHarmonicRoot();
+            if (r < 12u) {
+                tft->setCharColor(COLOR_CYAN);
+                tft->setCursorInPixel(X_TRK_C3 + 46, Y_TRK_R1V + 4);
+                seqPrintSmallStr(tft, seqNoteNames[r]);
+            }
         }
     } else {
         tft->setCharColor(COLOR_GRAY);
@@ -97,8 +108,8 @@ static void drawTrackValHarm(TftDisplay *tft, Sequencer *seq, int instrument) {
     tft->setCharBackgroundColor(COLOR_BLACK);
     tft->setCursorInPixel(X_TRK_C2, Y_TRK_R2V);
     if (mode == SEQ_HARM_CHORD) {
-        bool valid = (seq->getHarmonicGrid().valid != 0u);
-        tft->setCharColor(valid ? COLOR_GOLD : COLOR_GRAY);
+        bool valid = (seq->isLiveChordActive() || seq->getHarmonicGrid().valid != 0u);
+        tft->setCharColor(seq->isLiveChordActive() ? COLOR_CYAN : (valid ? COLOR_GOLD : COLOR_GRAY));
         tft->print("Chd");
         if (valid) {
             drawTrackHarmRoot(tft, seq);
@@ -272,9 +283,10 @@ void FMDisplaySequencer::refreshPerfScreenByStep(int instrument, int &refreshSta
                 seqDrawPerfStateDisc(tft_, yRow, discCol, iconCol);
             }
 
-            // Discreet track status tag (KTrp > EVO > Chd) in X_PERF_KTRP slot
+            // Discreet track status tag (KTrp/Conductor > EVO > Chd) in X_PERF_KTRP slot
             tft_->fillArea(X_PERF_KTRP, yRow, 29, 16, COLOR_BLACK);
-            if (sequencer_->isKeyTranspose(inst)) {
+            uint8_t kMode = sequencer_->getKeyMode(inst);
+            if (kMode == SEQ_KEY_TRP) {
                 tft_->setCursorInPixel(X_PERF_KTRP, yRow + 2);
                 tft_->setCharColor(COLOR_CYAN);
                 tft_->printSmallChar('K');
@@ -284,6 +296,10 @@ void FMDisplaySequencer::refreshPerfScreenByStep(int instrument, int &refreshSta
                     if (trp > 0) tft_->printSmallChar('+');
                     seqPrintSmallInt(tft_, (int) trp);
                 }
+            } else if (kMode == SEQ_KEY_CHD || kMode == SEQ_KEY_CHD_PLAY) {
+                tft_->setCursorInPixel(X_PERF_KTRP + 1, yRow + 2);
+                tft_->setCharColor(kMode == SEQ_KEY_CHD_PLAY ? COLOR_YELLOW : COLOR_GOLD);
+                seqPrintSmallStr(tft_, kMode == SEQ_KEY_CHD_PLAY ? "Chd+" : "Chd");
             } else {
                 uint8_t evoMode = sequencer_->getTrackEvolveMode(inst);
                 if (evoMode != SEQ_EVO_OFF && evoMode < SEQ_EVO_COUNT) {
@@ -291,9 +307,9 @@ void FMDisplaySequencer::refreshPerfScreenByStep(int instrument, int &refreshSta
                     tft_->setCharColor(evoMode >= SEQ_EVO_ORBIT_1B ? COLOR_GOLD : COLOR_CYAN);
                     seqPrintSmallStr(tft_, perfEvolveShort[evoMode]);
                 } else if (sequencer_->getTrackHarmMode(inst) == SEQ_HARM_CHORD
-                           && sequencer_->getHarmonicGrid().valid != 0u) {
+                           && (sequencer_->isLiveChordActive() || sequencer_->getHarmonicGrid().valid != 0u)) {
                     tft_->setCursorInPixel(X_PERF_KTRP + 2, yRow + 2);
-                    tft_->setCharColor(COLOR_GOLD);
+                    tft_->setCharColor(sequencer_->isLiveChordActive() ? COLOR_CYAN : COLOR_GOLD);
                     seqPrintSmallStr(tft_, "Chd");
                 }
             }
@@ -345,11 +361,13 @@ void FMDisplaySequencer::encoderTurnedPerf(int instrument, int encoder, int tick
                 }
                 break;
             }
-            case 2: { // Enc 3: KTrp (Off / On)
-                bool cur = sequencer_->isKeyTranspose((uint8_t) instrument);
-                bool next = (ticks > 0);
-                if (cur != next) {
-                    sequencer_->setKeyTranspose((uint8_t) instrument, next);
+            case 2: { // Enc 3: KTrp (Off / Trp / Chd / Chd+ Live Chord Conductor)
+                int cur = (int) sequencer_->getKeyMode((uint8_t) instrument);
+                int next = cur + ((ticks > 0) ? 1 : -1);
+                if (next < 0) next = 0;
+                if (next >= SEQ_KEY_COUNT) next = SEQ_KEY_COUNT - 1;
+                if (next != cur) {
+                    sequencer_->setKeyMode((uint8_t) instrument, (uint8_t) next);
                     drawTrackValKTrp(tft_, sequencer_, instrument);
                 }
                 break;
@@ -454,6 +472,20 @@ void FMDisplaySequencer::encoderTurnedPerf(int instrument, int encoder, int tick
 }
 
 void FMDisplaySequencer::tempoClickPerf() {
+    uint16_t chdSig = sequencer_->getLiveChordSignature();
+    if (chdSig != seqUi.liveChordSigCache) {
+        seqUi.liveChordSigCache = chdSig;
+        seqDrawHeaderScale(tft_, sequencer_);
+    }
+    uint8_t mp = sequencer_->getMutePendingMask();
+    if (mp != seqUi.mutePendingCache) {
+        seqUi.mutePendingCache = mp;
+        if (seqMode_ == SEQ_MODE_MUTE) {
+            refresh(14, 0);
+        } else if (seqMode_ == SEQ_MODE_NORMAL && !seqUi.viewingTrack) {
+            refresh(14, 9);
+        }
+    }
     if (seqMode_ == SEQ_MODE_NORMAL) {
         uint8_t br = sequencer_->isBarResyncPending() ? 1u : 0u;
         if (br != seqUi.barResyncCache) {
@@ -463,10 +495,19 @@ void FMDisplaySequencer::tempoClickPerf() {
     }
     if (seqMode_ == SEQ_MODE_NORMAL && seqUi.viewingTrack) {
         int curInst = synthState_->getCurrentTimbre();
-        if (sequencer_->getTrackHarmMode((uint8_t) curInst) == SEQ_HARM_CHORD) {
+        bool showHarm = (sequencer_->getTrackHarmMode((uint8_t) curInst) == SEQ_HARM_CHORD);
+        bool showCond = (sequencer_->getKeyMode((uint8_t) curInst) >= SEQ_KEY_CHD);
+        if (showHarm || showCond) {
             uint8_t liveRoot = sequencer_->getActiveHarmonicRoot();
             if (liveRoot != seqUi.harmRootCache) {
-                drawTrackHarmRoot(tft_, sequencer_);
+                if (showHarm) {
+                    drawTrackValHarm(tft_, sequencer_, curInst);
+                } else {
+                    seqUi.harmRootCache = liveRoot;
+                }
+                if (showCond) {
+                    drawTrackValKTrp(tft_, sequencer_, curInst);
+                }
             }
         }
         return;

@@ -52,6 +52,9 @@ struct SeqUiState {
     uint8_t ccGenShape;           // Cycles 0..3 (Wave / Ramp / Decay / S&H) for GenCC button on CC screen
     uint8_t stepSizeManual;       // 0 = Auto-fit exact event span, 1 = explicit fixed stepSize_ grid
     uint8_t harmRootCache;        // Cached live Chord-Follow root (0..11 or 0xFF) for Perf Track Detail
+    uint8_t fillActiveCache;      // Cached Sequencer::isFillActive() for Scene screen auto-refresh
+    uint8_t mutePendingCache;     // Cached Sequencer::getMutePendingMask() for Mute/Perf auto-refresh
+    uint16_t liveChordSigCache;   // Cached Sequencer::getLiveChordSignature() for Perf/Scene header
     float   lastVolume[NUMBER_OF_TIMBRES];
     float   lastGainReduction[NUMBER_OF_TIMBRES];
 };
@@ -203,19 +206,28 @@ static inline void seqDrawHeaderScale(TftDisplay *tft, Sequencer *seq, int track
     tft->fillArea(6, 24, 228, 12, COLOR_BLACK);
     tft->setCharBackgroundColor(COLOR_BLACK);
     tft->setCursorInPixel(6, 25);
-    tft->setCharColor(COLOR_LIGHT_GRAY);
-    seqPrintSmallStr(tft, "Scale:");
-    uint8_t st = seq->getScaleType();
-    uint8_t rt = seq->getScaleRoot() % 12;
-    tft->setCharColor(st == 0 ? COLOR_GRAY : COLOR_YELLOW);
-    seqPrintSmallStr(tft, seqNoteNames[rt]);
-    tft->printSmallChar(' ');
-    if (st == 0 || st >= SEQ_SCALE_COUNT) {
-        tft->setCharColor(COLOR_GRAY);
-        seqPrintSmallStr(tft, "Off");
+    if (seq->isLiveChordActive()) {
+        char chdBuf[10];
+        seq->getLiveChordLabel(chdBuf);
+        tft->setCharColor(COLOR_LIGHT_GRAY);
+        seqPrintSmallStr(tft, "Live:");
+        tft->setCharColor(COLOR_CYAN);
+        seqPrintSmallStr(tft, chdBuf);
     } else {
-        tft->setCharColor(COLOR_GOLD);
-        seqPrintSmallStr(tft, seqScaleNames[st]);
+        tft->setCharColor(COLOR_LIGHT_GRAY);
+        seqPrintSmallStr(tft, "Scale:");
+        uint8_t st = seq->getScaleType();
+        uint8_t rt = seq->getScaleRoot() % 12;
+        tft->setCharColor(st == 0 ? COLOR_GRAY : COLOR_YELLOW);
+        seqPrintSmallStr(tft, seqNoteNames[rt]);
+        tft->printSmallChar(' ');
+        if (st == 0 || st >= SEQ_SCALE_COUNT) {
+            tft->setCharColor(COLOR_GRAY);
+            seqPrintSmallStr(tft, "Off");
+        } else {
+            tft->setCharColor(COLOR_GOLD);
+            seqPrintSmallStr(tft, seqScaleNames[st]);
+        }
     }
     int8_t gTrp = seq->getGlobalTranspose();
     if (gTrp != 0) {

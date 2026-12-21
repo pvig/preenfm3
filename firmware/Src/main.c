@@ -636,8 +636,8 @@ static void MX_DMA_Init(void)
   HAL_NVIC_SetPriority(DMA1_Stream2_IRQn, 3, 0);
   HAL_NVIC_EnableIRQ(DMA1_Stream2_IRQn);
 
-  /* SPI1 / TFT */
-  HAL_NVIC_SetPriority(DMA2_Stream0_IRQn, 2, 0);
+  /* SPI1 / TFT (lower priority than Audio SAI DMA=3 so screen redraws never preempt audio) */
+  HAL_NVIC_SetPriority(DMA2_Stream0_IRQn, 5, 0);
   HAL_NVIC_EnableIRQ(DMA2_Stream0_IRQn);
 
   // SPI2 / SD receive and transmit
@@ -731,7 +731,8 @@ void MPU_RegionConfig(void) {
 
     HAL_MPU_ConfigRegion(&MPU_InitStruct);
 
-    /* Configure the MPU attributes for RAM_D2B (contains FatFs/SD SPI2 DMA buffers: storageBuffer, FIL, etc. — must stay shareable/non-cacheable) */
+    /* Configure RAM_D2B (0x30020000, 128 KB) as Write-Back D-Cached for top 96 KB audio DSP buffers;
+       Region 6 below overrides the bottom 32 KB (0x30020000..0x30027FFF) as Non-Cacheable for SD/FatFs DMA. */
     MPU_InitStruct.Number = MPU_REGION_NUMBER3;
     MPU_InitStruct.Enable = MPU_REGION_ENABLE;
     MPU_InitStruct.BaseAddress = 0x30020000;
@@ -739,8 +740,23 @@ void MPU_RegionConfig(void) {
     MPU_InitStruct.AccessPermission = MPU_REGION_FULL_ACCESS;
     MPU_InitStruct.IsBufferable = MPU_ACCESS_BUFFERABLE;
     MPU_InitStruct.IsCacheable = MPU_ACCESS_CACHEABLE;
-    MPU_InitStruct.IsShareable = MPU_ACCESS_SHAREABLE;
+    MPU_InitStruct.IsShareable = MPU_ACCESS_NOT_SHAREABLE;
     MPU_InitStruct.TypeExtField = MPU_TEX_LEVEL0;
+    MPU_InitStruct.SubRegionDisable = 0x00;
+    MPU_InitStruct.DisableExec = MPU_INSTRUCTION_ACCESS_DISABLE;
+
+    HAL_MPU_ConfigRegion(&MPU_InitStruct);
+
+    /* Override bottom 32 KB of RAM_D2B (0x30020000..0x30027FFF) as Normal Non-Cacheable for SD/SPI2 DMA buffers */
+    MPU_InitStruct.Number = MPU_REGION_NUMBER6;
+    MPU_InitStruct.Enable = MPU_REGION_ENABLE;
+    MPU_InitStruct.BaseAddress = 0x30020000;
+    MPU_InitStruct.Size = MPU_REGION_SIZE_32KB;
+    MPU_InitStruct.AccessPermission = MPU_REGION_FULL_ACCESS;
+    MPU_InitStruct.IsBufferable = MPU_ACCESS_NOT_BUFFERABLE;
+    MPU_InitStruct.IsCacheable = MPU_ACCESS_NOT_CACHEABLE;
+    MPU_InitStruct.IsShareable = MPU_ACCESS_SHAREABLE;
+    MPU_InitStruct.TypeExtField = MPU_TEX_LEVEL1;
     MPU_InitStruct.SubRegionDisable = 0x00;
     MPU_InitStruct.DisableExec = MPU_INSTRUCTION_ACCESS_DISABLE;
 

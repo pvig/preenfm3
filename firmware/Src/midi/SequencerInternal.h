@@ -71,6 +71,7 @@ struct SeqTrackExtra {
     volatile uint8_t evolveReqCount; // SPSC lock-free: written ONLY by ISR
     uint8_t  evolveAckCount;       // SPSC lock-free: written ONLY by main loop
     uint8_t  anchorDirty;          // Set on manual Step edit so Orbit recaptures new anchor
+    StepSeqValue lastPlayedCell;   // Cached last note cell for beat-4 1-Bar Fill pickup rolls
 };
 
 // Per-Hyperstep sub-sequence settings (Sub 1..6 backed by stepNotes[6..11])
@@ -112,6 +113,9 @@ struct SeqExtraState {
     uint8_t           activeScene;          // 0..SEQ_SCENE_COUNT-1 or 0xFF
     uint8_t           pendingScene;         // 0..SEQ_SCENE_COUNT-1 or 0xFF
     uint8_t           sceneSyncMode;        // 0=Imm, 1=Beat, 2=Bar
+    volatile uint8_t  fillActive;           // 1 = 1-Bar Performance Fill armed (auto-clears on next bar)
+    uint8_t           muteSyncBar;          // 0 = Immediate Mute, 1 = Bar-quantized Mute Queue
+    volatile uint8_t  mutePendingMask;      // 6-bit mask of tracks queued to toggle mute on next bar
     volatile uint8_t  resyncPending;        // 0=none, 1=immediate, 2=bar-quantized (consumed in mainSequencerTic)
     volatile uint8_t  resyncTrackMask;      // 6-bit mask for per-track Track ReSync in mainSequencerTic()
     uint8_t           liveStepRec;          // 1 = Live Legato Step Rec armed on Step screen
@@ -123,6 +127,12 @@ struct SeqExtraState {
     uint8_t           liveStepDirty;        // Set when live step rec writes new data (for UI refresh)
     uint16_t          liveStepUid;          // Active unique ID for current legato hold
     uint32_t          liveStepChordTick;    // absTick of last chord-start NoteOn (for chord grouping)
+    uint8_t           liveChordActive;      // 1 = Live Chord Conductor latched chord overrides harmGrid
+    uint8_t           liveChordHeldCount;   // Currently held notes on conductor track (0..6)
+    uint8_t           liveChordHeldNotes[6];// MIDI pitches currently held on conductor track
+    uint16_t          liveChordMask;        // 12-bit pitch-class mask of latched live chord (bit 0=C..11=B)
+    uint32_t          liveChordLastAttackTick; // absTick of last NoteOn for legato chord grouping
+    SeqHarmonicSlot   liveChordSlot;        // Latched live chord (rootMidi + up to 4 pitch tones)
     SeqHarmonicGrid   harmGrid;             // Shared real-time 4-chord progression (32 bytes, saved in V4)
     SeqScene          scenes[SEQ_SCENE_COUNT];
     SeqTrackExtra     tracks[NUMBER_OF_TIMBRES];

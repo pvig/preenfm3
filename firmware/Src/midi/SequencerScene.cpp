@@ -79,6 +79,9 @@ void Sequencer::setHarmonicGrid(const SeqHarmonicGrid &grid) {
 }
 
 uint8_t Sequencer::getActiveHarmonicRoot() const {
+    if (seqExtra.liveChordActive != 0u && seqExtra.liveChordSlot.noteCount > 0u) {
+        return (uint8_t) (seqExtra.liveChordSlot.rootMidi % 12u);
+    }
     if (seqExtra.harmGrid.valid == 0u) {
         return 0xFFu;
     }
@@ -348,6 +351,7 @@ void Sequencer::copyScene(uint8_t srcIdx, uint8_t dstIdx) {
 
 void Sequencer::applySceneNow(uint8_t idx, bool synthOnly) {
     if (idx >= SEQ_SCENE_COUNT) return;
+    clearLiveChord();
     const SeqScene &sc = seqExtra.scenes[idx];
     if (sc.valid != 0) {
         if (!synthOnly) {
@@ -433,5 +437,61 @@ void Sequencer::setTimbreVoiceRole(uint8_t timbre, uint8_t role) {
 void Sequencer::applyGeneratedScene(uint8_t idx) {
     if (idx < SEQ_SCENE_COUNT) {
         applySceneNow(idx);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1-Bar Performance Fill & Bar-Quantized Mute Queue
+// ---------------------------------------------------------------------------
+
+bool Sequencer::isFillActive() const {
+    return (seqExtra.fillActive != 0u);
+}
+
+void Sequencer::toggleFill() {
+    seqExtra.fillActive = seqExtra.fillActive ? 0u : 1u;
+}
+
+void Sequencer::clearFill() {
+    seqExtra.fillActive = 0u;
+}
+
+bool Sequencer::isMuteSyncBar() const {
+    return (seqExtra.muteSyncBar != 0u);
+}
+
+void Sequencer::toggleMuteSyncBar() {
+    seqExtra.muteSyncBar = seqExtra.muteSyncBar ? 0u : 1u;
+    if (!seqExtra.muteSyncBar) {
+        seqExtra.mutePendingMask = 0u;
+    }
+}
+
+uint8_t Sequencer::getMutePendingMask() const {
+    return seqExtra.mutePendingMask;
+}
+
+bool Sequencer::isMutePending(uint8_t track) const {
+    if (track >= NUMBER_OF_TIMBRES) return false;
+    return (seqExtra.mutePendingMask & (uint8_t) (1u << track)) != 0u;
+}
+
+void Sequencer::toggleMuteOrQueue(uint8_t track) {
+    if (track >= NUMBER_OF_TIMBRES) return;
+    if (seqExtra.muteSyncBar && running_) {
+        seqExtra.mutePendingMask ^= (uint8_t) (1u << track);
+    } else {
+        toggleMuted(track);
+    }
+}
+
+void Sequencer::applyPendingMutesNow() {
+    uint8_t mask = seqExtra.mutePendingMask;
+    if (mask == 0u) return;
+    seqExtra.mutePendingMask = 0u;
+    for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+        if ((mask & (uint8_t) (1u << t)) != 0u) {
+            toggleMuted(t);
+        }
     }
 }

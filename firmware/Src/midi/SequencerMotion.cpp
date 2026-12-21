@@ -242,6 +242,15 @@ void seqResetGlobalAndScenes() {
     seqExtra.harmGrid.valid = 0u;
     seqExtra.harmGrid.slotRealSteps = 16u;
     seqExtra.sceneSyncMode = 0;
+    seqExtra.fillActive = 0;
+    seqExtra.muteSyncBar = 0;
+    seqExtra.mutePendingMask = 0;
+    seqExtra.liveChordActive = 0;
+    seqExtra.liveChordHeldCount = 0;
+    seqExtra.liveChordMask = 0;
+    seqExtra.liveChordLastAttackTick = 0;
+    seqExtra.liveChordSlot.rootMidi = 60u;
+    seqExtra.liveChordSlot.noteCount = 0u;
     for (int sc = 0; sc < SEQ_SCENE_COUNT; ++sc) {
         SeqScene &s = seqExtra.scenes[sc];
         s.scalePacked = 0;
