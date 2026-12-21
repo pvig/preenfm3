@@ -46,7 +46,8 @@ void MixerState::getFullState(char *buffer, uint32_t *size) {
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         buffer[index++] = instrumentState_[t].out;
         buffer[index++] = instrumentState_[t].midiChannel;
-        buffer[index++] = instrumentState_[t].firstNote;
+        uint8_t engHi = (instrumentState_[t].engineType & 0x02u) ? 0x80u : 0x00u;
+        buffer[index++] = (char) ((instrumentState_[t].firstNote & 0x7Fu) | engHi);
         buffer[index++] = instrumentState_[t].lastNote;
         buffer[index++] = instrumentState_[t].shiftNote;
         buffer[index++] = instrumentState_[t].numberOfVoices;
@@ -99,8 +100,8 @@ void MixerState::getFullState(char *buffer, uint32_t *size) {
     buffer[index++] = (char)(100.0f * fxBus_.masterfxConfig[GLOBALFX_NOTCHSPREAD]);
 
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        uint8_t engBit = (instrumentState_[t].engineType == TIMBRE_ENGINE_909) ? 0x80u : 0x00u;
-        buffer[index++] = (char) ((instrumentState_[t].cptPart & 0x0Fu) | ((instrumentState_[t].cptRule & 0x07u) << 4) | engBit);
+        uint8_t engLo = (instrumentState_[t].engineType & 0x01u) ? 0x80u : 0x00u;
+        buffer[index++] = (char) ((instrumentState_[t].cptPart & 0x0Fu) | ((instrumentState_[t].cptRule & 0x07u) << 4) | engLo);
     }
 
     *size = index;
@@ -273,7 +274,9 @@ void MixerState::restoreFullStateVersion1(char *buffer) {
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         instrumentState_[t].out = buffer[index++];
         instrumentState_[t].midiChannel = buffer[index++];
-        instrumentState_[t].firstNote = buffer[index++];
+        uint8_t firstRaw = (uint8_t) buffer[index++];
+        instrumentState_[t].firstNote = firstRaw & 0x7Fu;
+        instrumentState_[t].engineType = (firstRaw & 0x80u) ? 0x02u : 0x00u;
         instrumentState_[t].lastNote = buffer[index++];
         instrumentState_[t].shiftNote = buffer[index++];
         instrumentState_[t].numberOfVoices = buffer[index++];
@@ -316,7 +319,9 @@ void MixerState::restoreFullStateVersion2(char *buffer) {
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         instrumentState_[t].out = buffer[index++];
         instrumentState_[t].midiChannel = buffer[index++];
-        instrumentState_[t].firstNote = buffer[index++];
+        uint8_t firstRaw = (uint8_t) buffer[index++];
+        instrumentState_[t].firstNote = firstRaw & 0x7Fu;
+        instrumentState_[t].engineType = (firstRaw & 0x80u) ? 0x02u : 0x00u;
         instrumentState_[t].lastNote = buffer[index++];
         instrumentState_[t].shiftNote = buffer[index++];
         instrumentState_[t].numberOfVoices = buffer[index++];
@@ -359,7 +364,9 @@ void MixerState::restoreFullStateVersion3(char *buffer) {
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         instrumentState_[t].out = buffer[index++];
         instrumentState_[t].midiChannel = buffer[index++];
-        instrumentState_[t].firstNote = buffer[index++];
+        uint8_t firstRaw = (uint8_t) buffer[index++];
+        instrumentState_[t].firstNote = firstRaw & 0x7Fu;
+        instrumentState_[t].engineType = (firstRaw & 0x80u) ? 0x02u : 0x00u;
         instrumentState_[t].lastNote = buffer[index++];
         instrumentState_[t].shiftNote = buffer[index++];
         instrumentState_[t].numberOfVoices = buffer[index++];
@@ -405,7 +412,9 @@ void MixerState::restoreFullStateVersion4(char *buffer) {
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         instrumentState_[t].out = buffer[index++];
         instrumentState_[t].midiChannel = buffer[index++];
-        instrumentState_[t].firstNote = buffer[index++];
+        uint8_t firstRaw = (uint8_t) buffer[index++];
+        instrumentState_[t].firstNote = firstRaw & 0x7Fu;
+        instrumentState_[t].engineType = (firstRaw & 0x80u) ? 0x02u : 0x00u;
         instrumentState_[t].lastNote = buffer[index++];
         instrumentState_[t].shiftNote = buffer[index++];
         instrumentState_[t].numberOfVoices = buffer[index++];
@@ -457,7 +466,9 @@ void MixerState::restoreFullStateVersion5(char *buffer) {
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         instrumentState_[t].out = buffer[index++];
         instrumentState_[t].midiChannel = buffer[index++];
-        instrumentState_[t].firstNote = buffer[index++];
+        uint8_t firstRaw = (uint8_t) buffer[index++];
+        instrumentState_[t].firstNote = firstRaw & 0x7Fu;
+        instrumentState_[t].engineType = (firstRaw & 0x80u) ? 0x02u : 0x00u;
         instrumentState_[t].lastNote = buffer[index++];
         instrumentState_[t].shiftNote = buffer[index++];
         instrumentState_[t].numberOfVoices = buffer[index++];
@@ -509,7 +520,9 @@ void MixerState::restoreFullStateVersion6(char *buffer) {
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         instrumentState_[t].out = buffer[index++];
         instrumentState_[t].midiChannel = buffer[index++];
-        instrumentState_[t].firstNote = buffer[index++];
+        uint8_t firstRaw = (uint8_t) buffer[index++];
+        instrumentState_[t].firstNote = firstRaw & 0x7Fu;
+        instrumentState_[t].engineType = (firstRaw & 0x80u) ? 0x02u : 0x00u;
         instrumentState_[t].lastNote = buffer[index++];
         instrumentState_[t].shiftNote = buffer[index++];
         instrumentState_[t].numberOfVoices = buffer[index++];
@@ -560,10 +573,10 @@ void MixerState::restoreFullStateVersion6(char *buffer) {
         uint8_t packed = (uint8_t) buffer[index++];
         uint8_t part = packed & 0x0Fu;
         uint8_t rule = (packed >> 4) & 0x07u;
-        uint8_t eng  = (packed & 0x80u) ? (uint8_t) TIMBRE_ENGINE_909 : (uint8_t) TIMBRE_ENGINE_FM;
+        uint8_t eng  = (instrumentState_[t].engineType & 0x02u) | ((packed & 0x80u) ? 0x01u : 0x00u);
         instrumentState_[t].cptPart = (part < CPT_PART_COUNT) ? part : 0;
         instrumentState_[t].cptRule = (rule < CPT_RULE_COUNT) ? rule : 0;
-        instrumentState_[t].engineType = eng;
+        instrumentState_[t].engineType = (eng < TIMBRE_ENGINE_COUNT) ? eng : TIMBRE_ENGINE_FM;
     }
 
     fxBus_.paramChanged();

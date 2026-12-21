@@ -19,6 +19,7 @@
 #include <FirmwareTftDisplay.h>
 #include "FMDisplayEditor.h"
 #include "FMDisplayDrum909.h"
+#include "FMDisplayTb303.h"
 #include "FMDisplay.h"
 #include "SynthState.h"
 #include "preenfm3.h"
@@ -3726,9 +3727,13 @@ void FMDisplayEditor::displayParamValue(int encoder, TFT_COLOR color) {
 }
 
 void FMDisplayEditor::refreshEditorByStep(int &refreshStatus, int &endRefreshStatus) {
-    if (synthState_->mixerState.instrumentState_[currentTimbre_].engineType == TIMBRE_ENGINE_909
-        && synthState_->fullState.mainPage != 4) {
+    uint8_t eng = synthState_->mixerState.instrumentState_[currentTimbre_].engineType;
+    if (eng == TIMBRE_ENGINE_909 && synthState_->fullState.mainPage != 4) {
         drum909EditorRefresh(tft_, synthState_, currentTimbre_, refreshStatus, endRefreshStatus);
+        return;
+    }
+    if (eng == TIMBRE_ENGINE_303 && synthState_->fullState.mainPage != 4) {
+        tb303EditorRefresh(tft_, synthState_, currentTimbre_, refreshStatus, endRefreshStatus);
         return;
     }
 
@@ -4430,9 +4435,13 @@ void FMDisplayEditor::updateEncoderValueWithoutCursor(int row, int encoder, Para
 }
 
 void FMDisplayEditor::encoderTurnedPfm3(int encoder6, int ticks) {
-    if (synthState_->mixerState.instrumentState_[currentTimbre_].engineType == TIMBRE_ENGINE_909
-        && synthState_->fullState.mainPage != 4) {
+    uint8_t eng = synthState_->mixerState.instrumentState_[currentTimbre_].engineType;
+    if (eng == TIMBRE_ENGINE_909 && synthState_->fullState.mainPage != 4) {
         drum909EditorEncoder(tft_, synthState_, currentTimbre_, encoder6, ticks);
+        return;
+    }
+    if (eng == TIMBRE_ENGINE_303 && synthState_->fullState.mainPage != 4) {
+        tb303EditorEncoder(tft_, synthState_, currentTimbre_, encoder6, ticks);
         return;
     }
     struct FullState *fullState = &(synthState_->fullState);
@@ -4858,9 +4867,13 @@ void FMDisplayEditor::encoderTurnedWhileButtonPressed(int encoder6, int ticks, i
 }
 
 void FMDisplayEditor::buttonPressed(int button) {
-    if (synthState_->mixerState.instrumentState_[currentTimbre_].engineType == TIMBRE_ENGINE_909
-        && synthState_->fullState.mainPage != 4) {
+    uint8_t eng = synthState_->mixerState.instrumentState_[currentTimbre_].engineType;
+    if (eng == TIMBRE_ENGINE_909 && synthState_->fullState.mainPage != 4) {
         drum909EditorButton(synthState_, currentTimbre_, button);
+        return;
+    }
+    if (eng == TIMBRE_ENGINE_303 && synthState_->fullState.mainPage != 4) {
+        tb303EditorButton(synthState_, currentTimbre_, button);
         return;
     }
     if (synthState_->fullState.mainPage == -1) {
@@ -4937,9 +4950,13 @@ void FMDisplayEditor::displayPopup(TFT_COLOR color, const char* text, uint8_t le
 }
 
 void FMDisplayEditor::buttonLongPressed(int instrument, int button) {
-    if (synthState_->mixerState.instrumentState_[currentTimbre_].engineType == TIMBRE_ENGINE_909
-        && synthState_->fullState.mainPage != 4) {
+    uint8_t eng = synthState_->mixerState.instrumentState_[currentTimbre_].engineType;
+    if (eng == TIMBRE_ENGINE_909 && synthState_->fullState.mainPage != 4) {
         drum909EditorButtonLong(synthState_, currentTimbre_, button);
+        return;
+    }
+    if (eng == TIMBRE_ENGINE_303 && synthState_->fullState.mainPage != 4) {
+        tb303EditorButtonLong(synthState_, currentTimbre_, button);
         return;
     }
     if (button == BUTTON_PREVIOUS_INSTRUMENT) {

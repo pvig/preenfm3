@@ -1301,7 +1301,8 @@ enum MixerValueType {
 enum TimbreEngineType {
     TIMBRE_ENGINE_FM = 0,
     TIMBRE_ENGINE_909 = 1,
-    TIMBRE_ENGINE_COUNT = 2
+    TIMBRE_ENGINE_303 = 2,
+    TIMBRE_ENGINE_COUNT = 3
 };
 
 enum SeqValueType {

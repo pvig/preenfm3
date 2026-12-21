@@ -21,6 +21,7 @@
 #include "Timbre.h"
 #include "Voice.h"
 #include "Drum909Timbre.h"
+#include "Tb303Timbre.h"
 
 #define INV127 .00787401574803149606f
 #define INV16 .0625
@@ -413,9 +414,16 @@ void Timbre::noteOffMPE(uint8_t channel, uint8_t note, uint8_t velocityOff) {
 
 
 void Timbre::preenNoteOn(char note, char velocity, bool restored) {
-    if (unlikely(mixerState_->instrumentState_[timbreNumber_].engineType == TIMBRE_ENGINE_909)) {
+    uint8_t eng = mixerState_->instrumentState_[timbreNumber_].engineType;
+    if (unlikely(eng == TIMBRE_ENGINE_909)) {
         if (numberOfVoices_ > 0) {
             drum909NoteOn(timbreNumber_, (uint8_t) (note & 0x7f), (uint8_t) velocity);
+        }
+        return;
+    }
+    if (unlikely(eng == TIMBRE_ENGINE_303)) {
+        if (numberOfVoices_ > 0) {
+            tb303NoteOn(timbreNumber_, (uint8_t) (note & 0x7f), (uint8_t) velocity);
         }
         return;
     }
@@ -520,7 +528,12 @@ void Timbre::preenNoteOnUpdateMatrix(int voiceToUse, int note, int velocity) {
 }
 
 void Timbre::preenNoteOff(char note, bool restoreNotes) {
-    if (unlikely(mixerState_->instrumentState_[timbreNumber_].engineType == TIMBRE_ENGINE_909)) {
+    uint8_t eng = mixerState_->instrumentState_[timbreNumber_].engineType;
+    if (unlikely(eng == TIMBRE_ENGINE_909)) {
+        return;
+    }
+    if (unlikely(eng == TIMBRE_ENGINE_303)) {
+        tb303NoteOff(timbreNumber_, (uint8_t) (note & 0x7f));
         return;
     }
     if (unlikely(numberOfVoices_ == 0)) {
@@ -871,6 +884,18 @@ uint8_t Timbre::renderDrum909Block(float volumeGain) {
         return active;
     }
     return drum909RenderBlock(timbreNumber_, sampleBlock_, volumeGain);
+}
+
+uint8_t Timbre::renderTb303Block(float volumeGain) {
+    if (params_.effect1.type != FILTER_OFF && numberOfVoices_ > 0 && voiceNumber_[0] >= 0) {
+        Voice *v0 = voices_[voiceNumber_[0]];
+        float *vBuf = v0->getSampleBlock();
+        uint8_t active = tb303RenderBlock(timbreNumber_, vBuf, volumeGain);
+        v0->fxAfterBlock();
+        memcpy(sampleBlock_, vBuf, sizeof(float) * BLOCK_SIZE * 2);
+        return active;
+    }
+    return tb303RenderBlock(timbreNumber_, sampleBlock_, volumeGain);
 }
 
 void Timbre::voicesToTimbre(float volumeGain) {

@@ -793,12 +793,100 @@ static void generateDrum909Track(Sequencer *seq, uint8_t track, uint8_t density,
     refreshTrackStepActivated(seq, track);
 }
 
+// Authentic Acid TB-303 bassline generator (locked to HarmonicGrid, accents >= 100, legato slides)
+static void generateTb303Track(Sequencer *seq, uint8_t track, uint8_t density, uint8_t spice) {
+    if (seq == 0 || track >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    seq->setNoteClockDiv(track, 1u);
+
+    uint8_t steps = seq->getNoteSteps(track);
+    uint16_t limitSub = (uint16_t) steps * 4u;
+    if (limitSub > 256u) limitSub = 256u;
+
+    uint8_t root = seq->getScaleRoot();
+    uint8_t scaleType = seq->getScaleType();
+    uint8_t genScale = (scaleType == 0u) ? (uint8_t) SC_MIN : scaleType;
+    if (seq->getHarmonicGrid().valid == 0u) {
+        buildHarmonicGrid(seq, root, genScale, seqGen.activeHarmEngine, spice, (uint16_t) steps);
+    }
+
+    StepSeqValue *buf = seq->stepGetSequence(track);
+    clearTrackSteps(seq, track);
+
+    uint8_t scale[32];
+    int scLen = buildScaleNotes(root, genScale, 36u, 60u, scale, 32);
+    if (scLen <= 0) {
+        return;
+    }
+
+    uint8_t activeStep[64];
+    uint8_t stepNote[64];
+    uint8_t stepVel[64];
+    uint8_t activeProb = (uint8_t) (40u + (density * 45u) / 100u);
+    uint8_t accentProb = (uint8_t) (18u + (spice * 32u) / 100u);
+    uint8_t slideProb  = (uint8_t) (15u + (spice * 30u) / 100u);
+    uint8_t octProb    = (uint8_t) (12u + (spice * 28u) / 100u);
+
+    for (uint8_t st = 0u; st < steps && st < 64u; ++st) {
+        uint8_t s16 = st & 15u;
+        bool on = (s16 == 0u) || (seqGenRandRange(100u) < activeProb);
+        activeStep[st] = on ? 1u : 0u;
+        if (!on) {
+            stepNote[st] = 0u;
+            stepVel[st] = 0u;
+            continue;
+        }
+
+        const SeqHarmonicSlot &hs = getHarmonicSlotForStep(seq, st, 1u);
+        uint8_t baseNote = fitPitchToRange(hs.rootMidi, 36u, 47u);
+        if (s16 != 0u && seqGenRandRange(100u) < (uint32_t) (35u + spice / 2u)) {
+            // Acid scale degrees: root, 2nd/b3rd, 4th/5th, b7th
+            int deg = (int) hs.scaleDeg;
+            static const int8_t kAcidDeg[6] = { 0, 0, 2, 4, 6, 1 };
+            deg += kAcidDeg[seqGenRandRange(6u)];
+            while (deg < 0) deg += scLen;
+            deg %= scLen;
+            baseNote = fitPitchToRange(scale[deg], 36u, 52u);
+        }
+        // Classic 303 octave jump (+12)
+        if (seqGenRandRange(100u) < octProb && baseNote + 12u <= 60u) {
+            baseNote = (uint8_t) (baseNote + 12u);
+        }
+        stepNote[st] = baseNote;
+
+        bool accent = (s16 == 0u && seqGenRandRange(100u) < 50u) || (seqGenRandRange(100u) < accentProb);
+        stepVel[st] = accent
+            ? (uint8_t) (110u + seqGenRandRange(16u)) // >= 100 triggers TB-303 accent
+            : (uint8_t) (72u + seqGenRandRange(18u));
+    }
+
+    for (uint8_t st = 0u; st < steps && st < 64u; ++st) {
+        if (!activeStep[st]) continue;
+        uint8_t nextSt = (uint8_t) ((st + 1u) % steps);
+        bool slide = (activeStep[nextSt] != 0u) && (seqGenRandRange(100u) < slideProb);
+        // Gate = 5 substeps overlaps the next 16th-note onset -> triggers Open303 pitch slide!
+        uint16_t gateSub = slide ? 5u : 2u;
+        writeStepEvent(buf, (uint16_t) st * 4u, gateSub, limitSub, stepVel[st], &stepNote[st], 1u);
+    }
+
+    setTrackProfile(seq, track, SEQ_TRK_FAM_MELODIC, 36u, 60u, 0u);
+    if (!seq->isTrackHarmFollow(track)) {
+        seq->setTrackHarmFollow(track, true);
+    }
+    refreshTrackStepActivated(seq, track);
+}
+
 static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, uint8_t density, uint8_t spice) {
     if (seq == 0 || track >= NUMBER_OF_TIMBRES) {
         return;
     }
     if (seq->isTimbreDrum909(track)) {
         generateDrum909Track(seq, track, density, spice);
+        return;
+    }
+    if (seq->isTimbreTb303(track)) {
+        generateTb303Track(seq, track, density, spice);
         return;
     }
     if (style == SEQ_GEN_STYLE_AUTO) {
