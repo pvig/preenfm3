@@ -51,7 +51,7 @@ float sq4MipmapsL3L4[2][1024] __attribute__((section(".ram_d2b_cached")));
 float sinZeroMipmaps[4][1024] __attribute__((section(".ram_d3")));
 float sinPosMipmaps[4][1024] __attribute__((section(".instruction_ram")));
 
-float* waveMipmapTables[NUMBER_OF_WAVETABLES][5];
+const float* waveMipmapTables[NUMBER_OF_WAVETABLES][5];
 
 static void buildShapeMipmaps(
     const float* baseTable,
@@ -577,7 +577,7 @@ float* Osc::getNextBlock(struct OscState *oscState)  {
     int max = waveTables[shape].max;
     float warp = oscState->effectiveWarp;
     bool warpEnabled = warp != 0.0f;
-    float *wave = getWaveTableMipmap(shape, warpEnabled ? oscState->frequency * (1.0f + fabsf(warp)) : oscState->frequency);
+    const float *wave = getWaveTableMipmap(shape, warpEnabled ? oscState->frequency * (1.0f + fabsf(warp)) : oscState->frequency);
     float freq = (oscState->frequency * waveTables[shape].precomputedValue + waveTables[shape].floatToAdd) * oscState->phaseRateScale;
     bool waveDecimationEnabled = oscState->waveDecimationEnabled != 0;
     float fIndex = oscState->index;
@@ -702,7 +702,7 @@ float* Osc::getNextBlockWithFeedbackAndEnveloppe(struct OscState *oscState, floa
     int shape = (int) oscillator->shape;
     int max = waveTables[shape].max;
     float warp = oscState->effectiveWarp;
-    float *wave = getWaveTableMipmap(shape, (warp != 0.0f) ? oscState->frequency * (1.0f + fabsf(warp)) : oscState->frequency);
+    const float *wave = getWaveTableMipmap(shape, (warp != 0.0f) ? oscState->frequency * (1.0f + fabsf(warp)) : oscState->frequency);
     float freq = (oscState->frequency * waveTables[shape].precomputedValue + waveTables[shape].floatToAdd) * oscState->phaseRateScale;
     float dcPole = oscState->oversample2x ? 0.997625f : 0.99525f;
     float fIndex = oscState->index;

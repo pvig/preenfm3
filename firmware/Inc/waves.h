@@ -1,7 +1,7 @@
 extern float diatonicScaleFrequency[];
 extern float sinTable[];
-extern float squareTable[];
-extern float sawTable[];
-extern float sinPosTable[];
-extern float sinOrZeroTable[];
-extern float sinSquareTable[];
+extern const float squareTable[];
+extern const float sawTable[];
+extern const float sinPosTable[];
+extern const float sinOrZeroTable[];
+extern const float sinSquareTable[];

@@ -1061,7 +1061,7 @@ struct ParameterRowDisplay fx1ParameterRow = {
             nullNamesOrder,
             nullNamesOrder } } };
 
-struct FilterRowDisplay fx1RowDisplay[FILTER_LAST] = {
+const struct FilterRowDisplay fx1RowDisplay[FILTER_LAST] = {
     {
         NULL,
         NULL,
@@ -1324,7 +1324,7 @@ struct ParameterRowDisplay fx2ParameterRow = {
             nullNamesOrder,
             nullNamesOrder } } };
 
-struct FilterRowDisplay fx2RowDisplay[FILTER2_LAST] = {
+const struct FilterRowDisplay fx2RowDisplay[FILTER2_LAST] = {
     {
         NULL,
         NULL,

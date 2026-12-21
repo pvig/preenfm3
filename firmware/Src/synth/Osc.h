@@ -58,7 +58,7 @@ struct OscState {
 
 
 extern struct WaveTable waveTables[];
-extern float* waveMipmapTables[][5];
+extern const float* waveMipmapTables[][5];
 extern const float exp2_harm[];
 
 
@@ -194,7 +194,7 @@ public:
     }
 
     // Select band-limited mipmap table pointer for the given shape and oscillator frequency (Hz).
-    inline __attribute__((always_inline)) float* getWaveTableMipmap(int shape, float freqHz) {
+    inline __attribute__((always_inline)) const float* getWaveTableMipmap(int shape, float freqHz) {
         float absFreq = fabsf(freqHz);
         if (likely(absFreq <= 1200.0f)) {
             return waveTables[shape].table;

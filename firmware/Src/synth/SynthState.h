@@ -679,8 +679,8 @@ private:
 
 // Global structure used all over the code
 extern struct AllParameterRowsDisplay allParameterRows;
-extern struct FilterRowDisplay fx1RowDisplay[];
-extern struct FilterRowDisplay fx2RowDisplay[];
+extern const struct FilterRowDisplay fx1RowDisplay[];
+extern const struct FilterRowDisplay fx2RowDisplay[];
 
 
 #endif /* SYNTHSTATE_H_ */

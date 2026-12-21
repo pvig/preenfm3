@@ -442,7 +442,7 @@ float sinTable[]   = {
 -0.009203754782     , -0.006135884649     , -0.003067956763, 0.0f
 };
 
-float squareTable[]    = {
+const float squareTable[]    = {
  // =================================================================
  // SQUARE : order 20 / 2048 steps
  // average : 0.0 / amplitude : 2.35959731680782
@@ -858,7 +858,7 @@ float squareTable[]    = {
 -0.099142061303     , -0.066163686765     , -0.033102555752
 };
 
-float sawTable[]    = {
+const float sawTable[]    = {
  // =================================================================
  // SAWTOOTH : order 20 / 2048 steps
  // average : 0.0 / amplitude : 1.13095898406061
@@ -1274,7 +1274,7 @@ float sawTable[]    = {
 0.103408108424      , 0.069016371627      , 0.034531497709
 };
 
-float sinPosTable[] = {
+const float sinPosTable[] = {
 // =================================================================
 // SINPOS : order 20 / 1024 steps
 // average : 0.6366177749955104 / amplitude : 1.0
@@ -1485,7 +1485,7 @@ float sinPosTable[] = {
 -0.961450607434     , -0.971086685561     , -0.980723852258     , -0.990361744692
 };
 
-float sinOrZeroTable[]   = {
+const float sinOrZeroTable[]   = {
 // =================================================================
 // SINORZERO : order 20 / 1024 steps
 // average : 0.31830888749775543 / amplitude : 1.0
@@ -1696,7 +1696,7 @@ float sinOrZeroTable[]   = {
 -0.466940057836     , -0.466940057836     , -0.466940057836     , -0.466940057836
 };
 
-float sinSquareTable[]  = {
+const float sinSquareTable[]  = {
  // =================================================================
  // S_Q4 (TX81Z W4) : order 20 / 1024 steps
  // average : 0.0 / amplitude : 1.0

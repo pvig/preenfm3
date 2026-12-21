@@ -102,7 +102,7 @@ typedef enum {
 } FileType;
 
 struct WaveTable {
-    float* table;
+    const float* table;
     int max;
     float useFreq;
     float floatToAdd;

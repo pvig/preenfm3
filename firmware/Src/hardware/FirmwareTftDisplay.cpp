@@ -57,7 +57,7 @@ void FirmwareTftDisplay::clearActions() {
 }
 
 
-void FirmwareTftDisplay::initWaveFormExt(int index, float* waveform, int size) {
+void FirmwareTftDisplay::initWaveFormExt(int index, const float* waveform, int size) {
     waveForm[index].waveForms = waveform;
     waveForm[index].size = size;
 }
@@ -114,7 +114,7 @@ void FirmwareTftDisplay::additionalActions() {
 
 
 
-void FirmwareTftDisplay::oscilloBgDrawOperatorShape(float* waveForm, int size) {
+void FirmwareTftDisplay::oscilloBgDrawOperatorShape(const float* waveForm, int size) {
 
     int indexMiddle = 50 * 160;
     uint16_t oscilloColor = tftPalette565[COLOR_YELLOW];
@@ -527,7 +527,7 @@ void FirmwareTftDisplay::oscilloBgDrawLfo() {
     switch ((int)oscilParams1[0]) {
     case 0: {
         // Sin
-        float *samples = waveTables[OSC_SHAPE_SIN].table;
+        const float *samples = waveTables[OSC_SHAPE_SIN].table;
         int size = waveTables[OSC_SHAPE_SIN].max + 1;
         for (int x = 0; x < 160; x++) {
             float index = ((float)x) * ((float)size) / 160.0f * oscilParams1[1] + size * phaseForPreview;
@@ -804,7 +804,7 @@ void FirmwareTftDisplay::oscilloBgDrawLfo() {
         } else {
             oscShape = OSC_SHAPE_USER1 + ((int)oscilParams1[0] - 21);
         }
-        float* samples = waveTables[oscShape].table;
+        const float* samples = waveTables[oscShape].table;
         int size = waveTables[oscShape].max + 1;
         for (int x = 0; x < 160; x++) {
             float index = ((float)x) * ((float)size) / 160.0f * oscilParams1[1] + size * phaseForPreview;

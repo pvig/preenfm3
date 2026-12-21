@@ -50,7 +50,7 @@ extern uint32_t ledCpt;
 void preenfm3MidiControllerDI();
 
 FMDisplayMidiController display;
-MidiControllerState midiControllerState;
+MidiControllerState midiControllerState __attribute__((section(".ram_d1")));
 MidiControllerFile midiControllerFile;
 
 void preenfm3MidiControllerInit() {
