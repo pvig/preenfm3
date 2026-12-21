@@ -7,4 +7,6 @@ build-logs/
 .DS_Store
 **/.DS_Store
 **/language.settings.xml
-
+preenfm3-2.00/
+build/
+build/

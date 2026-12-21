@@ -178,6 +178,11 @@ SECTIONS
   {
     *(.ram_d2b)
   } >RAM_D2B :data
+
+  .ram_d2c (NOLOAD) :
+  {
+    *(.ram_d2c)
+  } >RAM_D2C :data
   
   .ram_d3 : 
   {

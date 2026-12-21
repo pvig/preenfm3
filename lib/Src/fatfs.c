@@ -17,11 +17,12 @@
   */
 
 #include "fatfs.h"
+#include <string.h>
 
 uint8_t retUSER;    /* Return value for USER */
 char USERPath[4];   /* USER logical drive path */
 
-__attribute__((section(".ram_d2b")))  FATFS USERFatFS;    /* File system object for USER logical drive */
+__attribute__((section(".ram_d2c")))  FATFS USERFatFS;    /* File system object for USER logical drive */
 
 /* USER CODE BEGIN Variables */
 
@@ -29,6 +30,7 @@ __attribute__((section(".ram_d2b")))  FATFS USERFatFS;    /* File system object 
 
 void MX_FATFS_Init(bool userDma)
 {
+  memset(&USERFatFS, 0, sizeof(USERFatFS));
   /*## FatFS: Link the USER driver ###########################*/
   if (userDma) {
       FATFS_LinkDriver(&SD_Driver_DMA, USERPath);

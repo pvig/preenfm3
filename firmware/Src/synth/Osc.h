@@ -190,6 +190,14 @@ public:
         return waveMipmapTables[shape][level];
     }
 
+    inline __attribute__((always_inline)) int getShape() const {
+        return (int) oscillator->shape;
+    }
+
+    inline __attribute__((always_inline)) const struct WaveTable* getWaveTable(int shape) const {
+        return &waveTables[shape];
+    }
+
     // Single-sample renderer used by non-block paths.
     // Mode behavior:
     // - Decimation enabled: D=2 sample-and-hold + bit-depth quantization.
@@ -197,7 +205,10 @@ public:
     // - Decimation disabled, interpolation enabled: linear wavetable interpolation + 2-point smoothing (HQ).
     inline __attribute__((always_inline)) float getNextSample(struct OscState *oscState)  {
         int shape = (int) oscillator->shape;
-        struct WaveTable* waveTable = &waveTables[shape];
+        return getNextSample(oscState, shape, &waveTables[shape]);
+    }
+
+    inline __attribute__((always_inline)) float getNextSample(struct OscState *oscState, int shape, const struct WaveTable* waveTable)  {
         int max = waveTable->max;
         float warp = oscState->effectiveWarp;
         float mipmapFreq = (warp != 0.0f) ? oscState->frequency * (1.0f + fabsf(warp)) : oscState->frequency;

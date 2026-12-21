@@ -125,6 +125,7 @@ convert_flash_bin() {
 
   if "$OBJCOPY_BIN" \
       -R .ram_d2b \
+      -R .ram_d2c \
       -R .ram_d2 \
       -R .ram_d1 \
       -R .ram_d3 \

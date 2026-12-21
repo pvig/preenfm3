@@ -35,6 +35,8 @@ const char* tftAutoReinit [] = { "Off", "Auto" };
 const char* reverbParam[] = { "Hide", "Show" };
 const char* seqMidiOutText[] = { "Off", "Din5", "Usb", "Both" };
 const char* seqMidiModeText[] = { "All", "V=0", "V>0" };
+const char* usbAudioText[] = { "Off", "2/2 24b", "2/6 16b" };
+const char* usbAudioOutText[] = { "out 1-2", "out 3-4", "out 5-6" };
 
 
 
@@ -464,6 +466,18 @@ const struct MidiConfig midiConfig[]  = {
                 "seqmidimode",
                 3,
                 seqMidiModeText
+        },
+        {
+                "Usb Audio",
+                "usbaudio",
+                3,
+                usbAudioText
+        },
+        {
+                "Usb Audio Out",
+                "usbaudioout",
+                3,
+                usbAudioOutText
         },
         {
                 "Firmware Version",

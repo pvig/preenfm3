@@ -740,7 +740,10 @@ int Synth::getFreeVoice() {
         int nv = this->synthState_->mixerState.instrumentState_[t].numberOfVoices;
 
         for (int v = 0; v < nv; v++) {
-            used[timbres_[t].voiceNumber_[v]] = true;
+            int vn = timbres_[t].voiceNumber_[v];
+            if (vn >= 0 && vn < MAX_NUMBER_OF_VOICES) {
+                used[vn] = true;
+            }
         }
     }
 
