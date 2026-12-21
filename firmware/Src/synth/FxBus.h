@@ -91,7 +91,7 @@ public:
 
 protected:
 
-    #define _dattorroSampleRateMod PREENFM_FREQUENCY / 29761.0f
+    #define _dattorroSampleRateMod (PREENFM_FREQUENCY * 0.5f) / 29761.0f
 
     int currentPresetNum = 0;
 
@@ -144,8 +144,6 @@ protected:
     float loopHpf = 0.14f;
     float inHpf = 0.1f;
 
-    float inR, inL;
-
     float outL, outR;
 
     float int1 = 0, int2 = 0, int3 = 0, int4 = 0;
@@ -186,8 +184,6 @@ protected:
     int delay4ReadLen = 1;
     float delay4FxTarget     = 0;
 
-    const float dcBlockerCoef1 = 0.9973854301f;//~20 hz
-
     //pre delay
 
     static const int predelayBufferSize     = 8000;
@@ -196,8 +192,6 @@ protected:
     int predelaySize             = predelayBufferSize;
     int predelayWritePos         = 0;
     float predelayReadPos         = 0;
-    const int inputRateDivider = 2;
-    int inputIncCount = 0;
 
     // input diffuser
 
@@ -272,12 +266,10 @@ protected:
     float notchBase, prevNotchBase = -1;
     float notchSpread = 0.37f , prevNotchSpread = -1;
 
-    float dcBlock1a, dcBlock1b, dcBlock2a, dcBlock2b;
-
-    float lowL = 0, highL = 0, bandL = 0;
-    float lowL2 = 0, highL2 = 0, bandL2 = 0;
-    float lowL3 = 0, highL3 = 0, bandL3 = 0;
-    float lowL4 = 0, highL4 = 0, bandL4 = 0;
+    float lowL = 0, bandL = 0;
+    float lowL2 = 0, bandL2 = 0;
+    float lowL3 = 0, bandL3 = 0;
+    float lowL4 = 0, bandL4 = 0;
 
     const float windowMin = 0.005f, windowMax = 0.99f;
 
@@ -291,8 +283,8 @@ protected:
     float coef3L;
     float coef4L;
 
-    float tankLp1a = 0, tankLp1b = 0;
-    float tankLp2a = 0, tankLp2b = 0;
+    float tankLp1a = 0;
+    float tankLp2a = 0;
     float inLpF;
 
     float hp1_x0 = 0;

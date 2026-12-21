@@ -18,6 +18,7 @@
 
 
 #include <math.h>
+#include <string.h>
 #include "FxBus.h"
 
 #if defined(__GNUC__) && !defined(DEBUG)
@@ -174,6 +175,11 @@ void FxBus::setDefaultValue() {
     masterfxConfig[GLOBALFX_LOOPHP] = GLOBALFX_LOOPHP_DEFAULT;
 }
 
+static float fxPresetFadeGain __attribute__((section(".ram_d3"))) = 1.0f;
+static uint8_t fxPresetFadeState __attribute__((section(".ram_d3"))) = 0u; // 0=idle, 1=fadeOut, 2..4=clearBuffers, 5=fadeIn
+static float fxPrevOutL __attribute__((section(".ram_d3"))) = 0.0f;
+static float fxPrevOutR __attribute__((section(".ram_d3"))) = 0.0f;
+
 /**
  * init before timbres summing
  */
@@ -183,9 +189,52 @@ void FxBus::mixSumInit() {
         if (waitCountBeforeChange-- <= 0) {
             somethingChanged = false;
             if (currentPresetNum != nextPresetNum) {
-                presetChanged(nextPresetNum);
+                fxPresetFadeState = 1u; // Smoothly fade out before switching delay/diffuser read lengths
             } else {
                 paramChanged();
+            }
+        }
+    }
+
+    if (unlikely(fxPresetFadeState != 0u)) {
+        if (fxPresetFadeState == 1u) {
+            fxPresetFadeGain -= 0.05f; // ~20 blocks (~13 ms) fade-out
+            if (fxPresetFadeGain <= 0.0f) {
+                fxPresetFadeGain = 0.0f;
+                presetChanged(nextPresetNum);
+                int1 = int2 = int3 = int4 = 0.0f;
+                feedbackInL = feedbackInR = 0.0f;
+                hp1_x0 = hp1_y0 = hp1_y1 = hp1_x1 = 0.0f;
+                hp2_x0 = hp2_y0 = hp2_y1 = hp2_x1 = 0.0f;
+                hp_in_x0 = hp_in_y0 = hp_in_y1 = hp_in_x1 = 0.0f;
+                tankLp1a = tankLp2a = inLpF = 0.0f;
+                lowL = bandL = lowL2 = bandL2 = lowL3 = bandL3 = lowL4 = bandL4 = 0.0f;
+                fxPrevOutL = fxPrevOutR = 0.0f;
+                memset(inputBuffer1, 0, sizeof(inputBuffer1));
+                memset(inputBuffer2, 0, sizeof(inputBuffer2));
+                memset(inputBuffer3, 0, sizeof(inputBuffer3));
+                memset(inputBuffer4, 0, sizeof(inputBuffer4));
+                fxPresetFadeState = 2u;
+            }
+        } else if (fxPresetFadeState == 2u) {
+            memset(diffuserBuffer1, 0, sizeof(diffuserBuffer1));
+            memset(diffuserBuffer2, 0, sizeof(diffuserBuffer2));
+            memset(diffuserBuffer3, 0, sizeof(diffuserBuffer3));
+            memset(diffuserBuffer4, 0, sizeof(diffuserBuffer4));
+            fxPresetFadeState = 3u;
+        } else if (fxPresetFadeState == 3u) {
+            memset(delay1Buffer, 0, sizeof(delay1Buffer));
+            memset(delay2Buffer, 0, sizeof(delay2Buffer));
+            fxPresetFadeState = 4u;
+        } else if (fxPresetFadeState == 4u) {
+            memset(delay3Buffer, 0, sizeof(delay3Buffer));
+            memset(delay4Buffer, 0, sizeof(delay4Buffer));
+            fxPresetFadeState = 5u;
+        } else {
+            fxPresetFadeGain += 0.05f; // ~20 blocks (~13 ms) fade-in
+            if (fxPresetFadeGain >= 1.0f) {
+                fxPresetFadeGain = 1.0f;
+                fxPresetFadeState = 0u;
             }
         }
     }
@@ -571,8 +620,9 @@ inline void FxBus::lfoProcess(float *lfo, float *lfotri, float *lfoInc) {
  * process fx on bus mix
  */
 void FxBus::processBlock(int32_t *outBuff) {
-
-    if(totalSent == 0.0f) {
+    if (totalSent == 0.0f || unlikely(fxPresetFadeGain <= 0.0f)) {
+        fxPrevOutL = 0.0f;
+        fxPrevOutR = 0.0f;
         return;
     }
 
@@ -602,20 +652,15 @@ void FxBus::processBlock(int32_t *outBuff) {
     timeCvControl3 = clamp(diff3Base + lfo3 * diff3Mod, -diffuserBufferLen3M1, diffuserBufferLen3M1);
     timeCvControl4 = clamp(diff4Base + lfo4 * diff4Mod, -diffuserBufferLen4M1, diffuserBufferLen4M1);
 
-    for (int s = 0; s < BLOCK_SIZE; s++) {
+    const float blockOutMult = sampleMultipler * fxPresetFadeGain;
+    const float blockInGain = (fxPresetFadeState == 1u) ? fxPresetFadeGain : 1.0f;
 
-        // --- audio in
+    // 24 kHz half-rate Dattorro tank (16 iterations/block with 2x box-filter input & linear output upsampling)
+    for (int s = 0; s < BLOCK_SIZE / 2; s++) {
 
-        inR = *(sample);
-        inL = *(sample + 1);
+        // --- audio in (average of 2 stereo pairs for 2x anti-aliasing)
 
-        /*dcBlock1a = inR - dcBlock1b + dcBlockerCoef1 * dcBlock1a;            // dc blocker
-        dcBlock1b = inR;
-
-        dcBlock2a = inL - dcBlock2b + dcBlockerCoef1 * dcBlock2a;            // dc blocker
-        dcBlock2b = inL;*/
-
-        monoIn = (inR + inL);
+        monoIn = (sample[0] + sample[1] + sample[2] + sample[3]) * (0.5f * blockInGain);
 
 
         // allpass / notch
@@ -792,22 +837,26 @@ void FxBus::processBlock(int32_t *outBuff) {
         outR -= diffuserBuffer2[     modulo(_kRightTaps[5] + diffuserWritePos2,     diffuserBufferLen2)     ];
         outR -= delay2Buffer[         modulo(_kRightTaps[6] + delay2WritePos,     delay2BufferSize)         ];
 
-        *(outBuff++) += (int32_t) ( outL * sampleMultipler);
-        *(outBuff++) += (int32_t) ( outR * sampleMultipler);
+        float midL = 0.5f * (fxPrevOutL + outL);
+        float midR = 0.5f * (fxPrevOutR + outR);
+        fxPrevOutL = outL;
+        fxPrevOutR = outR;
+
+        *(outBuff++) += (int32_t) ( midL * blockOutMult);
+        *(outBuff++) += (int32_t) ( midR * blockOutMult);
+        *(outBuff++) += (int32_t) ( outL * blockOutMult);
+        *(outBuff++) += (int32_t) ( outR * blockOutMult);
 
         // ================================================ index increment
 
-        sample += 2;
+        sample += 4;
 
         inputWritePos1        = modulo(inputWritePos1 + 1 , inputBufferLen1);
         inputWritePos2        = modulo(inputWritePos2 + 1 , inputBufferLen2);
         inputWritePos3        = modulo(inputWritePos3 + 1 , inputBufferLen3);
         inputWritePos4        = modulo(inputWritePos4 + 1 , inputBufferLen4);
 
-        if(++inputIncCount >= inputRateDivider) {
-            inputIncCount = 0;
-            predelayWritePos    = modulo(predelayWritePos + 1 , predelayBufferSize);
-        }
+        predelayWritePos    = modulo(predelayWritePos + 1 , predelayBufferSize);
 
         diffuserWritePos1    = modulo(diffuserWritePos1 + 1 , diffuserBufferLen1);
         diffuserWritePos2    = modulo(diffuserWritePos2 + 1 , diffuserBufferLen2);
