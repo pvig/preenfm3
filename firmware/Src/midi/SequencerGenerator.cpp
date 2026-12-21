@@ -1535,10 +1535,33 @@ static void mutateMotifTrack(StepSeqValue *buf, uint8_t steps, uint16_t limitSub
     }
 }
 
+// Simplifies / removes 32nd-note ratchets (and orphan sub+2 hits) when Spice is lowered
+static void pruneRatchetsInTrack(StepSeqValue *buf, uint8_t steps, uint16_t limitSub, uint8_t spice) {
+    if (buf == 0 || spice >= 50u) return;
+    for (uint8_t s = 0u; s < steps; ++s) {
+        uint16_t idx = (uint16_t) s * 4u;
+        if (idx + 2u >= limitSub) break;
+        StepSeqValue &sub0 = buf[idx];
+        StepSeqValue &sub2 = buf[idx + 2u];
+        if (sub2.values[2] == 0u || sub2.values[3] >= SEQ_STEP_SUB_BASE) continue;
+        // Distinct event starting at sub+2 inside this 16th-note cell -> ratchet or orphan 32nd hit
+        if (sub0.values[2] == 0u || sub2.unique != sub0.unique) {
+            bool isOrphan = (sub0.values[2] == 0u);
+            if (isOrphan || spice < 30u || seqGenRandRange(100u) < 60u) {
+                uint16_t rUid = sub2.unique;
+                for (uint16_t k = idx + 2u; k < idx + 4u && k < limitSub && buf[k].unique == rUid; ++k) {
+                    buf[k].full = 0u;
+                }
+            }
+        }
+    }
+}
+
 // Family 2: PERC (Harm:Off / Drums) — strictly rhythmic, velocity & ratchet mutations; NEVER shifts pitch!
 static void mutatePercTrack(StepSeqValue *buf, uint8_t steps, uint16_t limitSub,
                             const uint8_t *activeSteps, uint8_t activeCount,
                             uint8_t mutPct, uint8_t spice, bool rhythmOnly) {
+    pruneRatchetsInTrack(buf, steps, limitSub, spice);
     if (rhythmOnly) {
         uint8_t rot = (uint8_t) (1u + seqGenRandRange((steps > 4u) ? 4u : steps));
         rotateStepsInPlace(buf, steps, rot);
@@ -1599,9 +1622,16 @@ static void mutatePercTrack(StepSeqValue *buf, uint8_t steps, uint16_t limitSub,
                     writeStepEvent(buf, idx, 2u, limitSub, ghostVel, &refPitch, 1u);
                 }
             } else if (activeCount > 2u && (s & 3u) != 0u) {
+                // Clear the full 16th-note cell (including any 32nd-note ratchet tail at sub+2)
                 uint16_t uid = buf[idx].unique;
                 for (uint16_t k = idx; k < limitSub && buf[k].unique == uid; ++k) {
                     buf[k].full = 0u;
+                }
+                if (idx + 2u < limitSub && buf[idx + 2u].values[2] > 0u && buf[idx + 2u].values[3] < SEQ_STEP_SUB_BASE) {
+                    uint16_t rUid = buf[idx + 2u].unique;
+                    for (uint16_t k = idx + 2u; k < idx + 4u && k < limitSub && buf[k].unique == rUid; ++k) {
+                        buf[k].full = 0u;
+                    }
                 }
             }
         }
@@ -2095,6 +2125,17 @@ bool seqGenChangeParam(Sequencer *seq, int encoder, int ticks) {
             if (next > 100) next = 100;
             if (next == (int) seqGen.spice) return false;
             seqGen.spice = (uint8_t) next;
+            // Immediately simplify ratchets on target track(s) when dialing Spice down below 50
+            if (seq != 0 && delta < 0 && seqGen.spice < 50u) {
+                uint8_t startT = (seqGen.target < NUMBER_OF_TIMBRES) ? seqGen.target : 0u;
+                uint8_t endT = (seqGen.target < NUMBER_OF_TIMBRES) ? (uint8_t) (seqGen.target + 1u) : NUMBER_OF_TIMBRES;
+                for (uint8_t t = startT; t < endT; ++t) {
+                    uint8_t st = seq->getNoteSteps(t);
+                    uint16_t lim = (uint16_t) st * 4u;
+                    if (lim > 256u) lim = 256u;
+                    pruneRatchetsInTrack(seq->stepGetSequence(t), st, lim, seqGen.spice);
+                }
+            }
             return true;
         }
         case 5: { // E6: Evolve
@@ -2624,6 +2665,33 @@ bool seqGenEvolveTrack(Sequencer *seq, uint8_t track, uint8_t mode, uint8_t mutP
             memcpy(seq->stepGetSequence(track), seqGen.anchorSteps[track], sizeof(StepSeqValue) * 256u);
         } else if (trackHasNotes(seq, track)) {
             saveAnchorTrack(seq, track);
+        }
+    } else {
+        // Drift mode: capture anchor if missing, and apply gentle elastic pullback so low Mut%
+        // doesn't accumulate unbounded mutations over time.
+        if ((seqGen.anchorValidMask & (1u << track)) == 0u && trackHasNotes(seq, track)) {
+            saveAnchorTrack(seq, track);
+        }
+        uint8_t steps = seq->getNoteSteps(track);
+        uint16_t scaled = (uint16_t) steps * (uint16_t) mutPct;
+        if (scaled < 100u && seqGenRandRange(100u) >= (uint32_t) scaled) {
+            // Even when skipping a new mutation, clean excess ratchets if Spice was lowered
+            uint16_t lim = (uint16_t) steps * 4u;
+            if (lim > 256u) lim = 256u;
+            pruneRatchetsInTrack(seq->stepGetSequence(track), steps, lim, seqGen.spice);
+            return false;
+        }
+        // Elastic drift: restore 1 self-contained 16th-note slot from anchor to prevent runaway drift
+        if ((seqGen.anchorValidMask & (1u << track)) != 0u && steps > 0u) {
+            StepSeqValue *buf = seq->stepGetSequence(track);
+            uint16_t lim = (uint16_t) steps * 4u;
+            if (lim > 256u) lim = 256u;
+            uint8_t s = (uint8_t) seqGenRandRange(steps);
+            if (isStepSlotSwappable(buf, s, lim) && isStepSlotSwappable(seqGen.anchorSteps[track], s, lim)) {
+                for (uint8_t sub = 0u; sub < 4u; ++sub) {
+                    buf[s * 4u + sub] = seqGen.anchorSteps[track][s * 4u + sub];
+                }
+            }
         }
     }
     if (!trackHasNotes(seq, track)) {

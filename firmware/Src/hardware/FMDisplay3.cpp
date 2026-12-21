@@ -105,7 +105,10 @@ void FMDisplay3::newPresetName(int timbre) {
 	} else if (this->synthState_->getSynthMode() == SYNTH_MODE_SEQUENCER) {
 		displaySequencer_->refreshInstrument(timbre);
 	} else if (currentTimbre_ == timbre && this->synthState_->getSynthMode() == SYNTH_MODE_EDIT_PFM3) {
-    	displayEditor_->displayPreset();
+		uint8_t eng = this->synthState_->mixerState.instrumentState_[timbre].engineType;
+		if (eng == TIMBRE_ENGINE_FM || this->synthState_->fullState.mainPage == 4) {
+			displayEditor_->displayPreset();
+		}
     }
 }
 
@@ -117,10 +120,15 @@ void FMDisplay3::newTimbre(int timbre) {
         tft_->clearActions();
         tft_->pauseRefresh();
         tft_->clear();
-        this->refreshOscilloBG();
-        tft_->drawAlgo(this->synthState_->params->engine1.algo);
-        displayEditor_->displayPreset();
-        refreshStatus_ = 20;
+        uint8_t eng = this->synthState_->mixerState.instrumentState_[timbre].engineType;
+        if (eng == TIMBRE_ENGINE_FM) {
+            this->refreshOscilloBG();
+            tft_->drawAlgo(this->synthState_->params->engine1.algo);
+            displayEditor_->displayPreset();
+            refreshStatus_ = 20;
+        } else {
+            refreshStatus_ = 21;
+        }
         endRefreshStatus_ = 0;
     } else if (this->synthState_->fullState.synthMode == SYNTH_MODE_MIXER) {
         refreshStatus_ = 19;

@@ -3784,12 +3784,22 @@ void FMDisplayEditor::refreshEditorByStep(int &refreshStatus, int &endRefreshSta
             tft_->clear();
             displayPreset();
             tft_->oscilloForceNextDisplay();
-            tft_->drawAlgo(synthState_->params->engine1.algo);
+            if (eng == TIMBRE_ENGINE_FM) {
+                tft_->drawAlgo(synthState_->params->engine1.algo);
+            }
             break;
         case 20:
             tft_->pauseRefresh();
-            tft_->fillArea(0, 40, 240, 120, COLOR_BLACK);
-            tft_->fillArea(0, 270, 240, 30, COLOR_BLACK);
+            if (eng != TIMBRE_ENGINE_FM) {
+                // Clean full transition from 909 / 303 / FMini editors into Arp/FX
+                tft_->fillArea(0, 0, 240, 160, COLOR_BLACK);
+                tft_->fillArea(0, 145, 240, 175, COLOR_BLACK);
+                displayPreset();
+                tft_->oscilloForceNextDisplay();
+            } else {
+                tft_->fillArea(0, 40, 240, 120, COLOR_BLACK);
+                tft_->fillArea(0, 270, 240, 50, COLOR_BLACK);
+            }
             tft_->setCursor(0, 2);
             tft_->setCharBackgroundColor(COLOR_BLACK);
             tft_->setCharColor(COLOR_CYAN);
