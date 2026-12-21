@@ -131,6 +131,9 @@ int main(void)
   /* Configure the system clock */
   SystemClock_Config();
 
+  /* Flush-to-zero / default-NaN: prevents Cortex-M7 VFP microcode stalls on denormals in FX/reverb tails. */
+  __set_FPSCR(__get_FPSCR() | 0x03000000);
+
   /* USER CODE BEGIN SysInit */
 #ifdef UNDEFINED_PREENFM3_NEEDS_CONTROL_ON_GPIO_INIT
   /* USER CODE END SysInit */
@@ -728,8 +731,7 @@ void MPU_RegionConfig(void) {
 
     HAL_MPU_ConfigRegion(&MPU_InitStruct);
 
-    /* Configure the MPU attributes as WT for RADM_D2B */
-    // Some variables are here
+    /* Configure the MPU attributes for RAM_D2B (contains FatFs/SD SPI2 DMA buffers: storageBuffer, FIL, etc. — must stay shareable/non-cacheable) */
     MPU_InitStruct.Number = MPU_REGION_NUMBER3;
     MPU_InitStruct.Enable = MPU_REGION_ENABLE;
     MPU_InitStruct.BaseAddress = 0x30020000;
@@ -744,7 +746,7 @@ void MPU_RegionConfig(void) {
 
     HAL_MPU_ConfigRegion(&MPU_InitStruct);
 
-    /* Configure the MPU attributes as WT for RADM_D3 */
+    /* Configure the MPU attributes as Write-Back (non-shareable) for RAM_D3 (sequencer / TinyUSB SW FIFOs) */
     MPU_InitStruct.Number = MPU_REGION_NUMBER4;
     MPU_InitStruct.Enable = MPU_REGION_ENABLE;
     MPU_InitStruct.BaseAddress = 0x38000000;
@@ -752,7 +754,7 @@ void MPU_RegionConfig(void) {
     MPU_InitStruct.AccessPermission = MPU_REGION_FULL_ACCESS;
     MPU_InitStruct.IsBufferable = MPU_ACCESS_BUFFERABLE;
     MPU_InitStruct.IsCacheable = MPU_ACCESS_CACHEABLE;
-    MPU_InitStruct.IsShareable = MPU_ACCESS_SHAREABLE;
+    MPU_InitStruct.IsShareable = MPU_ACCESS_NOT_SHAREABLE;
     MPU_InitStruct.TypeExtField = MPU_TEX_LEVEL0;
     MPU_InitStruct.SubRegionDisable = 0x00;
     MPU_InitStruct.DisableExec = MPU_INSTRUCTION_ACCESS_DISABLE;

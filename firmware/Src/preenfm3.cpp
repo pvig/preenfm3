@@ -377,6 +377,7 @@ void HAL_SAI_TxCpltCallback(SAI_HandleTypeDef *hsai) {
         saturatedOutput |= synth.buildNewSampleBlock(&waveform1[64], &waveform2[64], &waveform3[64]);
         usbAudioPush(&waveform1[64], &waveform2[64], &waveform3[64], BLOCK_SIZE);
         mixUsbPlayback(&waveform1[64], &waveform2[64], &waveform3[64]);
+        __DSB();
         if (synthState.fullState.synthMode == SYNTH_MODE_EDIT_PFM3) {
             tft.oscilloRecord32Samples(timbreSamples);
         }
@@ -396,6 +397,7 @@ void HAL_SAI_TxHalfCpltCallback(SAI_HandleTypeDef *hsai) {
         saturatedOutput |= synth.buildNewSampleBlock(waveform1, waveform2, waveform3);
         usbAudioPush(waveform1, waveform2, waveform3, BLOCK_SIZE);
         mixUsbPlayback(waveform1, waveform2, waveform3);
+        __DSB();
         if (synthState.fullState.synthMode == SYNTH_MODE_EDIT_PFM3) {
             tft.oscilloRecord32Samples(timbreSamples);
         }

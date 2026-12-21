@@ -505,13 +505,19 @@ const float filterpoles[10][64] = {
 
 void Voice::fxAfterBlock()
 {
+    int effectType = currentTimbre->params_.effect1.type;
+    if (effectType == FILTER_OFF)
+    {
+        fxParamB1 = (float)FILTER_OFF;
+        return;
+    }
+
     float ratioTimbres = 1.0f;
     float matrixFilterFrequency = matrix.getDestination(FILTER1_PARAM1);
     float matrixFilterParam2 = matrix.getDestination(FILTER1_PARAM2);
     float matrixFilterAmp = matrix.getDestination(FILTER1_AMP);
 
     // LP Algo
-    int effectType = currentTimbre->params_.effect1.type;
     if (unlikely(fxParamB1 != (float)effectType))
     {
         v0L = v1L = v2L = v3L = v4L = v5L = v6L = v7L = v8L = v0R = v1R = v2R = v3R = v4R = v5R = v6R = v7R = v8R = 0.0f;

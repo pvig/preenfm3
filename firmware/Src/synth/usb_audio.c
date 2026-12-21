@@ -51,6 +51,7 @@ static uint64_t capPhase = 0;
 static uint64_t capBaseStep = 0;
 static int32_t capPrev[USB_AUDIO_CAP_CHANNELS];
 static uint8_t capPrimed = 0;
+static volatile uint8_t capReadPrimed = 0;
 
 /* ---- playback: host -> synth, 2-channel int32, 48 kHz ---- */
 static int32_t pbRing[USB_AUDIO_PB_RING_FRAMES * 2] RAM_D2C_SECTION_AUD;
@@ -209,6 +210,7 @@ void usbAudioReset(void) {
     capRead = 0;
     capPhase = 0;
     capPrimed = 0;
+    capReadPrimed = 0;
     for (int c = 0; c < USB_AUDIO_CAP_CHANNELS; c++) {
         capPrev[c] = 0;
     }
@@ -295,9 +297,18 @@ static inline void pack16(uint8_t* d, int32_t v) {
 void usbAudioPullPacked(uint8_t* dst, int frames) {
     uint32_t r = capRead;
     uint32_t w = capWrite;
+    uint32_t avail = (uint32_t)(w - r);
     const int stride = (audioMode == 2) ? (2 * USB_AUDIO_CAP_CHANNELS) : 6;
 
-    if ((uint32_t)(w - r) >= (uint32_t)frames) {
+    if (!capReadPrimed) {
+        if (avail < (USB_AUDIO_CAP_RING_FRAMES / 2)) {
+            memset(dst, 0, (size_t)frames * (size_t)stride);
+            return;
+        }
+        capReadPrimed = 1;
+    }
+
+    if (avail >= (uint32_t)frames) {
         for (int i = 0; i < frames; i++) {
             uint32_t idx = (r % USB_AUDIO_CAP_RING_FRAMES) * USB_AUDIO_CAP_CHANNELS;
             if (audioMode == 2) {
@@ -314,7 +325,7 @@ void usbAudioPullPacked(uint8_t* dst, int frames) {
         capRead = r;
     } else {
         memset(dst, 0, (size_t)frames * (size_t)stride);
-        capRead = w;
+        capReadPrimed = 0;
     }
 }
 

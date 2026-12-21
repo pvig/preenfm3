@@ -120,6 +120,12 @@ public:
     }
 
     void applyCurveToSegment(int segment, int segmentPos) {
+        if (segmentPos < 0 || segmentPos >= ENV_NUMBER_OF_STATES) {
+            return;
+        }
+        if (segment < 0 || segment >= CURVE_TYPE_MAX) {
+            segment = CURVE_TYPE_LIN;
+        }
         tables[segmentPos].table = allLfoTables[segment].table;
         tables[segmentPos].size  = allLfoTables[segment].size;
     }

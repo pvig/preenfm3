@@ -515,10 +515,14 @@ void PreenFMFileType::convertFlashToParams(const struct FlashSynthParams *flashM
         }
     } else {
         for (int e = 0; e < 6; e++) {
-            envCurveParam[e].attackCurve  = (float)envFlashUint8[e * 4 + 0];
-            envCurveParam[e].decayCurve   = (float)envFlashUint8[e * 4 + 1];
-            envCurveParam[e].sustainCurve = (float)envFlashUint8[e * 4 + 2];
-            envCurveParam[e].releaseCurve = (float)envFlashUint8[e * 4 + 3];
+            uint8_t c0 = envFlashUint8[e * 4 + 0];
+            uint8_t c1 = envFlashUint8[e * 4 + 1];
+            uint8_t c2 = envFlashUint8[e * 4 + 2];
+            uint8_t c3 = envFlashUint8[e * 4 + 3];
+            envCurveParam[e].attackCurve  = (float)(c0 < CURVE_TYPE_MAX ? c0 : CURVE_TYPE_LIN);
+            envCurveParam[e].decayCurve   = (float)(c1 < CURVE_TYPE_MAX ? c1 : CURVE_TYPE_EXP);
+            envCurveParam[e].sustainCurve = (float)(c2 < CURVE_TYPE_MAX ? c2 : CURVE_TYPE_LIN);
+            envCurveParam[e].releaseCurve = (float)(c3 < CURVE_TYPE_MAX ? c3 : CURVE_TYPE_EXP);
         }
     }
 
