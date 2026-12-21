@@ -176,8 +176,14 @@ SECTIONS
 
   .ram_d2b : 
   {
+    /* Bottom 32 KB (0x30020000..0x30027FFF): non-cacheable SD/FatFs DMA & CDC buffers */
     *(.ram_d2b)
+    _ram_d2b_dma_end = ABSOLUTE(.);
+    /* Top 96 KB (0x30028000..0x3003FFFF): Write-Back D-Cached CPU-only audio DSP buffers */
+    . = 0x8000;
+    *(.ram_d2b_cached)
   } >RAM_D2B :data
+  ASSERT(_ram_d2b_dma_end <= 0x30028000, ".ram_d2b non-cacheable DMA region exceeded 32 KB")
 
   .ram_d2c (NOLOAD) :
   {
