@@ -34,8 +34,8 @@ void usbInputPushFrames(const int16_t* monoFrames, uint32_t frames) {
    offset. The clamp is only reached when the ring is nearly empty, and the
    steady-state pitch correction equals the real rate difference (a few cents),
    not the clamp. */
-#define USB_AUDIO_SERVO_GAIN          8192
-#define USB_AUDIO_SERVO_CLAMP_DIV     500
+#define USB_AUDIO_SERVO_GAIN          131072
+#define USB_AUDIO_SERVO_CLAMP_DIV     200
 #define USB_AUDIO_PB_SERVO_GAIN       262144
 #define USB_AUDIO_PB_SERVO_CLAMP_DIV  100
 
