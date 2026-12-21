@@ -64,6 +64,8 @@ SynthState::SynthState() {
     fullState.midiConfigValue[MIDICONFIG_REVERB_PARAMS] = 0;
     fullState.midiConfigValue[MIDICONFIG_SEQ_MIDI_OUT] = SEQ_MIDIOUT_OFF;
     fullState.midiConfigValue[MIDICONFIG_SEQ_MIDI_MODE] = SEQ_MIDIFILT_ALL;
+    fullState.midiConfigValue[MIDICONFIG_USB_AUDIO] = 1;
+    fullState.midiConfigValue[MIDICONFIG_USB_AUDIO_OUT] = 0;
     // Init randomizer values to 1
     fullState.randomizer.Oper = 1;
     fullState.randomizer.EnvT = 1;

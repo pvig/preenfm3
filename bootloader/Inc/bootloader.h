@@ -15,14 +15,11 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-
-
-
-
 void bootloaderLoop();
 void bootloaderInit();
 void bootloaderTftTic();
-void bootloader_systick();
+void jumpToBootloader();
 uint32_t getButtonPressed();
 void mustJumpToApplication();
 void dependencyInjection();
+void autoFlashFromSD();

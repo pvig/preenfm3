@@ -16,14 +16,12 @@
  */
 
 extern "C" {
-#include "usbd_midi.h"
+#include "usb_midi.h"
 }
 
 #include "MidiDecoder.h"
 #include "RingBuffer.h"
 #include "Sequencer.h"
-
-extern USBD_HandleTypeDef hUsbDeviceFS;
 
 // Let's call it MidiOut despite USB spec
 uint8_t usbMidiOutBuff[64];
@@ -1952,8 +1950,7 @@ void MidiDecoder::sendMidiUsbOutIfBufferFull() {
 
 void MidiDecoder::sendMidiUsbOut() {
     if (usbMidiOutBuffWrt != usbMidiOutBuff && this->synthState_->fullState.midiConfigValue[MIDICONFIG_USB] == USBMIDI_IN_AND_OUT) {
-
-        USBD_LL_Transmit(&hUsbDeviceFS, MIDI_IN_EP, usbMidiOutBuff, usbMidiOutBuffWrt - usbMidiOutBuff);
+        usbMidiQueuePackets(usbMidiOutBuff, (uint32_t) (usbMidiOutBuffWrt - usbMidiOutBuff));
         // go back to begining of buffer
         usbMidiOutBuffWrt = usbMidiOutBuff;
     }

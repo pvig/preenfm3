@@ -1,7 +1,22 @@
 #!/bin/bash
 
 
-OBJCOPY_BIN="/c/ST/STM32CubeIDE_1.5.1/STM32CubeIDE/plugins/com.st.stm32cube.ide.mcu.externaltools.gnu-tools-for-stm32.7-2018-q2-update.win32_1.5.0.202011040924/tools/bin/arm-none-eabi-objcopy.exe"
+# Auto-detect arm-none-eabi-objcopy: PATH first, then /opt/st or $HOME/STM32CubeIDE
+OBJCOPY_BIN="${OBJCOPY_BIN:-$(command -v arm-none-eabi-objcopy 2>/dev/null)}"
+if [ -z "${OBJCOPY_BIN}" ] || [ ! -x "${OBJCOPY_BIN}" ]; then
+    for candidate in \
+        /opt/st/stm32cubeide*/plugins/com.st.stm32cube.ide.mcu.externaltools.gnu-tools-for-stm32*/tools/bin/arm-none-eabi-objcopy \
+        "$HOME"/STM32CubeIDE/stm32cubeide*/plugins/com.st.stm32cube.ide.mcu.externaltools.gnu-tools-for-stm32*/tools/bin/arm-none-eabi-objcopy; do
+        if [ -x "$candidate" ]; then
+            OBJCOPY_BIN="$candidate"
+            break
+        fi
+    done
+fi
+if [ -z "${OBJCOPY_BIN}" ] || [ ! -x "${OBJCOPY_BIN}" ]; then
+    echo "Error: arm-none-eabi-objcopy not found (run inside distrobox 'preenfm-dev' or add it to PATH)" >&2
+    exit 1
+fi
 
 
 FIRMWARE_DIR=../firmware
@@ -15,7 +30,7 @@ FIRMWARE_RELEASE=Release
 
 versionFile="./Inc/version.h"
 
-elfFile="${FIRMWARE_DIR}/${FIRMWARE_RELEASE}/preenfm3.elf"
+elfFile="${FIRMWARE_DIR}/${FIRMWARE_RELEASE}/firmware.elf"
 # elfBootloaderFile=${BOOTLOADER_DIR}/${BOOTLOADER_RELEASE}/preenfm3\ bootloader.elf
 
 read -r firmwareVersionLine < "${FIRMWARE_DIR}/${versionFile}"
@@ -39,10 +54,8 @@ rm -f ${buildFolder}/*
 binFirmware="p3_${firmwareVersion}.bin"
 binFirmwareWithPath="${buildFolder}/${binFirmware}"
 
-
-binBootloaderFolder=pfm3_firmware_0_109
-binBootloader=p3_boot_1_09.bin
-binBootloaderWithPath="${binBootloaderFolder}/${binBootloader}"
+binBootloader="p3_boot_${bootloaderVersion}.bin"
+binBootloaderWithPath="${buildFolder}/${binBootloader}"
 
 # binBootloader="p3_boot_${bootloaderVersion}.bin"
 # binBootloaderWithPath="${buildFolder}/${binBootloader}"
@@ -53,8 +66,10 @@ echo "Build folder         : ${buildFolder}"
 echo "Firmare file name    : ${binFirmware}"
 echo "Bootloader file name : ${binBootloaderWithPath}"
 
-${OBJCOPY_BIN} -R .ram_d2b -R .ram_d2 -R .ram_d1 -R .ram_d3 -R .instruction_ram -O binary ${elfFile} ${binFirmwareWithPath}
-cp ${binBootloaderWithPath}  ${buildFolder}
+"${OBJCOPY_BIN}" -R .ram_d2b -R .ram_d2 -R .ram_d1 -R .ram_d3 -R .instruction_ram -O binary "${elfFile}" "${binFirmwareWithPath}"
+if [ -n "${elfBootloaderFile:-}" ] && [ -f "${elfBootloaderFile}" ]; then
+    "${OBJCOPY_BIN}" -O binary "${elfBootloaderFile}" "${binBootloaderWithPath}"
+fi
 
 echo ""
 echo "bin created in ${buildFolder}"
@@ -80,6 +95,7 @@ https://github.com/Ixox/preenfm3/releases
 Xavier Hosxe
 EOF
 
-/f/dev/cygwin/bin/zip ${buildFolder}.zip ${buildFolder}/*.bin ${buildFolder}/*.cmd
+#/f/dev/cygwin/bin/zip ${buildFolder}.zip ${buildFolder}/*.bin ${buildFolder}/*.cmd
+zip "${buildFolder}.zip" "${buildFolder}"/*.bin "${buildFolder}"/*.cmd
 
 

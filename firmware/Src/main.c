@@ -20,7 +20,7 @@
 
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
-#include "usb_device.h"
+#include "usb_glue.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -112,16 +112,17 @@ int main(void)
   /* USER CODE END 1 */
 
 
+  /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
+  HAL_Init();
+
+  /* Configure MPU + enable D2SRAM3 (.ram_d2c) clock BEFORE enabling caches and FatFs! */
+  MPU_RegionConfig();
+
   /* Enable I-Cache---------------------------------------------------------*/
   SCB_EnableICache();
 
   /* Enable D-Cache---------------------------------------------------------*/
   SCB_EnableDCache();
-
-  /* MCU Configuration--------------------------------------------------------*/
-
-  /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
-  HAL_Init();
 
   /* USER CODE BEGIN Init */
 
@@ -157,11 +158,8 @@ int main(void)
   MX_SPI1_Init();
   MX_SPI2_Init();
   MX_FATFS_Init(USE_DMA_FOR_SD_ACCESS);
-  MX_USB_DEVICE_Init();
   MX_USART1_UART_Init();
   MX_TIM1_Init();
-
-  MPU_RegionConfig();
 
   // If button 1 is pressed => Midi controller mode
 //  if (isButton1Pressed()) {
@@ -181,6 +179,7 @@ int main(void)
 
   while (1)
   {
+      usbTask();
       switch (midiControllerMode) {
       case 0:
           preenfm3Loop();
@@ -760,17 +759,17 @@ void MPU_RegionConfig(void) {
 
     HAL_MPU_ConfigRegion(&MPU_InitStruct);
 
-    /* Configure the MPU attributes for RAM_D2C (SRAM3, 32 KB) */
+    /* Configure RAM_D2C (SRAM3, 32 KB) as normal, non-cacheable for SD/SPI2/FatFs DMA buffers */
     __HAL_RCC_D2SRAM3_CLK_ENABLE();
     MPU_InitStruct.Number = MPU_REGION_NUMBER5;
     MPU_InitStruct.Enable = MPU_REGION_ENABLE;
     MPU_InitStruct.BaseAddress = 0x30040000;
     MPU_InitStruct.Size = MPU_REGION_SIZE_32KB;
     MPU_InitStruct.AccessPermission = MPU_REGION_FULL_ACCESS;
-    MPU_InitStruct.IsBufferable = MPU_ACCESS_BUFFERABLE;
-    MPU_InitStruct.IsCacheable = MPU_ACCESS_CACHEABLE;
+    MPU_InitStruct.IsBufferable = MPU_ACCESS_NOT_BUFFERABLE;
+    MPU_InitStruct.IsCacheable = MPU_ACCESS_NOT_CACHEABLE;
     MPU_InitStruct.IsShareable = MPU_ACCESS_SHAREABLE;
-    MPU_InitStruct.TypeExtField = MPU_TEX_LEVEL0;
+    MPU_InitStruct.TypeExtField = MPU_TEX_LEVEL1;
     MPU_InitStruct.SubRegionDisable = 0x00;
     MPU_InitStruct.DisableExec = MPU_INSTRUCTION_ACCESS_DISABLE;
 

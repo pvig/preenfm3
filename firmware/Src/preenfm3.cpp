@@ -65,7 +65,7 @@ bool saturatedOutputDisplayed = 0;
 int ili9341NumberOfErrorsOnScreen = 0;
 int ili9341NumberOfErrors = 0;
 
-RingBuffer<uint8_t, 64> usbMidi;
+RingBuffer<uint8_t, 288> usbMidi;
 
 RAM_D2_SECTION int32_t waveform1[64 * 2];
 RAM_D2_SECTION int32_t waveform2[64 * 2];
@@ -75,6 +75,10 @@ RAM_D2_SECTION int32_t waveform3[64 * 2];
 extern "C" {
 #endif
 #include "preenfm3lib.h"
+#include "usb_glue.h"
+#include "usb_console.h"
+#include "usb_audio.h"
+#include "usb_audio_tx.h"
 
 volatile bool readyForTFT = false;
 volatile bool synthTempoClickPending = false;
@@ -101,6 +105,9 @@ void preenfm3Init() {
     ILI9341_Init();
 
     dependencyInjection();
+
+    usbConsoleInit();
+    usbInit(synthState.fullState.midiConfigValue[MIDICONFIG_USB_AUDIO]);
 
     fmDisplay3.setRefreshStatus(20);
 
@@ -293,6 +300,9 @@ void preenfm3Loop() {
 
 void preenfm3Tic() {
 
+    usbAudioPlaybackDrain();
+    usbAudioTask();
+
     if (unlikely(!readyForTFT)) {
         return;
     }
@@ -344,11 +354,29 @@ void preenfm3DecodeMidiIn() {
     }
 }
 
+static void mixUsbPlayback(int32_t *w1, int32_t *w2, int32_t *w3) {
+    int32_t pb[BLOCK_SIZE * 2];
+    usbAudioPlaybackPull(pb, BLOCK_SIZE);
+    uint8_t out = synthState.fullState.midiConfigValue[MIDICONFIG_USB_AUDIO_OUT];
+    int32_t *dst = (out == 1) ? w2 : ((out == 2) ? w3 : w1);
+    for (int i = 0; i < BLOCK_SIZE * 2; i++) {
+        int32_t v = dst[i] + pb[i];
+        if (v > 0x7FFFFF00) {
+            v = 0x7FFFFF00;
+        } else if (v < -0x7FFFFF00) {
+            v = -0x7FFFFF00;
+        }
+        dst[i] = v;
+    }
+}
+
 void HAL_SAI_TxCpltCallback(SAI_HandleTypeDef *hsai) {
     if (hsai == &hsai_BlockA1) {
         preenfm3DecodeMidiIn();
 
         saturatedOutput |= synth.buildNewSampleBlock(&waveform1[64], &waveform2[64], &waveform3[64]);
+        usbAudioPush(&waveform1[64], &waveform2[64], &waveform3[64], BLOCK_SIZE);
+        mixUsbPlayback(&waveform1[64], &waveform2[64], &waveform3[64]);
         if (synthState.fullState.synthMode == SYNTH_MODE_EDIT_PFM3) {
             tft.oscilloRecord32Samples(timbreSamples);
         }
@@ -366,6 +394,8 @@ void HAL_SAI_TxHalfCpltCallback(SAI_HandleTypeDef *hsai) {
         preenfm3DecodeMidiIn();
 
         saturatedOutput |= synth.buildNewSampleBlock(waveform1, waveform2, waveform3);
+        usbAudioPush(waveform1, waveform2, waveform3, BLOCK_SIZE);
+        mixUsbPlayback(waveform1, waveform2, waveform3);
         if (synthState.fullState.synthMode == SYNTH_MODE_EDIT_PFM3) {
             tft.oscilloRecord32Samples(timbreSamples);
         }
