@@ -31,7 +31,7 @@ struct Drum909KitSlot {
 
 static Drum909KitSlot drum909Pool[kMaxDrum909Kits] __attribute__((section(".ram_d2")));
 static Drum909Params  drum909Params[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d2")));
-static uint8_t        drum909ParamsInit[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d2")));
+static uint8_t        drum909ParamsInit[NUMBER_OF_TIMBRES]; // Zeroed in .bss on boot
 
 // Standard GM drum map (matches preenfm3 V2 Drum909Engine)
 static int gmNoteToDrum(int note) {
@@ -164,13 +164,15 @@ uint8_t drum909RenderBlock(int timbre, float *outStereo, float gain) {
 
     const float step = 44100.0f / (float) PREENFM_FREQUENCY;
     const float lastOffset = slot->phase + (float) (BLOCK_SIZE - 1) * step;
-    while ((float) (slot->ringHead - slot->ringTail) <= lastOffset + 1.0f) {
-        float tmpL[kResampleChunk];
-        float tmpR[kResampleChunk];
-        memset(tmpL, 0, sizeof(tmpL));
-        memset(tmpR, 0, sizeof(tmpR));
-        drum909_render_st(&slot->kit, tmpL, tmpR, nullptr, nullptr, kResampleChunk);
-        for (int i = 0; i < kResampleChunk; i++) {
+    int need = (int) lastOffset + 2 - (int) (slot->ringHead - slot->ringTail);
+    if (need > 0) {
+        if (need > 64) need = 64;
+        float tmpL[64];
+        float tmpR[64];
+        memset(tmpL, 0, (size_t) need * sizeof(float));
+        memset(tmpR, 0, (size_t) need * sizeof(float));
+        drum909_render_st(&slot->kit, tmpL, tmpR, nullptr, nullptr, need);
+        for (int i = 0; i < need; i++) {
             slot->ringL[slot->ringHead & kResampleMask] = tmpL[i];
             slot->ringR[slot->ringHead & kResampleMask] = tmpR[i];
             slot->ringHead++;

@@ -1,0 +1,223 @@
+/*
+ * FminiTimbre.cpp — Polyphonic FMini (Felucca-Engines Minimoog VA) adapter for preenfm3-Evo.
+ * Track DSP states live in .ram_d1 (via FminiDsp.c), voice tables in .ram_d1 (0 B DTCMRAM).
+ */
+#include "FminiTimbre.h"
+
+#include <string.h>
+#include "Common.h"
+#include "FminiDsp.h"
+#include "FminiParams.h"
+
+static constexpr int kFminiPoolVoices = 12; // Up to 12 polyphonic voices per FMini timbre
+static constexpr float kFminiOutputScale = 1.0f / 65536.0f;
+
+struct FminiVoiceMeta {
+    int8_t   note;     // 0..127 or -1 if free
+    uint8_t  playing;  // 1 if sounding
+    uint8_t  released; // 1 if in release stage
+    uint32_t age;      // monotonic counter for oldest-voice stealing
+};
+
+struct FminiTimbreState {
+    FminiParams    params;
+    FminiVoiceMeta voices[kFminiPoolVoices];
+    uint32_t       ageCounter;
+};
+
+static FminiTimbreState fminiState[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d1")));
+static uint8_t          fminiInitialized = 0u; // Zeroed in .bss on boot
+
+static void initDefaultParams(FminiParams &p) {
+    p.wave  = 0;   // Saw
+    p.dtn   = 18;  // Warm detune
+    p.mix   = 64;  // Balanced dual osc
+    p.nois  = 0;
+    p.cut   = 76;
+    p.res   = 32;
+    p.drv   = 24;
+    p.ktr   = 48;
+    p.ftype = 0;   // LP
+    p.fenv  = 36;  // Classic punchy filter env
+    p.atk   = 4;
+    p.dec   = 48;
+    p.sus   = 72;
+    p.rel   = 32;
+}
+
+void fminiInit() {
+    if (fminiInitialized) return;
+    memset(fminiState, 0, sizeof(fminiState));
+    for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+        initDefaultParams(fminiState[t].params);
+        for (int v = 0; v < kFminiPoolVoices; ++v) {
+            fminiState[t].voices[v].note = -1;
+        }
+        struct track *tr = fminiTrack(t);
+        memset(tr, 0, sizeof(int16_t) * 11); // safe init before setParams
+        fminiSetParams(tr, (const int16_t *) &fminiState[t].params);
+    }
+    fminiInitialized = 1u;
+}
+
+void fminiReset(int timbre) {
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES) return;
+    if (!fminiInitialized) fminiInit();
+    struct track *tr = fminiTrack(timbre);
+    for (int v = 0; v < kFminiPoolVoices; ++v) {
+        fminiKillVoice(tr, v);
+        fminiState[timbre].voices[v].note = -1;
+        fminiState[timbre].voices[v].playing = 0u;
+        fminiState[timbre].voices[v].released = 0u;
+        fminiState[timbre].voices[v].age = 0u;
+    }
+    fminiSetParams(tr, (const int16_t *) &fminiState[timbre].params);
+}
+
+void fminiAllNotesOff(int timbre) {
+    if (!fminiInitialized || timbre < 0 || timbre >= NUMBER_OF_TIMBRES) return;
+    struct track *tr = fminiTrack(timbre);
+    for (int v = 0; v < kFminiPoolVoices; ++v) {
+        if (fminiState[timbre].voices[v].playing) {
+            fminiNoteOff(tr, v);
+            fminiState[timbre].voices[v].released = 1u;
+        }
+    }
+}
+
+void fminiNoteOn(int timbre, uint8_t note, uint8_t velocity, uint8_t maxVoices) {
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || velocity == 0u || maxVoices == 0u) return;
+    if (!fminiInitialized) fminiInit();
+
+    int limit = (int) maxVoices;
+    if (limit > kFminiPoolVoices) limit = kFminiPoolVoices;
+
+    FminiTimbreState &st = fminiState[timbre];
+    int8_t key = (int8_t) (note & 0x7Fu);
+
+    // 1. Reuse voice already playing this exact note
+    int pick = -1;
+    for (int v = 0; v < limit; ++v) {
+        if (st.voices[v].playing && st.voices[v].note == key) {
+            pick = v;
+            break;
+        }
+    }
+    // 2. Otherwise pick first free voice
+    if (pick < 0) {
+        for (int v = 0; v < limit; ++v) {
+            if (!st.voices[v].playing) {
+                pick = v;
+                break;
+            }
+        }
+    }
+    // 3. Otherwise steal oldest released voice, or oldest active voice
+    if (pick < 0) {
+        uint32_t bestAge = 0xFFFFFFFFu;
+        for (int v = 0; v < limit; ++v) {
+            if (st.voices[v].released && st.voices[v].age < bestAge) {
+                bestAge = st.voices[v].age;
+                pick = v;
+            }
+        }
+        if (pick < 0) {
+            bestAge = 0xFFFFFFFFu;
+            for (int v = 0; v < limit; ++v) {
+                if (st.voices[v].age < bestAge) {
+                    bestAge = st.voices[v].age;
+                    pick = v;
+                }
+            }
+        }
+    }
+    if (pick < 0) pick = 0;
+
+    st.voices[pick].note = key;
+    st.voices[pick].playing = 1u;
+    st.voices[pick].released = 0u;
+    st.voices[pick].age = ++st.ageCounter;
+
+    fminiNoteOn(fminiTrack(timbre), pick, (int) key, (int) (velocity & 0x7Fu));
+}
+
+void fminiNoteOff(int timbre, uint8_t note) {
+    if (!fminiInitialized || timbre < 0 || timbre >= NUMBER_OF_TIMBRES) return;
+    FminiTimbreState &st = fminiState[timbre];
+    int8_t key = (int8_t) (note & 0x7Fu);
+    struct track *tr = fminiTrack(timbre);
+    for (int v = 0; v < kFminiPoolVoices; ++v) {
+        if (st.voices[v].playing && !st.voices[v].released && st.voices[v].note == key) {
+            fminiNoteOff(tr, v);
+            st.voices[v].released = 1u;
+        }
+    }
+}
+
+uint8_t fminiRenderBlock(int timbre, float *outStereo, float volumeGain) {
+    memset(outStereo, 0, sizeof(float) * BLOCK_SIZE * 2);
+    if (!fminiInitialized || timbre < 0 || timbre >= NUMBER_OF_TIMBRES) {
+        return 0u;
+    }
+
+    FminiTimbreState &st = fminiState[timbre];
+    struct track *tr = fminiTrack(timbre);
+    int32_t vBuf[BLOCK_SIZE];
+    uint8_t activeCount = 0u;
+    // Scale int32 voice output to match FM/303 headroom
+    const float scale = kFminiOutputScale * volumeGain * 2.2f;
+
+    for (int v = 0; v < kFminiPoolVoices; ++v) {
+        if (!st.voices[v].playing) continue;
+        int alive = fminiRenderVoice(tr, v, vBuf, BLOCK_SIZE);
+        float *out = outStereo;
+        for (int i = 0; i < BLOCK_SIZE; ++i) {
+            float smp = (float) vBuf[i] * scale;
+            *out++ += smp;
+            *out++ += smp;
+        }
+        if (alive) {
+            activeCount++;
+        } else {
+            st.voices[v].playing = 0u;
+            st.voices[v].released = 0u;
+            st.voices[v].note = -1;
+        }
+    }
+    return activeCount;
+}
+
+int16_t fminiGetParam(int timbre, int paramId) {
+    if (!fminiInitialized) fminiInit();
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || paramId < 0 || paramId >= FMINI_P_COUNT) {
+        return 0;
+    }
+    return ((const int16_t *) &fminiState[timbre].params)[paramId];
+}
+
+void fminiSetParam(int timbre, int paramId, int16_t value) {
+    if (!fminiInitialized) fminiInit();
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || paramId < 0 || paramId >= FMINI_P_COUNT) {
+        return;
+    }
+    ((int16_t *) &fminiState[timbre].params)[paramId] = value;
+    fminiSetParams(fminiTrack(timbre), (const int16_t *) &fminiState[timbre].params);
+}
+
+bool fminiHandleMidiCC(int timbre, uint8_t cc, uint8_t ccValue) {
+    int paramId;
+    int16_t val = (int16_t) (ccValue & 0x7Fu);
+    switch (cc) {
+    case 74: paramId = FMINI_P_CUT;  break;
+    case 71: paramId = FMINI_P_RES;  break;
+    case 73: paramId = FMINI_P_ATK;  break;
+    case 75: paramId = FMINI_P_DEC;  break;
+    case 72: paramId = FMINI_P_REL;  break;
+    case 12: paramId = FMINI_P_DRV;  break;
+    case 70: paramId = FMINI_P_FENV; val = (int16_t) (val - 64); break;
+    default:
+        return false;
+    }
+    fminiSetParam(timbre, paramId, val);
+    return true;
+}

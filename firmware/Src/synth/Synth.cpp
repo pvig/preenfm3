@@ -24,6 +24,7 @@
 #include "Synth.h"
 #include "Drum909Timbre.h"
 #include "Tb303Timbre.h"
+#include "FminiTimbre.h"
 #include "Menu.h"
 #include "Sequencer.h"
 #include "MidiDecoder.h"
@@ -206,9 +207,12 @@ void Synth::noteOffFromSequencer(uint8_t timbre, int16_t note) {
 }
 
 void Synth::ccFromSequencer(uint8_t timbre, uint8_t cc, uint8_t value) {
-    if (timbre < NUMBER_OF_TIMBRES && synthState_ != 0
-        && synthState_->mixerState.instrumentState_[timbre].engineType == TIMBRE_ENGINE_303) {
-        if (tb303HandleMidiCC(timbre, cc, value)) {
+    if (timbre < NUMBER_OF_TIMBRES && synthState_ != 0) {
+        uint8_t eng = synthState_->mixerState.instrumentState_[timbre].engineType;
+        if (eng == TIMBRE_ENGINE_303 && tb303HandleMidiCC(timbre, cc, value)) {
+            return;
+        }
+        if (eng == TIMBRE_ENGINE_FMINI && fminiHandleMidiCC(timbre, cc, value)) {
             return;
         }
     }
@@ -327,6 +331,7 @@ void Synth::allNoteOffQuick(int timbre) {
     timbres_[timbre].held_note_stack_.Clear();
     timbres_[timbre].voice_allocator_.Clear();
     tb303AllNotesOff(timbre);
+    fminiAllNotesOff(timbre);
     int numberOfVoices = this->synthState_->mixerState.instrumentState_[timbre].numberOfVoices;
     for (int k = 0; k < numberOfVoices; k++) {
         // voice number k of timbre
@@ -347,6 +352,7 @@ void Synth::allNoteOff(int timbre) {
     timbres_[timbre].held_note_stack_.Clear();
     timbres_[timbre].voice_allocator_.ClearNotes();
     tb303AllNotesOff(timbre);
+    fminiAllNotesOff(timbre);
     int numberOfVoices = this->synthState_->mixerState.instrumentState_[timbre].numberOfVoices;
     for (int k = 0; k < numberOfVoices; k++) {
         // voice number k of timbre
@@ -362,6 +368,7 @@ void Synth::allSoundOff(int timbre) {
     timbres_[timbre].held_note_stack_.Clear();
     timbres_[timbre].voice_allocator_.Clear();
     tb303AllNotesOff(timbre);
+    fminiAllNotesOff(timbre);
     int numberOfVoices = this->synthState_->mixerState.instrumentState_[timbre].numberOfVoices;
     for (int k = 0; k < numberOfVoices; k++) {
         // voice number k of timbre
@@ -376,6 +383,7 @@ void Synth::allSoundOff() {
         timbres_[t].held_note_stack_.Clear();
         timbres_[t].voice_allocator_.Clear();
         tb303AllNotesOff(t);
+        fminiAllNotesOff(t);
     }
     for (int k = 0; k < MAX_NUMBER_OF_VOICES; k++) {
         voices_[k].killNow();
@@ -470,7 +478,7 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
         // timbres_[t].cleanNextBlock();
         if (likely(this->synthState_->mixerState.instrumentState_[t].numberOfVoices > 0)) {
             uint8_t eng = this->synthState_->mixerState.instrumentState_[t].engineType;
-            if (eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303) {
+            if (eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303 || eng == TIMBRE_ENGINE_FMINI) {
                 timbres_[t].updateArpegiatorInternalClock();
                 continue;
             }
@@ -533,6 +541,8 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
             numberOfPlayingVoices_ += timbres_[timbre].renderDrum909Block(smoothVolume_[timbre] * 0.2f);
         } else if (eng == TIMBRE_ENGINE_303) {
             numberOfPlayingVoices_ += timbres_[timbre].renderTb303Block(smoothVolume_[timbre] * 0.2f);
+        } else if (eng == TIMBRE_ENGINE_FMINI) {
+            numberOfPlayingVoices_ += timbres_[timbre].renderFminiBlock(smoothVolume_[timbre] * 0.2f);
         } else {
             timbres_[timbre].voicesToTimbre(smoothVolume_[timbre] * .2f);
         }
@@ -759,6 +769,8 @@ void Synth::afterNewMixerLoad() {
             drum909Reset(timbre);
         } else if (eng == TIMBRE_ENGINE_303) {
             tb303Reset(timbre);
+        } else if (eng == TIMBRE_ENGINE_FMINI) {
+            fminiReset(timbre);
         }
     }
 
@@ -944,10 +956,13 @@ void Synth::newMixerValue(uint8_t valueType, uint8_t timbre, float oldValue, flo
         case MIXER_VALUE_ENGINE:
             allNoteOffQuick(timbre);
             tb303AllNotesOff(timbre);
+    fminiAllNotesOff(timbre);
             if ((int) newValue == TIMBRE_ENGINE_909) {
                 drum909Reset(timbre);
             } else if ((int) newValue == TIMBRE_ENGINE_303) {
                 tb303Reset(timbre);
+            } else if ((int) newValue == TIMBRE_ENGINE_FMINI) {
+                fminiReset(timbre);
             }
             break;
         case MIXER_VALUE_NUMBER_OF_VOICES:

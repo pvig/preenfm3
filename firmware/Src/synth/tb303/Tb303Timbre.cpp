@@ -104,7 +104,9 @@ static void applyParamToSlot(Tb303Slot &slot, const Tb303Params &p, int paramId)
         slot.engine.setAccent(linToLin(clamp01(p.accent), 0.0, 1.0, 0.0, 100.0));
         break;
     case TB303_VOLUME:
-        slot.engine.setVolume(linToLin(clamp01(p.volume), 0.0, 1.0, -60.0, 0.0));
+        // Keep Open303 internal output at nominal 0 dB so Drive tone is independent of Volume;
+        // post-drive audio-taper Volume is applied in tb303RenderBlock().
+        slot.engine.setVolume(0.0);
         break;
     case TB303_WAVEFORM:
         slot.engine.setWaveform(p.waveform >= 0.5f ? 1.0 : 0.0);
@@ -257,12 +259,15 @@ uint8_t tb303RenderBlock(int timbre, float *outStereo, float volumeGain) {
         slot.drive.process(buf, BLOCK_SIZE, p.drive, p.driveMix);
     }
 
-    // Match FM/909 headroom (Open303 peak is ~1.0, FM voice scale is volumeGain = volume * 0.2f * ~3)
-    const float gain = volumeGain * 2.5f;
+    // Post-drive audio-taper (quadratic) master volume so 0..100 feels progressive and
+    // doesn't alter Drive saturation; 1.35x matches FM/909/FMini headroom cleanly.
+    const float v = clamp01(p.volume);
+    const float volCurve = v * v;
+    const float gain = volumeGain * 1.35f * volCurve;
     for (int i = 0; i < BLOCK_SIZE; ++i) {
-        float v = buf[i] * gain;
-        *outStereo++ = v;
-        *outStereo++ = v;
+        float sOut = buf[i] * gain;
+        *outStereo++ = sOut;
+        *outStereo++ = sOut;
     }
 
     if (slot.engine.isIdle() && peak <= 1e-5f) {

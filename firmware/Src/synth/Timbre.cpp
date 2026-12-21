@@ -22,6 +22,7 @@
 #include "Voice.h"
 #include "Drum909Timbre.h"
 #include "Tb303Timbre.h"
+#include "FminiTimbre.h"
 
 #define INV127 .00787401574803149606f
 #define INV16 .0625
@@ -356,7 +357,7 @@ void Timbre::initVoicePointer(int n, Voice *voice) {
 
 void Timbre::noteOn(char note, char velocity) {
     uint8_t eng = mixerState_->instrumentState_[timbreNumber_].engineType;
-    if (unlikely(eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303)) {
+    if (unlikely(eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303 || eng == TIMBRE_ENGINE_FMINI)) {
         if (params_.engineArp1.clock) {
             arpeggiatorNoteOn(note, velocity);
         } else {
@@ -381,7 +382,7 @@ void Timbre::noteOn(char note, char velocity) {
 
 void Timbre::noteOff(char note) {
     uint8_t eng = mixerState_->instrumentState_[timbreNumber_].engineType;
-    if (unlikely(eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303)) {
+    if (unlikely(eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303 || eng == TIMBRE_ENGINE_FMINI)) {
         if (params_.engineArp1.clock) {
             arpeggiatorNoteOff(note);
         } else {
@@ -442,6 +443,12 @@ void Timbre::preenNoteOn(char note, char velocity, bool restored) {
     if (unlikely(eng == TIMBRE_ENGINE_303)) {
         if (numberOfVoices_ > 0) {
             tb303NoteOn(timbreNumber_, (uint8_t) (note & 0x7f), (uint8_t) velocity);
+        }
+        return;
+    }
+    if (unlikely(eng == TIMBRE_ENGINE_FMINI)) {
+        if (numberOfVoices_ > 0) {
+            fminiNoteOn(timbreNumber_, (uint8_t) (note & 0x7f), (uint8_t) velocity, (uint8_t) numberOfVoices_);
         }
         return;
     }
@@ -552,6 +559,10 @@ void Timbre::preenNoteOff(char note, bool restoreNotes) {
     }
     if (unlikely(eng == TIMBRE_ENGINE_303)) {
         tb303NoteOff(timbreNumber_, (uint8_t) (note & 0x7f));
+        return;
+    }
+    if (unlikely(eng == TIMBRE_ENGINE_FMINI)) {
+        fminiNoteOff(timbreNumber_, (uint8_t) (note & 0x7f));
         return;
     }
     if (unlikely(numberOfVoices_ == 0)) {
@@ -914,6 +925,18 @@ uint8_t Timbre::renderTb303Block(float volumeGain) {
         return active;
     }
     return tb303RenderBlock(timbreNumber_, sampleBlock_, volumeGain);
+}
+
+uint8_t Timbre::renderFminiBlock(float volumeGain) {
+    if (params_.effect1.type != FILTER_OFF && numberOfVoices_ > 0 && voiceNumber_[0] >= 0) {
+        Voice *v0 = voices_[voiceNumber_[0]];
+        float *vBuf = v0->getSampleBlock();
+        uint8_t active = fminiRenderBlock(timbreNumber_, vBuf, volumeGain);
+        v0->fxAfterBlock();
+        memcpy(sampleBlock_, vBuf, sizeof(float) * BLOCK_SIZE * 2);
+        return active;
+    }
+    return fminiRenderBlock(timbreNumber_, sampleBlock_, volumeGain);
 }
 
 void Timbre::voicesToTimbre(float volumeGain) {

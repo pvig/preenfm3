@@ -2396,9 +2396,11 @@ void seqGenActionGen(Sequencer *seq) {
             ? (uint8_t) (1u + seqGenRandRange(3u)) : (uint8_t) CP_CLOSE;
         seqGen.activePolyMode = POLY_STANDARD;
         applyMusicalClockDiv(seq, t, seqGen.trackStyle, false);
-        uint8_t genScale = (scaleType == 0u) ? (uint8_t) ((seqGen.trackStyle == SEQ_GEN_STYLE_AIRY) ? SC_PMAJ : SC_DOR) : scaleType;
-        uint16_t cycleReal = (uint16_t) seq->getNoteSteps(t) * (uint16_t) seq->getNoteClockDiv(t);
-        buildHarmonicGrid(seq, root, genScale, seqGen.activeHarmEngine, seqGen.spice, cycleReal);
+        if (!seq->isTimbreDrum909(t) && seqGen.trackStyle != SEQ_GEN_STYLE_PERC && seq->getHarmonicGrid().valid == 0u) {
+            uint8_t genScale = (scaleType == 0u) ? (uint8_t) ((seqGen.trackStyle == SEQ_GEN_STYLE_AIRY) ? SC_PMAJ : SC_DOR) : scaleType;
+            uint16_t cycleReal = (uint16_t) seq->getNoteSteps(t) * (uint16_t) seq->getNoteClockDiv(t);
+            buildHarmonicGrid(seq, root, genScale, seqGen.activeHarmEngine, seqGen.spice, cycleReal);
+        }
         generateSingleTrack(seq, t, seqGen.trackStyle, seqGen.density, seqGen.spice);
         saveAnchorTrack(seq, t);
         static const char* const harmLabels[5] = { "Markov", "Tonnetz", "Quartal", "Jazz", "Messiaen" };

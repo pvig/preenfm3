@@ -58,6 +58,7 @@ public:
     void voicesToTimbre(float volumeGain);
     uint8_t renderDrum909Block(float volumeGain);
     uint8_t renderTb303Block(float volumeGain);
+    uint8_t renderFminiBlock(float volumeGain);
     void gateFx();
     void afterNewParamsLoad();
     void setNewValue(int index, struct ParameterDisplay *param, float newValue);
