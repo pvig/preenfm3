@@ -137,14 +137,66 @@ add_custom_command(
 add_custom_target(drum909_generated DEPENDS "${DRUM909_GEN_SAMPLES}" "${DRUM909_GEN_TABLES}")
 
 # ---------------------------------------------------------------------------
+# TB-303 (Open303 + Devilfish + RAT) band-limited wavetables (Flash .rodata)
+# ---------------------------------------------------------------------------
+set(TB303_DIR        "${FW_DIR}/Src/synth/tb303")
+set(TB303_GEN_DIR    "${CMAKE_BINARY_DIR}/generated/tb303")
+set(TB303_WAVETABLES "${TB303_GEN_DIR}/tb303_wavetables.h")
+set(TB303_GENERATOR  "${TB303_GEN_DIR}/gen_wavetables")
+
+find_program(TB303_HOST_CXX NAMES c++ g++ clang++ REQUIRED)
+add_custom_command(
+    OUTPUT "${TB303_WAVETABLES}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${TB303_GEN_DIR}"
+    COMMAND ${TB303_HOST_CXX} -std=c++11 -O2 -I${TB303_DIR}/open303
+            "${TB303_DIR}/tools/gen_wavetables.cpp"
+            "${TB303_DIR}/open303/rosic_MipMappedWaveTable.cpp"
+            "${TB303_DIR}/open303/rosic_FourierTransformerRadix2.cpp"
+            "${TB303_DIR}/open303/rosic_Complex.cpp"
+            "${TB303_DIR}/open303/rosic_RealFunctions.cpp"
+            "${TB303_DIR}/open303/rosic_NumberManipulations.cpp"
+            "${TB303_DIR}/open303/rosic_FunctionTemplates.cpp"
+            "${TB303_DIR}/open303/GlobalFunctions.cpp"
+            -o "${TB303_GENERATOR}"
+    COMMAND "${TB303_GENERATOR}" "${TB303_WAVETABLES}"
+    DEPENDS
+        "${TB303_DIR}/tools/gen_wavetables.cpp"
+        "${TB303_DIR}/open303/rosic_MipMappedWaveTable.cpp"
+        "${TB303_DIR}/open303/rosic_MipMappedWaveTable.h"
+        "${TB303_DIR}/open303/rosic_FourierTransformerRadix2.cpp"
+    COMMENT "Generating TB-303 band-limited wavetables"
+    VERBATIM
+)
+add_custom_target(tb303_generated DEPENDS "${TB303_WAVETABLES}")
+
+# ---------------------------------------------------------------------------
+# FMini (Felucca-Engines Minimoog VA) generated lookup tables (Flash .rodata)
+# ---------------------------------------------------------------------------
+set(FMINI_DIR     "${FW_DIR}/Src/synth/fmini")
+set(FMINI_GEN_DIR "${CMAKE_BINARY_DIR}/generated/fmini")
+set(FMINI_TABLES  "${FMINI_GEN_DIR}/fe_tables.h")
+
+add_custom_command(
+    OUTPUT "${FMINI_TABLES}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${FMINI_GEN_DIR}"
+    COMMAND ${Python3_EXECUTABLE} "${FMINI_DIR}/tools/gen_engine_tables.py" --fs 47916 "${FMINI_TABLES}"
+    DEPENDS "${FMINI_DIR}/tools/gen_engine_tables.py"
+    COMMENT "Generating FMini engine tables (47916 Hz)"
+    VERBATIM
+)
+add_custom_target(fmini_generated DEPENDS "${FMINI_TABLES}")
+
+# ---------------------------------------------------------------------------
 # Firmware target (preenfm3-Evo)
 # ---------------------------------------------------------------------------
 file(GLOB_RECURSE FW_SRC_FILES CONFIGURE_DEPENDS
     "${FW_DIR}/Src/*.c"
     "${FW_DIR}/Src/*.cpp"
 )
-# Exclude files duplicated in lib/Src + legacy ST USB stack (replaced by TinyUSB in Src/usb/)
+# Exclude files duplicated in lib/Src + legacy ST USB stack + TB-303 host generator/FFT files
 list(FILTER FW_SRC_FILES EXCLUDE REGEX ".*/Src/(hardware/Encoders\\.cpp|hardware/TftDisplay\\.cpp|utils/RingBuffer\\.cpp|usb_device\\.c|usbd_audio_if\\.c|usbd_conf\\.c|usbd_desc\\.c|usbd_desc_midi\\.c|usbd_midi_if\\.c)$")
+list(FILTER FW_SRC_FILES EXCLUDE REGEX ".*/Src/synth/tb303/(tools/.*|open303/(rosic_FourierTransformerRadix2\\.cpp|rosic_MipMappedWaveTable\\.cpp|rosic_Complex\\.cpp|fft4g\\.c))$")
+list(FILTER FW_SRC_FILES EXCLUDE REGEX ".*/Src/synth/fmini/(engines|tools)/.*")
 
 file(GLOB FW_HAL_FILES CONFIGURE_DEPENDS
     "${FW_DIR}/Drivers/STM32H7xx_HAL_Driver/Src/*.c"
@@ -169,6 +221,13 @@ target_include_directories(preenfm3_firmware PRIVATE
     "${FW_DIR}/Src/synth/drum909"
     "${FW_DIR}/Src/synth/drum909/9W9"
     "${DRUM909_GEN_DIR}"
+    "${FW_DIR}/Src/synth/drum606"
+    "${FW_DIR}/Src/synth/tb303"
+    "${FW_DIR}/Src/synth/tb303/open303"
+    "${TB303_GEN_DIR}"
+    "${FW_DIR}/Src/synth/fmini"
+    "${FW_DIR}/Src/synth/fmini/engines"
+    "${FMINI_GEN_DIR}"
     "${FW_DIR}/Src/utils"
     "${FW_DIR}/Drivers/STM32H7xx_HAL_Driver/Inc"
     "${FW_DIR}/Drivers/STM32H7xx_HAL_Driver/Inc/Legacy"
@@ -181,6 +240,7 @@ target_compile_definitions(preenfm3_firmware PRIVATE
     USE_HAL_DRIVER
     LQFP144
     STM32H753xx
+    TB303_STATIC_TABLES
 )
 
 target_compile_options(preenfm3_firmware PRIVATE
@@ -198,7 +258,7 @@ target_link_libraries(preenfm3_firmware PRIVATE
     tinyusb
     m
 )
-add_dependencies(preenfm3_firmware drum909_generated)
+add_dependencies(preenfm3_firmware drum909_generated tb303_generated fmini_generated)
 
 target_link_options(preenfm3_firmware PRIVATE
     -T${FW_DIR}/preenfm3_2MB.ld

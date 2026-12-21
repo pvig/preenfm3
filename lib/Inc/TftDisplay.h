@@ -135,6 +135,8 @@ public:
     void init(TftAlgo* tftAlgo);
 
     void tic(bool checkDisplayPower);
+    void ticTimer(bool checkDisplayPower);
+    void processActions();
     virtual void additionalActions() {};
 
     bool pushToTft();
@@ -202,6 +204,9 @@ public:
     int getNumberOfPendingActions() {
         return tftActions.getCount();
     }
+    bool isBusy() const {
+        return pushToTftInProgress || currentAction.actionType != 0 || anyDirty();
+    }
 
     void printValueWithSpace(int value);
     void printFloatWithSpace(float value);
@@ -259,17 +264,27 @@ private:
     uint16_t *bgColorChar[NUMBER_OF_TFT_COLORS];
     uint16_t *bgAlgo;
 
-    // TFT refresh
+    // TFT refresh (V2 per-row dirty bitmap: 320 rows = 10 x uint32_t)
+    static constexpr uint16_t TFT_WIDTH_PX = 240;
+    static constexpr uint16_t TFT_HEIGHT_PX = 320;
+    static constexpr uint16_t TFT_DIRTY_WORDS = 10;
+    static constexpr uint16_t TFT_MAX_BAND_HEIGHT = 128; // 128 * 240 * 2 = 61,440 B (< 65535 SPI DMA limit)
+
+    void markRows(uint16_t y0, uint16_t y1);
+    void clearRows(uint16_t y0, uint16_t y1);
+    void markAllDirty();
+    bool anyDirty() const;
+    bool findNextDirtyRun(uint16_t startRow, uint16_t &y0, uint16_t &y1) const;
+
     bool tftRefreshing;
-    uint16_t areaHeight[TFT_NUMBER_OF_PARTS];
-    uint16_t areaY[TFT_NUMBER_OF_PARTS];
+    bool checkDisplayPowerPending_;
 
     bool flatOscilloAlreadyDisplayed;
     bool bHasJustBeenCleared;
 
-    bool pushToTftInProgress;
-    uint32_t tftDirtyBits;
-    uint8_t part;
+    volatile bool pushToTftInProgress;
+    uint32_t dirtyRows[TFT_DIRTY_WORDS];
+    uint16_t nextDirtyRow;
 
     // 3 bytes to deal with power status
     uint8_t status_[4];

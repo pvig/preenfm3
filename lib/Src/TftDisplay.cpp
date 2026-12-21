@@ -69,27 +69,8 @@ uint16_t convertTo565(uint32_t x) {
 TftDisplay::TftDisplay() {
     pushToTftInProgress = false;
 
-    tftDirtyBits = TFT_PART_ALL_BITS;
-
-    areaY[TFT_PART_HEADER] = 0;
-    areaHeight[TFT_PART_HEADER] = 40;
-
-    areaY[TFT_PART_VALUES] = 40;
-    areaHeight[TFT_PART_VALUES] = 40;
-    areaY[TFT_PART_VALUES2] = 80;
-    areaHeight[TFT_PART_VALUES2] = 40;
-    areaY[TFT_PART_VALUES3] = 120;
-    areaHeight[TFT_PART_VALUES3] = 40;
-
-    areaY[TFT_PART_OSCILLO] = 160;
-    areaHeight[TFT_PART_OSCILLO] = 40;
-    areaY[TFT_PART_OSCILLO2] = 200;
-    areaHeight[TFT_PART_OSCILLO2] = 40;
-    areaY[TFT_PART_OSCILLO3] = 240;
-    areaHeight[TFT_PART_OSCILLO3] = 30;
-
-    areaY[TFT_PART_BUTTONS] = 270;
-    areaHeight[TFT_PART_BUTTONS] = 50;
+    nextDirtyRow = 0;
+    markAllDirty();
 
     currentAction.actionType = 0;
     lastOscilloSaturateTic = 0;
@@ -132,13 +113,14 @@ TftDisplay::TftDisplay() {
     charColor = COLOR_GREEN;
     charBackgroundColor = COLOR_BLACK;
     tftRefreshing = true;
+    checkDisplayPowerPending_ = false;
     fgAlgoDirty = true;
     flatOscilloAlreadyDisplayed = true;
     tftPushMillis = 0;
     tftGetStatusMillis = 0;
-    part = 0;
     olscilloYScale = 1.0f;
     tftMustBeReset_ = false;
+    waitCycle_ = 0;
 }
 
 TftDisplay::~TftDisplay() {
@@ -276,82 +258,164 @@ void TftDisplay::reset() {
 
 
 
-void TftDisplay::setDirtyArea(uint16_t y, uint16_t height) {
-
-    uint16_t yBottom = y + height;
-
-    if (unlikely(y < 40)) {
-        tftDirtyBits |= 0b00000001;
+void TftDisplay::markRows(uint16_t y0, uint16_t y1) {
+    if (y0 >= TFT_HEIGHT_PX || y1 <= y0) {
+        return;
     }
-
-    if (unlikely(y < 80 && yBottom >= 40)) {
-        tftDirtyBits |= 0b00000010;
+    if (y1 > TFT_HEIGHT_PX) {
+        y1 = TFT_HEIGHT_PX;
     }
-
-    if (unlikely(y < 120 && yBottom >= 80)) {
-        tftDirtyBits |= 0b00000100;
-    }
-
-    if (unlikely(y < 160 && yBottom >= 120)) {
-        tftDirtyBits |= 0b00001000;
-    }
-
-    if (unlikely(y < 200 && yBottom >= 160)) {
-        tftDirtyBits |= 0b00010000;
-    }
-
-    if (unlikely(y < 240 && yBottom >= 200)) {
-        tftDirtyBits |= 0b00100000;
-    }
-
-    if (unlikely(y < 270 && yBottom >= 230)) {
-        tftDirtyBits |= 0b01000000;
-    }
-
-    if (unlikely(yBottom >= 270)) {
-        tftDirtyBits |= 0b10000000;
+    uint16_t firstWord = y0 >> 5;
+    uint16_t lastWord = (y1 - 1) >> 5;
+    uint32_t firstMask = 0xFFFFFFFFUL << (y0 & 31);
+    uint32_t lastMask = 0xFFFFFFFFUL >> (31 - ((y1 - 1) & 31));
+    if (firstWord == lastWord) {
+        dirtyRows[firstWord] |= (firstMask & lastMask);
+    } else {
+        dirtyRows[firstWord] |= firstMask;
+        for (uint16_t w = firstWord + 1; w < lastWord; ++w) {
+            dirtyRows[w] = 0xFFFFFFFFUL;
+        }
+        dirtyRows[lastWord] |= lastMask;
     }
 }
 
+void TftDisplay::clearRows(uint16_t y0, uint16_t y1) {
+    if (y0 >= TFT_HEIGHT_PX || y1 <= y0) {
+        return;
+    }
+    if (y1 > TFT_HEIGHT_PX) {
+        y1 = TFT_HEIGHT_PX;
+    }
+    uint16_t firstWord = y0 >> 5;
+    uint16_t lastWord = (y1 - 1) >> 5;
+    uint32_t firstMask = 0xFFFFFFFFUL << (y0 & 31);
+    uint32_t lastMask = 0xFFFFFFFFUL >> (31 - ((y1 - 1) & 31));
+    if (firstWord == lastWord) {
+        dirtyRows[firstWord] &= ~(firstMask & lastMask);
+    } else {
+        dirtyRows[firstWord] &= ~firstMask;
+        for (uint16_t w = firstWord + 1; w < lastWord; ++w) {
+            dirtyRows[w] = 0;
+        }
+        dirtyRows[lastWord] &= ~lastMask;
+    }
+}
 
+void TftDisplay::markAllDirty() {
+    for (uint16_t w = 0; w < TFT_DIRTY_WORDS; ++w) {
+        dirtyRows[w] = 0xFFFFFFFFUL;
+    }
+}
+
+bool TftDisplay::anyDirty() const {
+    uint32_t acc = 0;
+    for (uint16_t w = 0; w < TFT_DIRTY_WORDS; ++w) {
+        acc |= dirtyRows[w];
+    }
+    return acc != 0;
+}
+
+bool TftDisplay::findNextDirtyRun(uint16_t startRow, uint16_t &y0, uint16_t &y1) const {
+    if (startRow >= TFT_HEIGHT_PX) {
+        startRow = 0;
+    }
+
+    int found = -1;
+    // Scan from startRow to TFT_HEIGHT_PX - 1, then wrap 0 .. startRow - 1
+    for (int pass = 0; pass < 2 && found < 0; ++pass) {
+        uint16_t rBegin = (pass == 0) ? startRow : 0;
+        uint16_t rEnd = (pass == 0) ? TFT_HEIGHT_PX : startRow;
+        if (rBegin >= rEnd) {
+            continue;
+        }
+        uint16_t wBegin = rBegin >> 5;
+        uint16_t wEnd = (rEnd - 1) >> 5;
+        for (uint16_t w = wBegin; w <= wEnd; ++w) {
+            uint32_t word = dirtyRows[w];
+            if (w == wBegin) {
+                word &= (0xFFFFFFFFUL << (rBegin & 31));
+            }
+            if (w == wEnd) {
+                word &= (0xFFFFFFFFUL >> (31 - ((rEnd - 1) & 31)));
+            }
+            if (word != 0) {
+                found = (int) (w << 5) + __builtin_ctz(word);
+                break;
+            }
+        }
+    }
+
+    if (found < 0) {
+        return false;
+    }
+
+    y0 = (uint16_t) found;
+    uint16_t maxEnd = y0 + TFT_MAX_BAND_HEIGHT;
+    if (maxEnd > TFT_HEIGHT_PX) {
+        maxEnd = TFT_HEIGHT_PX;
+    }
+
+    uint16_t row = y0 + 1;
+    while (row < maxEnd && ((dirtyRows[row >> 5] & (1UL << (row & 31))) != 0)) {
+        ++row;
+    }
+    y1 = row;
+    return true;
+}
+
+void TftDisplay::setDirtyArea(uint16_t y, uint16_t height) {
+    if (height == 0) {
+        return;
+    }
+    markRows(y, y + height);
+}
+
+void TftDisplay::ticTimer(bool checkDisplayPower) {
+    if (checkDisplayPower && (HAL_GetTick() - tftGetStatusMillis) > 500) {
+        checkDisplayPowerPending_ = true;
+    }
+}
 
 void TftDisplay::tic(bool checkDisplayPower) {
+    ticTimer(checkDisplayPower);
+    processActions();
+}
+
+void TftDisplay::processActions() {
 
     uint32_t offset;
     uint32_t currentMillis = HAL_GetTick();
 
-    if (unlikely((currentMillis - tftPushMillis) > 20)) {
-
-        // Only if previous DMA pushed is finished
-        if (checkDisplayPower && (currentMillis - tftGetStatusMillis) > 500) {
+    if (unlikely(checkDisplayPowerPending_ && !pushToTftInProgress)) {
+        checkDisplayPowerPending_ = false;
+        status_[1] = 1;
+        if (ILI9341_ReadPowerMode(status_) != HAL_OK) {
             status_[1] = 1;
-            if (ILI9341_ReadPowerMode(status_) != HAL_OK) {
-                status_[1] = 1;
-            }
-            // Try to detect when TFT is BLANK
-            if (status_[1] != 222 && status_[1] != 156) {
-                if(status_[3] == status_[1]) {
-                    clearActions();
-                    tftMustBeReset_ = true;
-                }
-            }
-            // status_2 allows to make sure we got 2 wrong number in a row
-            status_[3] = status_[1];
-            tftGetStatusMillis = currentMillis;
-            return;
         }
+        // Try to detect when TFT is BLANK
+        if (status_[1] != 222 && status_[1] != 156) {
+            if (status_[3] == status_[1]) {
+                clearActions();
+                tftMustBeReset_ = true;
+            }
+        }
+        // status_[3] allows to make sure we got 2 wrong numbers in a row
+        status_[3] = status_[1];
+        tftGetStatusMillis = currentMillis;
+        return;
+    }
 
+    // Immediately chain next dirty row run as soon as SPI DMA & DMA2D are idle (no 20ms throttle)
+    if (!pushToTftInProgress && tftRefreshing && anyDirty() && PFM_IS_DMA2D_READY()) {
         if (pushToTft()) {
-           // a part have been pushed
-           tftPushMillis = currentMillis;
-           return;
+            return;
         }
     }
 
-
-    // Burst up to 8 tiny DMA2D blits (chars + small fillArea <= 512px) per 1ms SysTick
+    // Burst up to 16 tiny DMA2D blits (chars + small fillArea <= 512px) per main-loop pass
     uint8_t lastDmaMode = 0; // 1 = M2M_BLEND, 2 = R2M
-    for (int charBurst = 0; charBurst < 8; ++charBurst) {
+    for (int charBurst = 0; charBurst < 16; ++charBurst) {
         if (charBurst > 0) {
             int spins = 0;
             while (!PFM_IS_DMA2D_READY() && ++spins < 400) {
@@ -367,7 +431,7 @@ void TftDisplay::tic(bool checkDisplayPower) {
             currentActionStep = 0;
             if (currentAction.actionType == TFT_RESTART_REFRESH) {
                 tftRefreshing = true;
-                part = 0;
+                nextDirtyRow = 0;
                 currentAction.actionType = 0;
             } else if (currentAction.actionType == TFT_PAUSE_REFRESH) {
                 tftRefreshing = false;
@@ -478,7 +542,7 @@ void TftDisplay::tic(bool checkDisplayPower) {
             WRITE_REG(hdma2d.Instance->OMAR, (uint32_t )(tftMemory));
             PFM_START_DMA2D();
 
-            tftDirtyBits = TFT_PART_ALL_BITS;
+            markAllDirty();
             currentAction.actionType = 0;
         }
         break;
@@ -527,7 +591,7 @@ void TftDisplay::tic(bool checkDisplayPower) {
                 WRITE_REG(hdma2d.Instance->OMAR, (uint32_t )(fgOscillo));
                 PFM_START_DMA2D();
                 currentAction.actionType = 0;
-                tftDirtyBits |= TFT_PART_OSCILLO_BITS;
+                setDirtyArea(TFT_OSCILLO_Y, 100);
             }
             break;
         }
@@ -590,7 +654,7 @@ void TftDisplay::tic(bool checkDisplayPower) {
                 WRITE_REG(hdma2d.Instance->OMAR, (uint32_t)(tftMemory + TFT_ALGO_Y * 240 + TFT_ALGO_X));
                 PFM_START_DMA2D();
 
-                tftDirtyBits |= TFT_PART_OSCILLO_BITS;
+                setDirtyArea(TFT_ALGO_Y, 100);
                 currentAction.actionType = 0;
             }
             break;
@@ -657,7 +721,7 @@ void TftDisplay::tic(bool checkDisplayPower) {
     case TFT_RESTART_REFRESH:
         tftRefreshing = true;
         // start from the top
-        part = 0;
+        nextDirtyRow = 0;
         currentAction.actionType = 0;
         break;
     case TFT_PAUSE_REFRESH:
@@ -665,8 +729,11 @@ void TftDisplay::tic(bool checkDisplayPower) {
         currentAction.actionType = 0;
         break;
     case TFT_WAITCYCLE:
-        currentAction.param2 --;
-        if (currentAction.param2 == 0) {
+        if (currentActionStep == 0) {
+            tftPushMillis = currentMillis;
+            currentActionStep = 1;
+        }
+        if ((currentMillis - tftPushMillis) >= currentAction.param2) {
             currentAction.actionType = 0;
         }
         break;
@@ -720,48 +787,46 @@ void TftDisplay::tic(bool checkDisplayPower) {
 }
 
 /*
- * Push tftMemory to physical TFT
- * Screen is divided into UPDATE_NUMBER_OF_PARTS parts, and only at a time is pushed.
+ * Push dirty contiguous row runs from tftMemory to physical TFT via SPI DMA.
+ * Up to TFT_MAX_BAND_HEIGHT (128) rows = 61,440 bytes per transfer.
  */
 bool TftDisplay::pushToTft() {
 
-    if (tftDirtyBits == 0 || !tftRefreshing) {
+    if (pushToTftInProgress || !tftRefreshing) {
         return false;
     }
 
-    // 4 max - can break before
-    int p;
-    for (p = 0; p < TFT_NUMBER_OF_PARTS ; p++) {
-        if ((tftDirtyBits & (1UL << part)) > 0) {
-            // Update TFT part
-            ILI9341_Select();
-
-
-            uint16_t height = areaHeight[part];
-            uint16_t y = areaY[part];
-
-            bool started = false;
-            if (ILI9341_SetAddressWindow(y, y + height - 1) == HAL_OK) {
-
-                PFM_SET_PIN(ILI9341_DC_GPIO_Port, ILI9341_DC_Pin);
-
-                if (HAL_OK == HAL_SPI_Transmit_DMA(&ILI9341_SPI_PORT, (uint8_t *) tftMemory + (y * 240 * 2), height * 240 * 2)) {
-                    tftDirtyBits &= ~(1UL << part);
-                    pushToTftInProgress = true;
-                    started = true;
-                }
-            }
-            part = (part + 1) % TFT_NUMBER_OF_PARTS;
-            if (!started) {
-                ILI9341_Unselect();
-                return false;
-            }
-            break;
-        }
-        part = (part + 1) % TFT_NUMBER_OF_PARTS;
+    uint16_t y0 = 0;
+    uint16_t y1 = 0;
+    if (!findNextDirtyRun(nextDirtyRow, y0, y1)) {
+        return false;
     }
 
+    uint16_t height = y1 - y0;
+    ILI9341_Select();
 
+    bool started = false;
+    if (ILI9341_SetAddressWindow(y0, y1 - 1) == HAL_OK) {
+        PFM_SET_PIN(ILI9341_DC_GPIO_Port, ILI9341_DC_Pin);
+        clearRows(y0, y1);
+        pushToTftInProgress = true;
+        __DSB();
+        if (HAL_OK == HAL_SPI_Transmit_DMA(&ILI9341_SPI_PORT,
+                (uint8_t*) (tftMemory + (uint32_t) y0 * TFT_WIDTH_PX),
+                (uint32_t) height * TFT_WIDTH_PX * 2U)) {
+            started = true;
+        } else {
+            pushToTftInProgress = false;
+            markRows(y0, y1);
+        }
+    }
+
+    if (!started) {
+        ILI9341_Unselect();
+        return false;
+    }
+
+    nextDirtyRow = (y1 >= TFT_HEIGHT_PX) ? 0 : y1;
     return true;
 }
 

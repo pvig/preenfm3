@@ -132,6 +132,7 @@ void preenfm3Init() {
             if (tft.getNumberOfPendingActions() < 100) {
                 fmDisplay3.refreshAllScreenByStep();
             }
+            tft.processActions();
         }
     } else {
         tft.clear();
@@ -144,8 +145,16 @@ void preenfm3Init() {
         tft.print((int)erreurSD);
         tft.print("#");
     }
-    // For tft.tic
-    HAL_Delay(400);
+    // Drain all pending TFT actions & SPI DMA bands before turning on backlight
+    {
+        uint32_t startMs = HAL_GetTick();
+        while ((HAL_GetTick() - startMs) < 400) {
+            tft.processActions();
+            if (tft.getNumberOfPendingActions() == 0 && !tft.isBusy()) {
+                break;
+            }
+        }
+    }
 
     // the TFT should be ready, we can turn on the led backlight
     // the TFT should be ready, we can turn on the led backlight
@@ -229,6 +238,9 @@ void preenfm3Loop() {
     while (fmDisplay3.needRefresh() && tft.getNumberOfPendingActions() < 48) {
         fmDisplay3.refreshAllScreenByStep();
     }
+
+    // Drain TFT DMA2D actions and chain SPI DMA transfers at full main-loop speed (V2 style)
+    tft.processActions();
 
     if (synthState.fullState.synthMode == SYNTH_MODE_EDIT_PFM3) {
         bool isDrum909View = (synthState.mixerState.instrumentState_[synthState.getCurrentTimbre()].engineType == TIMBRE_ENGINE_909
@@ -319,8 +331,8 @@ void preenfm3Tic() {
     // In case of sequencer running on internal BPM
     sequencer.ticMillis();
 
-    // TFT DMA2D opertations
-    tft.tic(synthState.fullState.midiConfigValue[MIDICONFIG_TFT_AUTO_REINIT] == 1);
+    // TFT 1 kHz timer only (waitCycle countdown + 500 ms power check flag; DMA2D/SPI run in preenfm3Loop)
+    tft.ticTimer(synthState.fullState.midiConfigValue[MIDICONFIG_TFT_AUTO_REINIT] == 1);
 
     // Display tempoClick at ~15.6 Hz (64 ms), deferred to main loop so tftActions stays single-producer
     if ((tftCpt & 0x3f) == 0) {
