@@ -136,32 +136,28 @@ namespace rosic
 
   INLINE float BlendOscillator::getSample()
   {
-    float out1, out2;
-    int    tableNumber;
-
     if( waveTable1 == NULL || waveTable2 == NULL )
-      return 0.0;
+      return 0.0f;
 
     // from this increment, decide which table is to be used:
-    tableNumber  = ((int)EXPOFDBL(increment));
-    //tableNumber += 1;           // generate frequencies up to nyquist/2 on the highest note
-    tableNumber += 2;             // generate frequencies up to nyquist/4 on the highest note
-                                  // \todo: make this number adjustable from outside
+    int tableNumber = ((int)EXPOFDBL(increment)) + 2;
 
     // wraparound if necessary:
-    while( phaseIndex>=tableLengthDbl )
+    if( phaseIndex >= tableLengthDbl )
       phaseIndex -= tableLengthDbl;
 
-    int    intIndex = floorInt(phaseIndex);
-    float frac     = phaseIndex  - (float) intIndex;
-    out1 = (1.0-blend) * waveTable1->getValueLinear(intIndex, frac, tableNumber);
-    out2 =      blend  * waveTable2->getValueLinear(intIndex, frac, tableNumber);
-    
-    out2 *= 0.5; // \todo: this is preliminary to scale the square in AciDevil we need to
-                 // implement something more general here (like a kind of crest-compensation in 
-                 // the wavetable-class)
-
+    int   intIndex = (int)phaseIndex;
+    float frac     = phaseIndex - (float)intIndex;
     phaseIndex += increment;
+
+    // Fast path for pure Saw (blend == 0) or pure Square (blend == 1): skips the unused wavetable lookup
+    if( blend <= 0.0f )
+      return waveTable1->getValueLinear(intIndex, frac, tableNumber);
+    if( blend >= 1.0f )
+      return 0.5f * waveTable2->getValueLinear(intIndex, frac, tableNumber);
+
+    float out1 = (1.0f - blend) * waveTable1->getValueLinear(intIndex, frac, tableNumber);
+    float out2 = (0.5f * blend) * waveTable2->getValueLinear(intIndex, frac, tableNumber);
     return out1 + out2;
   }
 

@@ -355,6 +355,15 @@ void Timbre::initVoicePointer(int n, Voice *voice) {
 }
 
 void Timbre::noteOn(char note, char velocity) {
+    uint8_t eng = mixerState_->instrumentState_[timbreNumber_].engineType;
+    if (unlikely(eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303)) {
+        if (params_.engineArp1.clock) {
+            arpeggiatorNoteOn(note, velocity);
+        } else {
+            preenNoteOn(note, velocity);
+        }
+        return;
+    }
     onVoicingRawNoteOn((uint8_t) note, (uint8_t) velocity);
     if (params_.engineArp1.clock) {
         arpeggiatorNoteOn(note, velocity);
@@ -371,6 +380,15 @@ void Timbre::noteOn(char note, char velocity) {
 }
 
 void Timbre::noteOff(char note) {
+    uint8_t eng = mixerState_->instrumentState_[timbreNumber_].engineType;
+    if (unlikely(eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303)) {
+        if (params_.engineArp1.clock) {
+            arpeggiatorNoteOff(note);
+        } else {
+            preenNoteOff(note, false);
+        }
+        return;
+    }
     if (params_.engineArp1.clock) {
         arpeggiatorNoteOff(note);
     } else {

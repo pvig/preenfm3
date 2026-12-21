@@ -32,6 +32,7 @@ Open303::Open303() {
     currentVel = 0;
     noteCount = 0;
     idle = true;
+    ctrlCounter = 0u;
 
     setEnvMod(25.0);
 
@@ -187,8 +188,8 @@ void Open303::noteOn(int noteNumber, int velocity, float detune) {
         // and we need to add the new note to our list, of course:
         MidiNoteEvent newNote(noteNumber, velocity);
         noteListPushFront(newNote);
+        idle = false;
     }
-    idle = false;
 }
 
 void Open303::allNotesOff() {
@@ -225,6 +226,7 @@ void Open303::triggerNote(int noteNumber, bool hasAccent) {
     pitchSlewLimiter.setState(oscFreq);
     mainEnv.trigger();
     ampEnv.noteOn(true, noteNumber, 64);
+    ctrlCounter = 0u;
     idle = false;
 }
 
@@ -240,6 +242,7 @@ void Open303::slideToNote(int noteNumber, bool hasAccent) {
         setMainEnvDecay(normalDecay);
         ampEnv.setRelease(normalAmpRelease);
     }
+    ctrlCounter = 0u;
     idle = false;
 }
 

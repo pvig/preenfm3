@@ -279,6 +279,9 @@ public:
     /** Calculates onse output sample at a time. */
     INLINE float getSample();
 
+    /** Returns true when the synth has decayed to silence. */
+    bool isIdle() const { return idle; }
+
     //-----------------------------------------------------------------------------------------------
     // event handling:
 
@@ -361,6 +364,7 @@ protected:
     int currentNote;        // note which is currently played (-1 if none)
     int currentVel;         // velocity of currently played note
     bool idle;              // flag to indicate that we have currently nothing to do in getSample
+    unsigned char ctrlCounter; // 4-sample control-rate divider for exp2f + filter coeff update
 
     // Held-note stack (most recent at index 0). Replaces the upstream std::list so noteOn does
     // not allocate. Same semantics: push_front / front / remove-by-key / clear.
@@ -369,6 +373,7 @@ protected:
     int noteCount;
 
     void noteListPushFront(const MidiNoteEvent& e) {
+        noteListRemove(e.getKey()); // prevent duplicate keys from leaving stuck notes on noteOff
         if (noteCount >= kMaxHeldNotes)
             noteCount = kMaxHeldNotes - 1; // drop the oldest
         for (int i = noteCount; i > 0; i--)
@@ -377,14 +382,16 @@ protected:
         noteCount++;
     }
     void noteListRemove(int key) {
+        int dst = 0;
         for (int i = 0; i < noteCount; i++) {
-            if (noteList[i].getKey() == key) {
-                for (int j = i; j < noteCount - 1; j++)
-                    noteList[j] = noteList[j + 1];
-                noteCount--;
-                return;
+            if (noteList[i].getKey() != key) {
+                if (dst != i) {
+                    noteList[dst] = noteList[i];
+                }
+                dst++;
             }
         }
+        noteCount = dst;
     }
     bool noteListEmpty() const {
         return noteCount == 0;
@@ -401,49 +408,53 @@ protected:
 
 INLINE float Open303::getSample() {
     if (idle)
-        return 0.0;
+        return 0.0f;
 
     // calculate instantaneous oscillator frequency and set up the oscillator:
     float instFreq = pitchSlewLimiter.getSample(oscFreq);
     oscillator.setFrequency(instFreq * pitchWheelFactor);
     oscillator.calculateIncrement();
 
-    // calculate instantaneous cutoff frequency from the nominal cutoff and all its modifiers and
-    // set up the filter:
+    // calculate instantaneous cutoff frequency from the nominal cutoff and all its modifiers:
     float mainEnvOut = mainEnv.getSample();
     float tmp1 = n1 * rc1.getSample(mainEnvOut);
-    float tmp2 = 0.0;
-    if (accentGain > 0.0)
-        tmp2 = mainEnvOut;
+    float tmp2 = (accentGain > 0.0f) ? mainEnvOut : 0.0f;
     tmp2 = n2 * rc2.getSample(tmp2);
-    tmp1 = envScaler * (tmp1 - envOffset); // seems not to work yet
-    tmp2 = accentGain * tmp2;
-    float instCutoff = cutoff * exp2f(tmp1 + tmp2);
-    filter.setCutoff(instCutoff);
+    // Update exp2f + TeeBeeFilter coefficients every 4 samples (12 kHz control rate -> inaudible, 4x faster)
+    if ((ctrlCounter++ & 3u) == 0u) {
+        float envModOct = envScaler * (tmp1 - envOffset) + accentGain * tmp2;
+        filter.setCutoff(cutoff * exp2f(envModOct));
+    }
 
     float ampEnvOut = ampEnv.getSample();
-    // ampEnvOut += 0.45*filterEnvOut + accentGain*6.8*filterEnvOut;
     if (ampEnv.isNoteOn())
         ampEnvOut += 0.45f * mainEnvOut + accentGain * 4.0f * mainEnvOut;
     ampEnvOut = ampDeClicker.getSample(ampEnvOut);
 
-    // oversampled calculations:
-    float tmp;
-    for (int i = 1; i <= oversampling; i++) {
-        tmp = -oscillator.getSample();        // the raw oscillator signal
-        tmp = highpass1.getSample(tmp);       // pre-filter highpass
-        tmp = filter.getSample(tmp);          // now it's filtered
-        if (oversampling > 1)
-            tmp = antiAliasFilter.getSample(tmp); // anti-aliasing filtered
+    // oversampled calculations (skip discarded anti-alias output MACs for i < oversampling):
+    float tmp = 0.0f;
+    if (oversampling == 1) {
+        tmp = -oscillator.getSample();
+        tmp = highpass1.getSample(tmp);
+        tmp = filter.getSample(tmp);
+    } else {
+        for (int i = 1; i < oversampling; i++) {
+            tmp = -oscillator.getSample();
+            tmp = highpass1.getSample(tmp);
+            tmp = filter.getSample(tmp);
+            antiAliasFilter.advanceStateOnly((double)tmp);
+        }
+        tmp = -oscillator.getSample();
+        tmp = highpass1.getSample(tmp);
+        tmp = filter.getSample(tmp);
+        tmp = (float)antiAliasFilter.getSample((double)tmp);
     }
 
-    // these filters may actually operate without oversampling (but only if we reset them in
-    // triggerNote - avoid clicks)
+    // post-filter stages at base rate:
     tmp = allpass.getSample(tmp);
     tmp = highpass2.getSample(tmp);
     tmp = notch.getSample(tmp);
-    tmp *= ampEnvOut; // amplified
-    tmp *= ampScaler;
+    tmp *= ampEnvOut * ampScaler;
 
     // find out whether we may switch ourselves off for the next call:
     idle = (ampEnv.endIsReached() && fabsf(tmp) < 0.000001f);

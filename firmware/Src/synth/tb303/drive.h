@@ -121,10 +121,17 @@ struct OnePoleLP {
 
 namespace soft {
 
+static inline float fast_tanhf(float x) {
+    if (x > 3.0f) return 1.0f;
+    if (x < -3.0f) return -1.0f;
+    float x2 = x * x;
+    return x * (27.0f + x2) / (27.0f + 9.0f * x2);
+}
+
 static inline float asym_tanh(float x) {
     constexpr float bias = 0.15f;
     constexpr float tanh_bias = 0.14888503f;  // tanh(0.15)
-    return std::tanh(x + bias) - tanh_bias;
+    return fast_tanhf(x + bias) - tanh_bias;
 }
 
 struct State {

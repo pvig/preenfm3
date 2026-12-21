@@ -25,7 +25,7 @@ struct Tb303Slot {
 static Tb303Slot   tb303Slots[kMaxTb303Slots] __attribute__((section(".ram_d2")));
 static Tb303Params tb303Params[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d2")));
 static int8_t      tb303TimbreSlot[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d2")));
-static uint8_t     tb303Initialized __attribute__((section(".ram_d2"))) = 0u;
+static uint8_t     tb303Initialized = 0u; // Zeroed in .bss on boot so tb303Init() always runs
 
 enum Tb303ControlChange {
     TB303_CC_VOLUME    = 7,
@@ -265,6 +265,10 @@ uint8_t tb303RenderBlock(int timbre, float *outStereo, float volumeGain) {
         *outStereo++ = v;
     }
 
+    if (slot.engine.isIdle() && peak <= 1e-5f) {
+        slot.active = 0u;
+        return 0u;
+    }
     return (peak > 1e-5f) ? 1u : 0u;
 }
 

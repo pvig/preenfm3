@@ -326,6 +326,7 @@ void Synth::allNoteOffQuick(int timbre) {
     clearSeqNoteRef(timbre);
     timbres_[timbre].held_note_stack_.Clear();
     timbres_[timbre].voice_allocator_.Clear();
+    tb303AllNotesOff(timbre);
     int numberOfVoices = this->synthState_->mixerState.instrumentState_[timbre].numberOfVoices;
     for (int k = 0; k < numberOfVoices; k++) {
         // voice number k of timbre
@@ -345,6 +346,7 @@ void Synth::allNoteOff(int timbre) {
     clearSeqNoteRef(timbre);
     timbres_[timbre].held_note_stack_.Clear();
     timbres_[timbre].voice_allocator_.ClearNotes();
+    tb303AllNotesOff(timbre);
     int numberOfVoices = this->synthState_->mixerState.instrumentState_[timbre].numberOfVoices;
     for (int k = 0; k < numberOfVoices; k++) {
         // voice number k of timbre
@@ -359,6 +361,7 @@ void Synth::allSoundOff(int timbre) {
     clearSeqNoteRef(timbre);
     timbres_[timbre].held_note_stack_.Clear();
     timbres_[timbre].voice_allocator_.Clear();
+    tb303AllNotesOff(timbre);
     int numberOfVoices = this->synthState_->mixerState.instrumentState_[timbre].numberOfVoices;
     for (int k = 0; k < numberOfVoices; k++) {
         // voice number k of timbre
@@ -372,6 +375,7 @@ void Synth::allSoundOff() {
         clearSeqNoteRef(t);
         timbres_[t].held_note_stack_.Clear();
         timbres_[t].voice_allocator_.Clear();
+        tb303AllNotesOff(t);
     }
     for (int k = 0; k < MAX_NUMBER_OF_VOICES; k++) {
         voices_[k].killNow();
