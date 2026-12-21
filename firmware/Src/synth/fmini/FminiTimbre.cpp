@@ -204,6 +204,19 @@ void fminiSetParam(int timbre, int paramId, int16_t value) {
     fminiSetParams(fminiTrack(timbre), (const int16_t *) &fminiState[timbre].params);
 }
 
+void fminiCopyParamsOut(int timbre, void *dst) {
+    if (!fminiInitialized) fminiInit();
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || dst == nullptr) return;
+    memcpy(dst, &fminiState[timbre].params, sizeof(FminiParams));
+}
+
+void fminiCopyParamsIn(int timbre, const void *src) {
+    if (!fminiInitialized) fminiInit();
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || src == nullptr) return;
+    memcpy(&fminiState[timbre].params, src, sizeof(FminiParams));
+    fminiSetParams(fminiTrack(timbre), (const int16_t *) &fminiState[timbre].params);
+}
+
 bool fminiHandleMidiCC(int timbre, uint8_t cc, uint8_t ccValue) {
     int paramId;
     int16_t val = (int16_t) (ccValue & 0x7Fu);

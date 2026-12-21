@@ -16,6 +16,7 @@
  */
 
 #include "PatchBank.h"
+#include "EngineStorage.h"
 
 __attribute__((section(".ram_d2b"))) struct PFM3File preenFMBankAlloc[NUMBEROFPREENFMBANKS];
 
@@ -90,12 +91,19 @@ void PatchBank::createPatchBank(const char *name) {
     closeFile(bankFile);
 }
 
-void PatchBank::loadPatch(const struct PFM3File *bank, int patchNumber, struct OneSynthParams *params) {
+void PatchBank::loadPatch(const struct PFM3File *bank, int patchNumber, struct OneSynthParams *params,
+                          int timbre, uint8_t *outEngineType) {
     const char *fullBankName = getFullName(bank->name);
 
     int result = load(fullBankName, patchNumber * ALIGNED_PATCH_SIZE, (void*) storageBuffer, ALIGNED_PATCH_SIZE);
 
     if (result == ALIGNED_PATCH_SIZE) {
+        if (timbre >= 0 && engineStorageUnpackSlot(storageBuffer, timbre, params, *arpeggiatorPartOfThePreset_ > 0, outEngineType)) {
+            return;
+        }
+        if (outEngineType != 0) {
+            *outEngineType = TIMBRE_ENGINE_FM;
+        }
         uint32_t version = *(uint32_t*) (&storageBuffer[ALIGNED_PATCH_SIZE - 5]);
         switch (version) {
             case PRESET_VERSION2: {
@@ -128,8 +136,10 @@ const char* PatchBank::loadPatchName(const struct PFM3File *bank, int patchNumbe
     load(fullBankName, patchNumber * ALIGNED_PATCH_SIZE + ALIGNED_PATCH_SIZE - 5, (void*) &version, 4);
 
     int namePosition;
-
-    switch (version) {
+    int engNameOff = engineStorageNameOffset(version);
+    if (engNameOff >= 0) {
+        namePosition = engNameOff;
+    } else switch (version) {
         case PRESET_VERSION2:
             namePosition = (int) getLegacyV2NamePosition();
             break;
@@ -147,14 +157,17 @@ const char* PatchBank::loadPatchName(const struct PFM3File *bank, int patchNumbe
 
 }
 
-void PatchBank::savePatch(const struct PFM3File *bank, int patchNumber, const struct OneSynthParams *params) {
+void PatchBank::savePatch(const struct PFM3File *bank, int patchNumber, const struct OneSynthParams *params,
+                          int timbre, uint8_t engineType) {
     const char *fullBankName = getFullName(bank->name);
 
-    for (int p = 0; p < ALIGNED_PATCH_SIZE; p++) {
-        storageBuffer[p] = 0;
+    if (!(timbre >= 0 && engineStoragePackSlot(engineType, timbre, params, *arpeggiatorPartOfThePreset_ > 0, storageBuffer))) {
+        for (int p = 0; p < ALIGNED_PATCH_SIZE; p++) {
+            storageBuffer[p] = 0;
+        }
+        convertParamsToFlash(params, (struct FlashSynthParams*) storageBuffer, *arpeggiatorPartOfThePreset_ > 0);
+        *(uint32_t*) (&storageBuffer[ALIGNED_PATCH_SIZE - 5]) = PRESET_CURRENT_VERSION;
     }
-    convertParamsToFlash(params, (struct FlashSynthParams*) storageBuffer, *arpeggiatorPartOfThePreset_ > 0);
-    *(uint32_t*) (&storageBuffer[ALIGNED_PATCH_SIZE - 5]) = PRESET_CURRENT_VERSION;
 
     // Save patch
     save(fullBankName, patchNumber * ALIGNED_PATCH_SIZE, storageBuffer, ALIGNED_PATCH_SIZE);

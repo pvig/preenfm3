@@ -646,7 +646,11 @@ void FMDisplayMenu::buttonPressed(int currentTimbre, int button) {
                     synthState_->params->presetName[k] = fullState->name[k];
                 }
                 synthState_->params->presetName[length] = '\0';
-                synthState_->getStorage()->getPatchBank()->savePatch(fullState->preenFMBank, fullState->preenFMPresetNumber, synthState_->params);
+                {
+                    int t = synthState_->getCurrentTimbre();
+                    uint8_t eng = synthState_->mixerState.instrumentState_[t].engineType;
+                    synthState_->getStorage()->getPatchBank()->savePatch(fullState->preenFMBank, fullState->preenFMPresetNumber, synthState_->params, t, eng);
+                }
                 break;
             case MENU_MIXER_SAVE_ENTER_NAME:
                 // Let save the mixer !

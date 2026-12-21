@@ -459,7 +459,13 @@ void SynthState::loadPreset(int timbre, PFM3File const *bank, int patchNumber, s
     storeTestNote();
     propagateNoteOff();
     propagateBeforeNewParamsLoad(timbre);
-    storage->getPatchBank()->loadPatch(bank, patchNumber, params);
+    uint8_t oldEng = mixerState.instrumentState_[timbre].engineType;
+    uint8_t loadedEng = TIMBRE_ENGINE_FM;
+    storage->getPatchBank()->loadPatch(bank, patchNumber, params, timbre, &loadedEng);
+    if (loadedEng != oldEng) {
+        mixerState.instrumentState_[timbre].engineType = loadedEng;
+        propagateNewMixerValue(MIXER_VALUE_ENGINE, (uint8_t) timbre, (float) oldEng, (float) loadedEng);
+    }
     propagateAfterNewParamsLoad(timbre);
     restoreTestNote();
 }

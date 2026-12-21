@@ -19,6 +19,8 @@ uint8_t tb303RenderBlock(int timbre, float *outStereo, float volumeGain);
 
 float tb303GetParam(int timbre, int paramId);
 void  tb303SetParam(int timbre, int paramId, float value);
+void  tb303CopyParamsOut(int timbre, void *dst);
+void  tb303CopyParamsIn(int timbre, const void *src);
 
 // Standard TB-303 MIDI CC map (CC74 Cutoff, CC71 Reso, CC70 EnvMod, CC75 Decay,
 // CC16 Accent, CC7 Volume, CC12 Drive, CC13 DriveMix). Returns true if handled.

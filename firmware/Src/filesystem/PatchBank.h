@@ -34,11 +34,13 @@ public:
     virtual ~PatchBank();
 
     void createPatchBank(const char *name);
-    void savePatch(const struct PFM3File *bank, int patchNumber, const struct OneSynthParams *params);
+    void savePatch(const struct PFM3File *bank, int patchNumber, const struct OneSynthParams *params,
+                   int timbre = -1, uint8_t engineType = TIMBRE_ENGINE_FM);
     void setArpeggiatorPartOfThePreset(uint8_t *pointer) {
         arpeggiatorPartOfThePreset_ = pointer;
     }
-    void loadPatch(const struct PFM3File *bank, int patchNumber, struct OneSynthParams *params);
+    void loadPatch(const struct PFM3File *bank, int patchNumber, struct OneSynthParams *params,
+                   int timbre = -1, uint8_t *outEngineType = 0);
     const char* loadPatchName(const struct PFM3File *bank, int patchNumber);
 
     bool decodeBufferAndApplyPreset(uint8_t *buffer, struct OneSynthParams *params);

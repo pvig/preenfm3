@@ -21,6 +21,7 @@
 #include <ScalaFile.h>
 #include "Sequencer.h"
 #include "MixerState.h"
+#include "EngineStorage.h"
 #include "TftDisplay.h"
 
 extern TftDisplay tft;
@@ -123,8 +124,11 @@ bool MixerBank::saveMixerData(FIL* file, uint8_t mixerNumber, MixerState* mixerS
     mixerStateToSave->getFullState(storageBuffer, &mixerStateSize);
 
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        FlashSynthParams *toSave = (FlashSynthParams *)(storageBuffer + ALIGNED_PATCH_SIZE * t + ALIGNED_MIXER_SIZE);
-        convertParamsToFlash(this->timbre[t], toSave, true);
+        char *slotPtr = storageBuffer + ALIGNED_PATCH_SIZE * t + ALIGNED_MIXER_SIZE;
+        uint8_t eng = mixerStateToSave->instrumentState_[t].engineType;
+        if (!engineStoragePackSlot(eng, t, this->timbre[t], true, slotPtr)) {
+            convertParamsToFlash(this->timbre[t], (FlashSynthParams *) slotPtr, true);
+        }
     }
     f_lseek(file, mixerNumber * FULL_MIXER_SIZE);
     f_write(file, (void*) storageBuffer, ALIGNED_MIXER_SIZE + ALIGNED_PATCH_SIZE * NUMBER_OF_TIMBRES, &byteWritten) ;
@@ -147,9 +151,15 @@ bool MixerBank::loadMixerData(FIL* file, uint8_t mixerNumber) {
 
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         f_lseek(file, mixerNumber * FULL_MIXER_SIZE + ALIGNED_MIXER_SIZE + t * ALIGNED_PATCH_SIZE);
-        result = f_read(file, storageBuffer, PFM3_PATCH_FLASH_SIZE, &byteRead);
-        if (result == FR_OK && byteRead == PFM3_PATCH_FLASH_SIZE) {
-            convertFlashToParams((struct FlashSynthParams *) storageBuffer, this->timbre[t], true);
+        result = f_read(file, storageBuffer, ALIGNED_PATCH_SIZE, &byteRead);
+        if (result == FR_OK && byteRead >= PFM3_PATCH_FLASH_SIZE) {
+            uint8_t loadedEng = TIMBRE_ENGINE_FM;
+            if (byteRead == ALIGNED_PATCH_SIZE
+                && engineStorageUnpackSlot(storageBuffer, t, this->timbre[t], true, &loadedEng)) {
+                mixerState->instrumentState_[t].engineType = loadedEng;
+            } else {
+                convertFlashToParams((struct FlashSynthParams *) storageBuffer, this->timbre[t], true);
+            }
 
             // Init scala scale if enabled
             if (mixerState->instrumentState_[t].scalaEnable == 1) {

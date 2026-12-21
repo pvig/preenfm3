@@ -301,6 +301,22 @@ void tb303SetParam(int timbre, int paramId, float value) {
     }
 }
 
+void tb303CopyParamsOut(int timbre, void *dst) {
+    if (!tb303Initialized) tb303Init();
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || dst == nullptr) return;
+    memcpy(dst, &tb303Params[timbre], sizeof(Tb303Params));
+}
+
+void tb303CopyParamsIn(int timbre, const void *src) {
+    if (!tb303Initialized) tb303Init();
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || src == nullptr) return;
+    memcpy(&tb303Params[timbre], src, sizeof(Tb303Params));
+    int8_t s = tb303TimbreSlot[timbre];
+    if (s >= 0 && s < kMaxTb303Slots && tb303Slots[s].ownerTimbre == timbre) {
+        applyAllParamsToSlot(tb303Slots[s], tb303Params[timbre]);
+    }
+}
+
 bool tb303HandleMidiCC(int timbre, uint8_t cc, uint8_t ccValue) {
     int paramId;
     switch (cc) {

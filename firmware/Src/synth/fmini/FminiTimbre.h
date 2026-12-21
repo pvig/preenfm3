@@ -18,6 +18,8 @@ uint8_t fminiRenderBlock(int timbre, float *outStereo, float volumeGain);
 
 int16_t fminiGetParam(int timbre, int paramId);
 void    fminiSetParam(int timbre, int paramId, int16_t value);
+void    fminiCopyParamsOut(int timbre, void *dst);
+void    fminiCopyParamsIn(int timbre, const void *src);
 
 // Standard MIDI CC control (CC74 Cut, CC71 Res, CC73 Att, CC75 Dec, CC72 Rel, CC12 Drv, CC70 EnvA).
 bool fminiHandleMidiCC(int timbre, uint8_t cc, uint8_t ccValue);
