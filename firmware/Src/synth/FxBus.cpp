@@ -104,8 +104,8 @@ float FxBus::inputBuffer4[inputBufferLen4] __attribute__((section(".ram_d2")));
 
 float FxBus::diffuserBuffer1[diffuserBufferLen1] __attribute__((section(".ram_d2")));
 float FxBus::diffuserBuffer2[diffuserBufferLen2] __attribute__((section(".ram_d2")));
-float FxBus::diffuserBuffer3[diffuserBufferLen3] __attribute__((section(".ram_d2b")));
-float FxBus::diffuserBuffer4[diffuserBufferLen4] __attribute__((section(".ram_d2b")));
+float FxBus::diffuserBuffer3[diffuserBufferLen3] __attribute__((section(".ram_d2b_cached")));
+float FxBus::diffuserBuffer4[diffuserBufferLen4] __attribute__((section(".ram_d2b_cached")));
 
 FxBus::FxBus() {}
 
@@ -555,7 +555,7 @@ inline float FxBus::delayInterpolation(float readPos, float buffer[], int buffer
 }
 
 inline void FxBus::lfoProcess(float *lfo, float *lfotri, float *lfoInc) {
-    *lfotri += *lfoInc * lfoSpeed;
+    *lfotri += *lfoInc * (lfoSpeed * (float)BLOCK_SIZE);
     if (unlikely(*lfotri >= 1.0f)) {
         *lfotri = 1.0f;
         *lfoInc = -*lfoInc;
@@ -590,6 +590,17 @@ void FxBus::processBlock(int32_t *outBuff) {
     const float diff2Mod = lfoDepth * diffuserBuffer2ReadLen_b;
     const float diff3Mod = lfoDepth * diffuserBuffer3ReadLen_b;
     const float diff4Mod = lfoDepth * diffuserBuffer4ReadLen_b;
+
+    // Update tank modulation LFOs once per 32-sample block (~1.5 kHz control rate for <2 Hz LFOs)
+    lfoProcess(&lfo1, &lfo1tri, &lfo1Inc);
+    lfoProcess(&lfo2, &lfo2tri, &lfo2Inc);
+    lfoProcess(&lfo3, &lfo3tri, &lfo3Inc);
+    lfoProcess(&lfo4, &lfo4tri, &lfo4Inc);
+
+    timeCvControl1 = clamp(diff1Base + lfo1 * diff1Mod, -diffuserBufferLen1M1, diffuserBufferLen1M1);
+    timeCvControl2 = clamp(diff2Base + lfo2 * diff2Mod, -diffuserBufferLen2M1, diffuserBufferLen2M1);
+    timeCvControl3 = clamp(diff3Base + lfo3 * diff3Mod, -diffuserBufferLen3M1, diffuserBufferLen3M1);
+    timeCvControl4 = clamp(diff4Base + lfo4 * diff4Mod, -diffuserBufferLen4M1, diffuserBufferLen4M1);
 
     for (int s = 0; s < BLOCK_SIZE; s++) {
 
@@ -812,20 +823,6 @@ void FxBus::processBlock(int32_t *outBuff) {
         delay2ReadPos         = modulo(delay2WritePos + delay2ReadLen, delay2BufferSize);
         delay3ReadPos         = modulo(delay3WritePos + delay3ReadLen, delay3BufferSize);
         delay4ReadPos         = modulo(delay4WritePos + delay4ReadLen, delay4BufferSize);
-
-        // --- lfo increment
-
-        lfoProcess(&lfo1, &lfo1tri, &lfo1Inc);
-        lfoProcess(&lfo2, &lfo2tri, &lfo2Inc);
-        lfoProcess(&lfo3, &lfo3tri, &lfo3Inc);
-        lfoProcess(&lfo4, &lfo4tri, &lfo4Inc);
-
-        // -------- mods :
-
-        timeCvControl1 = clamp(diff1Base + lfo1 * diff1Mod, -diffuserBufferLen1M1, diffuserBufferLen1M1);
-        timeCvControl2 = clamp(diff2Base + lfo2 * diff2Mod, -diffuserBufferLen2M1, diffuserBufferLen2M1);
-        timeCvControl3 = clamp(diff3Base + lfo3 * diff3Mod, -diffuserBufferLen3M1, diffuserBufferLen3M1);
-        timeCvControl4 = clamp(diff4Base + lfo4 * diff4Mod, -diffuserBufferLen4M1, diffuserBufferLen4M1);
     }
 
 }

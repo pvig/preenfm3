@@ -52,6 +52,8 @@ struct OscState {
     float phaseRateScale;
     // Non-zero when Voice runs 2x oversampling (adapts feedback DC-blocker pole).
     uint8_t oversample2x;
+    // Block-rate mipmap level (0..4) computed once per block in calculateFrequencyWithMatrix (fits in trailing padding: 0 B DTCMRAM).
+    uint8_t mipmapLevel;
 };
 
 
@@ -96,10 +98,30 @@ public:
         oscState->effectiveWarp = warp;
     }
 
+    static inline __attribute__((always_inline)) uint8_t computeMipmapLevel(float freqHz) {
+        float absFreq = fabsf(freqHz);
+        if (likely(absFreq <= 1200.0f)) {
+            return 0u;
+        }
+        if (absFreq <= 2400.0f) {
+            return 1u;
+        }
+        if (absFreq <= 4800.0f) {
+            return 2u;
+        }
+        if (absFreq <= 9600.0f) {
+            return 3u;
+        }
+        return 4u;
+    }
+
     inline __attribute__((always_inline)) void calculateFrequencyWithMatrix(struct OscState *oscState, Matrix* matrix, float expHarm) {
         oscState->mainFrequencyPlusMatrix = oscState->mainFrequency;
         oscState->mainFrequencyPlusMatrix *= expHarm;
         oscState->mainFrequencyPlusMatrix +=  (oscState->mainFrequency  * (matrix->getDestination(destFreq) + matrix->getDestination(ALL_OSC_FREQ)) * .1f);
+        float warp = oscState->effectiveWarp;
+        float mipFreq = (warp != 0.0f) ? oscState->mainFrequencyPlusMatrix * (1.0f + fabsf(warp)) : oscState->mainFrequencyPlusMatrix;
+        oscState->mipmapLevel = computeMipmapLevel(mipFreq);
     }
 
     // Quantize a raw wavetable sample to the active decimation bit depth.
@@ -211,8 +233,7 @@ public:
     inline __attribute__((always_inline)) float getNextSample(struct OscState *oscState, int shape, const struct WaveTable* waveTable)  {
         int max = waveTable->max;
         float warp = oscState->effectiveWarp;
-        float mipmapFreq = (warp != 0.0f) ? oscState->frequency * (1.0f + fabsf(warp)) : oscState->frequency;
-        float* wave = getWaveTableMipmap(shape, mipmapFreq);
+        const float* wave = waveMipmapTables[shape][oscState->mipmapLevel];
         float phaseIncrement = (oscState->frequency * waveTable->precomputedValue + waveTable->floatToAdd) * oscState->phaseRateScale;
         bool waveDecimationEnabled = oscState->waveDecimationEnabled != 0;
 

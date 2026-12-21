@@ -45,9 +45,9 @@ float userWaveform[6][1024] __attribute__((section(".instruction_ram")));
 // Band-limited mipmap sub-tables for rich built-in waveforms (orders 10, 5, 2/3, 1)
 float sawMipmaps[4][2048] __attribute__((section(".ram_d1")));
 float squareMipmapsL1L2[2][2048] __attribute__((section(".ram_d1")));
-float squareMipmapsL3L4[2][2048] __attribute__((section(".ram_d2b")));
+float squareMipmapsL3L4[2][2048] __attribute__((section(".ram_d2b_cached")));
 float sq4MipmapsL1L2[2][1024] __attribute__((section(".ram_d1")));
-float sq4MipmapsL3L4[2][1024] __attribute__((section(".ram_d2b")));
+float sq4MipmapsL3L4[2][1024] __attribute__((section(".ram_d2b_cached")));
 float sinZeroMipmaps[4][1024] __attribute__((section(".ram_d3")));
 float sinPosMipmaps[4][1024] __attribute__((section(".instruction_ram")));
 
@@ -302,6 +302,7 @@ void Osc::newNote(struct OscState* oscState, float newNoteFrequency, float phase
     oscState->waveDecimationHeldSample = 0.0f;
     oscState->phaseRateScale = 1.0f;
     oscState->oversample2x = 0;
+    oscState->mipmapLevel = 0;
     switch ((int)oscillator->frequencyType) {
     case OSC_FT_KEYBOARD:
         oscState->mainFrequency = newNoteFrequency * oscillator->frequencyMul * (1.0f + oscillator->detune * .05f) * (synthState_->mixerState.tuning_ * INV440);

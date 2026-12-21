@@ -26,7 +26,7 @@
 // Regular memory
 float midiNoteScale[2][NUMBER_OF_TIMBRES][128] __attribute__((section(".ram_d1")));
 float Timbre::unisonPhase[14] = { .37f, .11f, .495f, .53f, .03f, .19f, .89f, 0.23f, .71f, .19f, .31f, .43f, .59f, .97f };
-float Timbre::delayBuffer[NUMBER_OF_TIMBRES][delayBufferSize] __attribute__ ((section(".ram_d2b")));
+float Timbre::delayBuffer[NUMBER_OF_TIMBRES][delayBufferSize] __attribute__ ((section(".ram_d2b_cached")));
 static uint32_t timbreRenderedMask[NUMBER_OF_TIMBRES] __attribute__ ((section(".ram_d3")));
 
 #define CALLED_PER_SECOND (PREENFM_FREQUENCY / 32.0f)

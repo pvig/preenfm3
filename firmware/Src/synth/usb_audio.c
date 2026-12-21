@@ -234,6 +234,7 @@ void usbAudioPush(const int32_t* w1, const int32_t* w2, const int32_t* w3, int f
     uint64_t step = (uint64_t)servoStep(capBaseStep, w, r, USB_AUDIO_CAP_RING_FRAMES / 2,
                                         USB_AUDIO_SERVO_GAIN, USB_AUDIO_SERVO_CLAMP_DIV);
 
+    const int nCh = (audioMode == 2) ? USB_AUDIO_CAP_CHANNELS : 2;
     for (int i = 0; i < frames; i++) {
         int32_t v[USB_AUDIO_CAP_CHANNELS];
 
@@ -247,14 +248,10 @@ void usbAudioPush(const int32_t* w1, const int32_t* w2, const int32_t* w3, int f
         } else {
             v[0] = clamp24((int64_t)w1[2 * i] + w2[2 * i] + w3[2 * i]);
             v[1] = clamp24((int64_t)w1[2 * i + 1] + w2[2 * i + 1] + w3[2 * i + 1]);
-            v[2] = 0;
-            v[3] = 0;
-            v[4] = 0;
-            v[5] = 0;
         }
 
         if (!capPrimed) {
-            for (int c = 0; c < USB_AUDIO_CAP_CHANNELS; c++) {
+            for (int c = 0; c < nCh; c++) {
                 capPrev[c] = v[c];
             }
             capPrimed = 1;
@@ -265,7 +262,7 @@ void usbAudioPush(const int32_t* w1, const int32_t* w2, const int32_t* w3, int f
             uint32_t nw = w + 1;
             if ((uint32_t)(nw - r) <= USB_AUDIO_CAP_RING_FRAMES) {
                 uint32_t idx = (w % USB_AUDIO_CAP_RING_FRAMES) * USB_AUDIO_CAP_CHANNELS;
-                for (int c = 0; c < USB_AUDIO_CAP_CHANNELS; c++) {
+                for (int c = 0; c < nCh; c++) {
                     capRing[idx + c] = capPrev[c] + (int32_t)((((int64_t)v[c] - capPrev[c]) * frac) >> 16);
                 }
                 w = nw;
@@ -273,7 +270,7 @@ void usbAudioPush(const int32_t* w1, const int32_t* w2, const int32_t* w3, int f
             capPhase += step;
         }
         capPhase -= USB_AUDIO_PHASE_ONE;
-        for (int c = 0; c < USB_AUDIO_CAP_CHANNELS; c++) {
+        for (int c = 0; c < nCh; c++) {
             capPrev[c] = v[c];
         }
     }

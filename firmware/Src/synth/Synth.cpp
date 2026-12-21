@@ -441,6 +441,10 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
         noise[noiseIndex++] = (random32bit >> 16) * .000030518f - 1.0f; // value between -1 and 1.
     }
 
+    static uint16_t timbreSilentBlocks[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d3")));
+    static uint8_t timbreLastFx2Type[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d3")));
+    uint8_t timbreVoices[NUMBER_OF_TIMBRES];
+
     numberOfPlayingVoices_ = 0;
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
 
@@ -452,7 +456,17 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
             //
             timbres_[t].prepareMatrixForNewBlock();
             // render all voices in their own buffer
-            numberOfPlayingVoices_ += timbres_[t].voicesNextBlock();
+            uint8_t tv = timbres_[t].voicesNextBlock();
+            timbreVoices[t] = tv;
+            numberOfPlayingVoices_ += tv;
+            uint8_t fx2Type = (uint8_t) timbres_[t].params_.effect2.type;
+            if (tv > 0u || timbres_[t].isZeroFadeActive() || fx2Type != timbreLastFx2Type[t]) {
+                timbreSilentBlocks[t] = 0u;
+                timbreLastFx2Type[t] = fx2Type;
+            }
+        } else {
+            timbreVoices[t] = 0u;
+            timbreSilentBlocks[t] = 0u;
         }
     }
 
@@ -488,6 +502,11 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
             } else {
                 timbreActive[timbre] = false;
             }
+            continue;
+        }
+        // Auto-sleep timbre post-DSP (FX2, compressor, saturation, bus mix) after ~0.5s below -100 dB with 0 playing voices
+        if (timbreVoices[timbre] == 0u && timbreSilentBlocks[timbre] >= 750u) {
+            timbreActive[timbre] = false;
             continue;
         }
         timbreActive[timbre] = true;
@@ -528,6 +547,27 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
 
         // Send to bus fx, to mix with other timbres
         fxBus->mixAdd(sampleFromTimbre, synthState_->mixerState.instrumentState_[timbre].send, synthState_->mixerState.reverbLevel_);
+
+        if (timbreVoices[timbre] == 0u) {
+            float peak = 0.0f;
+            for (int i = 0; i < BLOCK_SIZE * 2; i += 4) {
+                float a0 = fabsf(sampleFromTimbre[i]);
+                float a1 = fabsf(sampleFromTimbre[i + 1]);
+                float a2 = fabsf(sampleFromTimbre[i + 2]);
+                float a3 = fabsf(sampleFromTimbre[i + 3]);
+                float m0 = (a0 > a1) ? a0 : a1;
+                float m1 = (a2 > a3) ? a2 : a3;
+                float m = (m0 > m1) ? m0 : m1;
+                if (m > peak) peak = m;
+            }
+            if (peak < 1e-5f) {
+                if (timbreSilentBlocks[timbre] < 750u) {
+                    timbreSilentBlocks[timbre]++;
+                }
+            } else {
+                timbreSilentBlocks[timbre] = 0u;
+            }
+        }
     }
 
     // fxBus - mixing block process
