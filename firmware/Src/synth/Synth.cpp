@@ -34,6 +34,7 @@ extern MidiDecoder midiDecoder;
 
 extern RNG_HandleTypeDef hrng;
 extern float noise[32];
+static float zeroVoiceFade[NUMBER_OF_TIMBRES];
 
 Synth::Synth(void) {
 }
@@ -516,35 +517,50 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
 
     bool timbreActive[NUMBER_OF_TIMBRES];
     for (int timbre = 0; timbre < NUMBER_OF_TIMBRES; timbre++) {
-        // numberOfVoices = 0; => timbre is disabled
+        uint8_t eng = this->synthState_->mixerState.instrumentState_[timbre].engineType;
+        bool isFadingOut = false;
+        float fadeMul = 1.0f;
+        // numberOfVoices = 0; => timbre is disabled (or smoothly fading out over ~42 ms)
         if (this->synthState_->mixerState.instrumentState_[timbre].numberOfVoices == 0) {
-            if (timbres_[timbre].isZeroFadeActive()) {
+            if (eng != TIMBRE_ENGINE_FM && zeroVoiceFade[timbre] > 0.0f) {
+                isFadingOut = true;
+                fadeMul = zeroVoiceFade[timbre];
+                zeroVoiceFade[timbre] -= (1.0f / 64.0f);
+                if (zeroVoiceFade[timbre] <= 0.0f) {
+                    zeroVoiceFade[timbre] = 0.0f;
+                    tb303AllNotesOff(timbre);
+                    fminiAllNotesOff(timbre);
+                }
+            } else if (timbres_[timbre].isZeroFadeActive()) {
                 timbres_[timbre].stepZeroFade(false);
                 timbreActive[timbre] = true;
+                continue;
             } else {
                 timbreActive[timbre] = false;
+                continue;
             }
-            continue;
         }
         timbreActive[timbre] = true;
         //Gate and mixer are per timbre
-        if (fabsf(smoothVolume_[timbre] - synthState_->mixerState.instrumentState_[timbre].volume) < .0005f) {
-            smoothVolume_[timbre] = synthState_->mixerState.instrumentState_[timbre].volume;
-        } else {
-            smoothVolume_[timbre] = smoothVolume_[timbre] * .9f
-                + synthState_->mixerState.instrumentState_[timbre].volume * .1f;
+        if (!isFadingOut) {
+            if (fabsf(smoothVolume_[timbre] - synthState_->mixerState.instrumentState_[timbre].volume) < .0005f) {
+                smoothVolume_[timbre] = synthState_->mixerState.instrumentState_[timbre].volume;
+            } else {
+                smoothVolume_[timbre] = smoothVolume_[timbre] * .9f
+                    + synthState_->mixerState.instrumentState_[timbre].volume * .1f;
+            }
         }
 
         // We divide by 5 to have headroom before saturating (>1.0f)
-        uint8_t eng = this->synthState_->mixerState.instrumentState_[timbre].engineType;
+        float volGain = smoothVolume_[timbre] * 0.2f * fadeMul;
         if (eng == TIMBRE_ENGINE_909) {
-            numberOfPlayingVoices_ += timbres_[timbre].renderDrum909Block(smoothVolume_[timbre] * 0.2f);
+            numberOfPlayingVoices_ += timbres_[timbre].renderDrum909Block(volGain);
         } else if (eng == TIMBRE_ENGINE_303) {
-            numberOfPlayingVoices_ += timbres_[timbre].renderTb303Block(smoothVolume_[timbre] * 0.2f);
+            numberOfPlayingVoices_ += timbres_[timbre].renderTb303Block(volGain);
         } else if (eng == TIMBRE_ENGINE_FMINI) {
-            numberOfPlayingVoices_ += timbres_[timbre].renderFminiBlock(smoothVolume_[timbre] * 0.2f);
+            numberOfPlayingVoices_ += timbres_[timbre].renderFminiBlock(volGain);
         } else {
-            timbres_[timbre].voicesToTimbre(smoothVolume_[timbre] * .2f);
+            timbres_[timbre].voicesToTimbre(volGain);
         }
         timbres_[timbre].gateFx();
         timbres_[timbre].fxAfterBlock();
@@ -974,6 +990,7 @@ void Synth::newMixerValue(uint8_t valueType, uint8_t timbre, float oldValue, flo
             if (newValue == oldValue) {
                 return;
             } else if (newValue > oldValue) {
+                zeroVoiceFade[timbre] = 0.0f;
                 for (int v = (int) oldValue; v < (int) newValue; v++) {
                     timbres_[timbre].setVoiceNumber(v, getFreeVoice());
                 }
@@ -981,10 +998,15 @@ void Synth::newMixerValue(uint8_t valueType, uint8_t timbre, float oldValue, flo
             } else {
                 float removedL = 0.0f;
                 float removedR = 0.0f;
+                uint8_t eng = this->synthState_->mixerState.instrumentState_[timbre].engineType;
                 if ((int) newValue == 0) {
-                    const float *tb = timbres_[timbre].getSampleBlock();
-                    removedL = tb[BLOCK_SIZE * 2 - 2];
-                    removedR = tb[BLOCK_SIZE * 2 - 1];
+                    if (eng != TIMBRE_ENGINE_FM) {
+                        zeroVoiceFade[timbre] = 1.0f;
+                    } else {
+                        const float *tb = timbres_[timbre].getSampleBlock();
+                        removedL = tb[BLOCK_SIZE * 2 - 2];
+                        removedR = tb[BLOCK_SIZE * 2 - 1];
+                    }
                 } else {
                     float gain = smoothVolume_[timbre] * 0.2f;
                     for (int v = (int) newValue; v < (int) oldValue; v++) {
