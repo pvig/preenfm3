@@ -786,13 +786,10 @@ bool FMDisplaySequencer::buttonPressedStep(int instrument, int button) {
             enterScreen(SEQ_MODE_NORMAL, 1);
             return true;
         case BUTTON_PFM3_4:
-            if (!seqUi.editingStep && seqUi.editingSub < 0) {
-                sequencer_->setLiveStepRecording((uint8_t) instrument, !sequencer_->isLiveStepRecording());
-                syncSeqTheme(instrument, false);
-                refresh(3, 3);
-                return true;
-            }
-            return false;
+            sequencer_->setLiveStepRecording((uint8_t) instrument, !sequencer_->isLiveStepRecording());
+            syncSeqTheme(instrument, false);
+            refresh(3, 3);
+            return true;
         case BUTTON_PFM3_5:
             if (seqUi.editingSub >= 0) {
                 sequencer_->subClearPart(seqUi.editingSub, stepCursor_, stepSize_);

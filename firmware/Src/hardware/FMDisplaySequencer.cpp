@@ -252,12 +252,14 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
             }
             break;
         case 3:
-            if (seqMode_ == SEQ_MODE_STEP && !seqUi.editingStep && seqUi.editingSub < 0) {
+            if (seqMode_ == SEQ_MODE_STEP) {
                 bool liveRec = sequencer_->isLiveStepRecording();
                 tft_->drawSimpleButton(flashB3 ? "Dup!" : "Rec", 270, 29, 3,
                     flashB3 ? COLOR_BLACK : (liveRec ? COLOR_WHITE : COLOR_RED),
                     flashB3 ? COLOR_YELLOW : (liveRec ? COLOR_RED : COLOR_DARK_YELLOW));
-                drawHoldHintMark(tft_, 3);
+                if (!seqUi.editingStep) {
+                    drawHoldHintMark(tft_, 3);
+                }
             } else if (seqMode_ == SEQ_MODE_CC) {
                 seqDrawRecButton(tft_, sequencer_, instrument, 3);
             } else {

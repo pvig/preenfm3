@@ -44,17 +44,14 @@ void Sequencer::clear(uint8_t instrument) {
 }
 
 void Sequencer::insertNote(uint8_t instrument, uint8_t note, uint8_t velocity) {
-    // Only capture MIDI notes in Step mode (visible & editable grid);
-    // outside Step mode, Rec (B5) is dedicated to Motion CC so live playing never records hidden notes.
-    if (!stepMode_) {
+    // Only capture MIDI notes in Step / Sub mode when Rec (B4) is armed —
+    // prevents accidental step overwrites when playing live (running or stopped).
+    if (!stepMode_ || seqExtra.liveStepRec == 0) {
         return;
     }
 
-    // While running on Step screen: Live Legato Rec if armed, otherwise free live play
+    // While running on Step screen: Live Legato Rec
     if (running_) {
-        if (seqExtra.liveStepRec == 0) {
-            return;
-        }
         uint8_t recTrack = seqExtra.liveStepTrack;
         if (recTrack >= NUMBER_OF_TIMBRES) {
             return;
