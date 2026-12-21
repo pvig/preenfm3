@@ -53,7 +53,8 @@ enum {
     TFT_RESTART_REFRESH,
     TFT_PAUSE_REFRESH,
     TFT_WAITCYCLE,
-    TFT_STANDARD_LAST_ACTION = TFT_WAITCYCLE
+    TFT_DRAW_LOGO,
+    TFT_STANDARD_LAST_ACTION = TFT_DRAW_LOGO
 };
 
 
@@ -102,13 +103,21 @@ enum TFTActionType {
     clear, charAt
 };
 
+struct TftLogo {
+    const uint8_t* data;
+    const uint32_t* clut;
+    uint16_t width;
+    uint16_t height;
+};
+
 struct TFTAction {
-    uint8_t actionType :4;
+    uint8_t actionType;
     uint8_t param1;
     uint16_t param2;
     uint8_t param3;
     uint16_t param4;
     uint8_t param5;
+    const TftLogo* logo;
 };
 
 #define OSCILLO_WIDTH 160
@@ -164,6 +173,7 @@ public:
     void clearMixerValues();
     void clearMixerLabels();
     void fillArea(uint8_t x, uint16_t y, uint8_t width, uint16_t height, uint8_t color);
+    void drawLogoAt(const TftLogo* logo, uint16_t x, uint16_t y);
     virtual void clearActions() {
         tftActions.clear();
     }

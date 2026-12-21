@@ -56,6 +56,7 @@ public:
     uint8_t voicesNextBlock();
     void glide();
     void voicesToTimbre(float volumeGain);
+    uint8_t renderDrum909Block(float volumeGain);
     void gateFx();
     void afterNewParamsLoad();
     void setNewValue(int index, struct ParameterDisplay *param, float newValue);

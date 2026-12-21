@@ -97,10 +97,17 @@ const struct Pfm3MixerButtonState outButtonState = {
 };
 
 
+const char* engineDisplay[] = { "FM", "909" };
+
+const struct Pfm3MixerButtonState engineButtonState = {
+      "Synth Engine", MIXER_VALUE_ENGINE,
+        {0, TIMBRE_ENGINE_COUNT - 1, TIMBRE_ENGINE_COUNT, DISPLAY_TYPE_STRINGS, engineDisplay }
+};
+
 const struct Pfm3MixerButton outButton = {
   "Out",
-  2,
-  { &outButtonState, &compButtonState }
+  3,
+  { &outButtonState, &compButtonState, &engineButtonState }
 };
 
 const struct Pfm3MixerButtonState voiceButtonState = {
@@ -303,6 +310,9 @@ void* FMDisplayMixer::getValuePointer(int valueType, int encoder) {
             break;
         case MIXER_VALUE_COMPRESSOR:
             valueP = (void*) &synthState_->mixerState.instrumentState_[encoder].compressorType;
+            break;
+        case MIXER_VALUE_ENGINE:
+            valueP = (void*) &synthState_->mixerState.instrumentState_[encoder].engineType;
             break;
         case MIXER_VALUE_PAN:
             valueP = (void*) &synthState_->mixerState.instrumentState_[encoder].pan;

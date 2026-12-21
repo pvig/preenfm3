@@ -420,6 +420,10 @@ bool Sequencer::isTimbreActive(uint8_t timbre) const {
     return (synth_ != 0 && synth_->isTimbreActive(timbre));
 }
 
+bool Sequencer::isTimbreDrum909(uint8_t timbre) const {
+    return (synth_ != 0 && synth_->isTimbreDrum909(timbre));
+}
+
 uint8_t Sequencer::getTimbreMidiChannel(uint8_t timbre) const {
     return (synth_ != 0) ? synth_->getTimbreMidiChannel(timbre) : 0u;
 }

@@ -22,6 +22,7 @@
 #endif
 
 #include "Synth.h"
+#include "Drum909Timbre.h"
 #include "Menu.h"
 #include "Sequencer.h"
 #include "MidiDecoder.h"
@@ -100,6 +101,7 @@ void Synth::init(SynthState *synthState) {
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         clearSeqNoteRef(t);
     }
+    drum909InitAll();
     // Cpu usage
     cptCpuUsage_ = 0;
     totalCyclesUsedInSynth_ = 0;
@@ -221,6 +223,11 @@ bool Synth::isArpDetached() const {
 bool Synth::isTimbreActive(uint8_t timbre) const {
     return (timbre < NUMBER_OF_TIMBRES && synthState_ != 0
             && synthState_->mixerState.instrumentState_[timbre].numberOfVoices > 0);
+}
+
+bool Synth::isTimbreDrum909(uint8_t timbre) const {
+    return (timbre < NUMBER_OF_TIMBRES && synthState_ != 0
+            && synthState_->mixerState.instrumentState_[timbre].engineType == TIMBRE_ENGINE_909);
 }
 
 uint8_t Synth::getTimbreMidiChannel(uint8_t timbre) const {
@@ -446,6 +453,10 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
 
         // timbres_[t].cleanNextBlock();
         if (likely(this->synthState_->mixerState.instrumentState_[t].numberOfVoices > 0)) {
+            if (this->synthState_->mixerState.instrumentState_[t].engineType == TIMBRE_ENGINE_909) {
+                timbres_[t].updateArpegiatorInternalClock();
+                continue;
+            }
             timbres_[t].updateArpegiatorInternalClock();
             // optionally glide
             timbres_[t].glide();
@@ -500,7 +511,11 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
         }
 
         // We divide by 5 to have headroom before saturating (>1.0f)
-        timbres_[timbre].voicesToTimbre(smoothVolume_[timbre] * .2f);
+        if (this->synthState_->mixerState.instrumentState_[timbre].engineType == TIMBRE_ENGINE_909) {
+            numberOfPlayingVoices_ += timbres_[timbre].renderDrum909Block(smoothVolume_[timbre] * 0.2f);
+        } else {
+            timbres_[timbre].voicesToTimbre(smoothVolume_[timbre] * .2f);
+        }
         timbres_[timbre].gateFx();
         timbres_[timbre].fxAfterBlock();
 
@@ -719,6 +734,9 @@ void Synth::afterNewMixerLoad() {
         // Update compressor
         newMixerValue(MIXER_VALUE_COMPRESSOR, timbre, -1,
             this->synthState_->mixerState.instrumentState_[timbre].compressorType);
+        if (this->synthState_->mixerState.instrumentState_[timbre].engineType == TIMBRE_ENGINE_909) {
+            drum909Reset(timbre);
+        }
     }
 
     // Update MPE
@@ -899,6 +917,12 @@ void Synth::newMixerValue(uint8_t valueType, uint8_t timbre, float oldValue, flo
         case MIXER_VALUE_CPT_PART:
         case MIXER_VALUE_CPT_RULE:
             timbres_[timbre].updateCounterpointMode();
+            break;
+        case MIXER_VALUE_ENGINE:
+            allNoteOffQuick(timbre);
+            if ((int) newValue == TIMBRE_ENGINE_909) {
+                drum909Reset(timbre);
+            }
             break;
         case MIXER_VALUE_NUMBER_OF_VOICES:
             // If unison stop sound !

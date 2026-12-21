@@ -56,6 +56,7 @@ struct MixerInstrumentState {
     int8_t pan;
     uint8_t cptPart;
     uint8_t cptRule;
+    uint8_t engineType; // TimbreEngineType: 0=FM, 1=909 (fits in padding before float send)
     float send;
 };
 

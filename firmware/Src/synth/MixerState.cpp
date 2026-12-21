@@ -99,7 +99,8 @@ void MixerState::getFullState(char *buffer, uint32_t *size) {
     buffer[index++] = (char)(100.0f * fxBus_.masterfxConfig[GLOBALFX_NOTCHSPREAD]);
 
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        buffer[index++] = (char) ((instrumentState_[t].cptPart & 0x0Fu) | ((instrumentState_[t].cptRule & 0x0Fu) << 4));
+        uint8_t engBit = (instrumentState_[t].engineType == TIMBRE_ENGINE_909) ? 0x80u : 0x00u;
+        buffer[index++] = (char) ((instrumentState_[t].cptPart & 0x0Fu) | ((instrumentState_[t].cptRule & 0x07u) << 4) | engBit);
     }
 
     *size = index;
@@ -229,6 +230,7 @@ void MixerState::setDefaultValues() {
         instrumentState_[t].compressorType = 0;
         instrumentState_[t].cptPart = 0;
         instrumentState_[t].cptRule = 0;
+        instrumentState_[t].engineType = TIMBRE_ENGINE_FM;
     }
     // Let's set instrument 1 to Medium comp by default
     instrumentState_[0].compressorType = 2;
@@ -557,9 +559,11 @@ void MixerState::restoreFullStateVersion6(char *buffer) {
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         uint8_t packed = (uint8_t) buffer[index++];
         uint8_t part = packed & 0x0Fu;
-        uint8_t rule = (packed >> 4) & 0x0Fu;
+        uint8_t rule = (packed >> 4) & 0x07u;
+        uint8_t eng  = (packed & 0x80u) ? (uint8_t) TIMBRE_ENGINE_909 : (uint8_t) TIMBRE_ENGINE_FM;
         instrumentState_[t].cptPart = (part < CPT_PART_COUNT) ? part : 0;
         instrumentState_[t].cptRule = (rule < CPT_RULE_COUNT) ? rule : 0;
+        instrumentState_[t].engineType = eng;
     }
 
     fxBus_.paramChanged();

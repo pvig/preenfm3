@@ -61,6 +61,7 @@ public:
     void sendMidiCCOut(uint8_t cc, uint8_t value);
     bool isArpDetached() const;
     bool isTimbreActive(uint8_t timbre) const;
+    bool isTimbreDrum909(uint8_t timbre) const;
     uint8_t getTimbreMidiChannel(uint8_t timbre) const;
     void getTimbreArpState(uint8_t timbre, uint8_t out[7]);
     void setTimbreArpState(uint8_t timbre, const uint8_t in[7]);

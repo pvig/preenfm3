@@ -670,6 +670,51 @@ void TftDisplay::tic(bool checkDisplayPower) {
             currentAction.actionType = 0;
         }
         break;
+    case TFT_DRAW_LOGO: {
+        const TftLogo* logo = currentAction.logo;
+        if (logo == 0) {
+            currentAction.actionType = 0;
+            break;
+        }
+        switch (currentAction.param3) {
+        case 0:
+            // Load 16-entry ARGB8888 CLUT into DMA2D foreground layer
+            if (PFM_IS_DMA2D_READY() && (hdma2d.Instance->FGPFCCR & DMA2D_FGPFCCR_START) == 0) {
+                WRITE_REG(hdma2d.Instance->FGCMAR, (uint32_t)logo->clut);
+                MODIFY_REG(hdma2d.Instance->FGPFCCR, (DMA2D_FGPFCCR_CS | DMA2D_FGPFCCR_CCM),
+                           (15U << DMA2D_FGPFCCR_CS_Pos) | (DMA2D_CCM_ARGB8888 << DMA2D_FGPFCCR_CCM_Pos));
+                SET_BIT(hdma2d.Instance->FGPFCCR, DMA2D_FGPFCCR_START);
+                currentAction.param3 = 1;
+            }
+            break;
+        case 1:
+            // Wait for CLUT load, then blit L4 bitmap from Flash
+            if ((hdma2d.Instance->FGPFCCR & DMA2D_FGPFCCR_START) == 0) {
+                uint16_t x = currentAction.param1;
+                uint16_t y = currentAction.param2;
+                MODIFY_REG(hdma2d.Instance->CR, DMA2D_CR_MODE, DMA2D_M2M_PFC);
+                MODIFY_REG(hdma2d.Instance->FGPFCCR, DMA2D_FGPFCCR_CM, DMA2D_INPUT_L4);
+                WRITE_REG(hdma2d.Instance->FGOR, 0);
+                WRITE_REG(hdma2d.Instance->FGMAR, (uint32_t)logo->data);
+                MODIFY_REG(hdma2d.Instance->OOR, DMA2D_OOR_LO, 240 - logo->width);
+                MODIFY_REG(hdma2d.Instance->NLR, (DMA2D_NLR_NL | DMA2D_NLR_PL),
+                           (logo->height | (logo->width << DMA2D_POSITION_NLR_PL)));
+                WRITE_REG(hdma2d.Instance->OMAR, (uint32_t)(tftMemory + y * 240 + x));
+                PFM_START_DMA2D();
+                currentAction.param3 = 2;
+            }
+            break;
+        case 2:
+            if (PFM_IS_DMA2D_READY()) {
+                // Restore A4 mode used by foreground text/overlays
+                MODIFY_REG(hdma2d.Instance->FGPFCCR, (DMA2D_FGPFCCR_CM | DMA2D_FGPFCCR_CS | DMA2D_FGPFCCR_CCM), DMA2D_INPUT_A4);
+                setDirtyArea(currentAction.param2, logo->height);
+                currentAction.actionType = 0;
+            }
+            break;
+        }
+        break;
+    }
     }
     additionalActions();
 }
@@ -1051,6 +1096,18 @@ void TftDisplay::oscilloRrefresh() {
     }
     // We can start filling again the oscillo buffer
 	oscilloDataWritePtr = 0;
+}
+
+void TftDisplay::drawLogoAt(const TftLogo* logo, uint16_t x, uint16_t y) {
+    TFTAction newAction;
+    newAction.actionType = TFT_DRAW_LOGO;
+    newAction.param1 = (uint8_t)x;
+    newAction.param2 = y;
+    newAction.param3 = 0;
+    newAction.param4 = 0;
+    newAction.param5 = 1;
+    newAction.logo = logo;
+    tftActions.insert(newAction);
 }
 
 void TftDisplay::fillArea(uint8_t x, uint16_t y, uint8_t width, uint16_t height, uint8_t color) {

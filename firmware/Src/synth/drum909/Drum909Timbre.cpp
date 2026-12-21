@@ -1,0 +1,225 @@
+/*
+ * Drum909Timbre.cpp — Per-timbre 9W9 TR-909 drum machine adapter for preenfm3-Evo.
+ * All kit DSP states & 44.1 kHz -> PREENFM_FREQUENCY resampler rings live in .ram_d2 (0 B DTCMRAM).
+ */
+#include "Drum909Timbre.h"
+
+#include <string.h>
+#include "Common.h"
+
+extern "C" {
+#include "drum909.h"
+}
+
+static_assert(DRUM909_DRUM_COUNT == DR_NUM, "Drum909Params drum count out of sync");
+static_assert(DRUM909_MAX_PARAMS == DR_MAX_PARAMS, "Drum909Params param count out of sync");
+
+static constexpr int kResampleRing   = 128;
+static constexpr int kResampleMask   = 127;
+static constexpr int kResampleChunk  = 32;
+static constexpr int kMaxDrum909Kits = 2; // Up to 2 simultaneous TR-909 timbres (~17 KB in .ram_d2)
+
+struct Drum909KitSlot {
+    drum909_t kit;
+    float     ringL[kResampleRing];
+    float     ringR[kResampleRing];
+    uint32_t  ringHead;
+    uint32_t  ringTail;
+    float     phase;
+    int8_t    ownerTimbre; // 0..NUMBER_OF_TIMBRES-1 or -1 if free
+};
+
+static Drum909KitSlot drum909Pool[kMaxDrum909Kits] __attribute__((section(".ram_d2")));
+static Drum909Params  drum909Params[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d2")));
+static uint8_t        drum909ParamsInit[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d2")));
+
+// Standard GM drum map (matches preenfm3 V2 Drum909Engine)
+static int gmNoteToDrum(int note) {
+    switch (note) {
+    case 35:
+    case 36: return DR_BD;
+    case 38:
+    case 40: return DR_SD;
+    case 41:
+    case 43: return DR_LT;
+    case 45:
+    case 47: return DR_MT;
+    case 48:
+    case 50: return DR_HT;
+    case 37: return DR_RS;
+    case 39: return DR_CP;
+    case 42:
+    case 44: return DR_CH;
+    case 46: return DR_OH;
+    case 49:
+    case 57: return DR_CR;
+    case 51:
+    case 59: return DR_RD;
+    default: return -1;
+    }
+}
+
+static void initParamDefaults(int timbre) {
+    Drum909Params &p = drum909Params[timbre];
+    memset(&p, 0, sizeof(p));
+    for (int v = 0; v <= DR_KIT; v++) {
+        const int count = drum909_nparams(v);
+        for (int i = 0; i < count; i++) {
+            p.pots[v][i] = (uint8_t) drum909_param(v, i)->def;
+        }
+    }
+    drum909ParamsInit[timbre] = 1u;
+}
+
+static void resetResampler(Drum909KitSlot &slot) {
+    slot.ringHead = 0u;
+    slot.ringTail = 0u;
+    slot.phase = 0.0f;
+}
+
+static Drum909KitSlot* findKitForTimbre(int timbre) {
+    for (int k = 0; k < kMaxDrum909Kits; k++) {
+        if (drum909Pool[k].ownerTimbre == (int8_t) timbre) {
+            return &drum909Pool[k];
+        }
+    }
+    return nullptr;
+}
+
+static Drum909KitSlot* acquireKitForTimbre(int timbre) {
+    Drum909KitSlot *slot = findKitForTimbre(timbre);
+    if (slot != nullptr) {
+        return slot;
+    }
+    for (int k = 0; k < kMaxDrum909Kits; k++) {
+        if (drum909Pool[k].ownerTimbre < 0) {
+            drum909Pool[k].ownerTimbre = (int8_t) timbre;
+            return &drum909Pool[k];
+        }
+    }
+    // Reuse last slot if >2 timbres were switched to 909
+    drum909Pool[kMaxDrum909Kits - 1].ownerTimbre = (int8_t) timbre;
+    return &drum909Pool[kMaxDrum909Kits - 1];
+}
+
+void drum909ApplyParams(int timbre) {
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES) return;
+    Drum909KitSlot *slot = findKitForTimbre(timbre);
+    if (slot == nullptr) return;
+    const Drum909Params &p = drum909Params[timbre];
+    for (int v = 0; v <= DR_KIT; v++) {
+        const int count = drum909_nparams(v);
+        for (int i = 0; i < count; i++) {
+            drum909_set(&slot->kit, v, i, p.pots[v][i]);
+        }
+    }
+    drum909_pan_settle(&slot->kit);
+}
+
+void drum909Reset(int timbre) {
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES) return;
+    if (!drum909ParamsInit[timbre]) {
+        initParamDefaults(timbre);
+    }
+    Drum909KitSlot *slot = acquireKitForTimbre(timbre);
+    drum909_init(&slot->kit);
+    drum909ApplyParams(timbre);
+    resetResampler(*slot);
+}
+
+void drum909InitAll() {
+    for (int k = 0; k < kMaxDrum909Kits; k++) {
+        drum909Pool[k].ownerTimbre = -1;
+        resetResampler(drum909Pool[k]);
+    }
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        initParamDefaults(t);
+    }
+}
+
+void drum909NoteOn(int timbre, uint8_t note, uint8_t velocity) {
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || velocity == 0u) return;
+    const int drum = gmNoteToDrum((int) (note & 0x7Fu));
+    if (drum < 0) return;
+    Drum909KitSlot *slot = findKitForTimbre(timbre);
+    if (slot == nullptr) {
+        drum909Reset(timbre);
+        slot = findKitForTimbre(timbre);
+        if (slot == nullptr) return;
+    }
+    float vel = (float) velocity * (1.0f / 127.0f);
+    drum909_trigger(&slot->kit, drum, vel);
+}
+
+uint8_t drum909RenderBlock(int timbre, float *outStereo, float gain) {
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES) {
+        memset(outStereo, 0, BLOCK_SIZE * 2 * sizeof(float));
+        return 0u;
+    }
+    Drum909KitSlot *slot = findKitForTimbre(timbre);
+    if (slot == nullptr || drum909_active(&slot->kit) == 0) {
+        memset(outStereo, 0, BLOCK_SIZE * 2 * sizeof(float));
+        return 0u;
+    }
+
+    const float step = 44100.0f / (float) PREENFM_FREQUENCY;
+    const float lastOffset = slot->phase + (float) (BLOCK_SIZE - 1) * step;
+    while ((float) (slot->ringHead - slot->ringTail) <= lastOffset + 1.0f) {
+        float tmpL[kResampleChunk];
+        float tmpR[kResampleChunk];
+        memset(tmpL, 0, sizeof(tmpL));
+        memset(tmpR, 0, sizeof(tmpR));
+        drum909_render_st(&slot->kit, tmpL, tmpR, nullptr, nullptr, kResampleChunk);
+        for (int i = 0; i < kResampleChunk; i++) {
+            slot->ringL[slot->ringHead & kResampleMask] = tmpL[i];
+            slot->ringR[slot->ringHead & kResampleMask] = tmpR[i];
+            slot->ringHead++;
+        }
+    }
+
+    float *out = outStereo;
+    for (int o = 0; o < BLOCK_SIZE; o++) {
+        const float p = slot->phase + (float) o * step;
+        const uint32_t i = (uint32_t) p;
+        const float f = p - (float) i;
+        const float l0 = slot->ringL[(slot->ringTail + i) & kResampleMask];
+        const float l1 = slot->ringL[(slot->ringTail + i + 1u) & kResampleMask];
+        const float r0 = slot->ringR[(slot->ringTail + i) & kResampleMask];
+        const float r1 = slot->ringR[(slot->ringTail + i + 1u) & kResampleMask];
+        *out++ = (l0 + (l1 - l0) * f) * gain;
+        *out++ = (r0 + (r1 - r0) * f) * gain;
+    }
+
+    const float advance = slot->phase + (float) BLOCK_SIZE * step;
+    const uint32_t whole = (uint32_t) advance;
+    slot->phase = advance - (float) whole;
+    slot->ringTail += whole;
+
+    return 1u;
+}
+
+Drum909Params* drum909GetParams(int timbre) {
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES) return nullptr;
+    return &drum909Params[timbre];
+}
+
+void drum909SetParam(int timbre, int voice, int paramIdx, int value) {
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES) return;
+    if (voice < 0 || voice > DR_KIT) return;
+    if (paramIdx < 0 || paramIdx >= drum909_nparams(voice)) return;
+    const x0x_param_t *desc = drum909_param(voice, paramIdx);
+    if (value < 0) value = 0;
+    if (value > desc->max) value = desc->max;
+    drum909Params[timbre].pots[voice][paramIdx] = (uint8_t) value;
+    Drum909KitSlot *slot = findKitForTimbre(timbre);
+    if (slot != nullptr) {
+        drum909_set(&slot->kit, voice, paramIdx, value);
+    }
+}
+
+int drum909GetParam(int timbre, int voice, int paramIdx) {
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES) return 0;
+    if (voice < 0 || voice > DR_KIT) return 0;
+    if (paramIdx < 0 || paramIdx >= drum909_nparams(voice)) return 0;
+    return (int) drum909Params[timbre].pots[voice][paramIdx];
+}

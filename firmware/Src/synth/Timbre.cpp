@@ -17,8 +17,10 @@
 
 
 #include <math.h>
+#include <string.h>
 #include "Timbre.h"
 #include "Voice.h"
+#include "Drum909Timbre.h"
 
 #define INV127 .00787401574803149606f
 #define INV16 .0625
@@ -411,6 +413,12 @@ void Timbre::noteOffMPE(uint8_t channel, uint8_t note, uint8_t velocityOff) {
 
 
 void Timbre::preenNoteOn(char note, char velocity, bool restored) {
+    if (unlikely(mixerState_->instrumentState_[timbreNumber_].engineType == TIMBRE_ENGINE_909)) {
+        if (numberOfVoices_ > 0) {
+            drum909NoteOn(timbreNumber_, (uint8_t) (note & 0x7f), (uint8_t) velocity);
+        }
+        return;
+    }
     // NumberOfVoice = 0 or no mapping in scala frequencies
     if (unlikely(numberOfVoices_ == 0 || mixerState_->instrumentState_[timbreNumber_].scaleFrequencies[(int) note] == 0.0f)) {
         return;
@@ -512,6 +520,9 @@ void Timbre::preenNoteOnUpdateMatrix(int voiceToUse, int note, int velocity) {
 }
 
 void Timbre::preenNoteOff(char note, bool restoreNotes) {
+    if (unlikely(mixerState_->instrumentState_[timbreNumber_].engineType == TIMBRE_ENGINE_909)) {
+        return;
+    }
     if (unlikely(numberOfVoices_ == 0)) {
         return;
     }
@@ -848,6 +859,18 @@ uint8_t Timbre::voicesNextBlock() {
     }
 
     return numberOfPlayingVoices_;
+}
+
+uint8_t Timbre::renderDrum909Block(float volumeGain) {
+    if (params_.effect1.type != FILTER_OFF && numberOfVoices_ > 0 && voiceNumber_[0] >= 0) {
+        Voice *v0 = voices_[voiceNumber_[0]];
+        float *vBuf = v0->getSampleBlock();
+        uint8_t active = drum909RenderBlock(timbreNumber_, vBuf, volumeGain);
+        v0->fxAfterBlock();
+        memcpy(sampleBlock_, vBuf, sizeof(float) * BLOCK_SIZE * 2);
+        return active;
+    }
+    return drum909RenderBlock(timbreNumber_, sampleBlock_, volumeGain);
 }
 
 void Timbre::voicesToTimbre(float volumeGain) {

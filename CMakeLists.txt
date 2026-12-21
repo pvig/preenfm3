@@ -114,6 +114,29 @@ add_custom_command(TARGET preenfm3_bootloader POST_BUILD
 )
 
 # ---------------------------------------------------------------------------
+# 9W9 TR-909 drum engine generated samples & lookup tables (Flash .rodata)
+# ---------------------------------------------------------------------------
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+set(DRUM909_DIR         "${FW_DIR}/Src/synth/drum909/9W9")
+set(DRUM909_GEN_DIR     "${CMAKE_BINARY_DIR}/generated/drum909")
+set(DRUM909_GEN_SAMPLES "${DRUM909_GEN_DIR}/x0x_drum_samples.h")
+set(DRUM909_GEN_TABLES  "${DRUM909_GEN_DIR}/x0x_drum_tables.h")
+
+add_custom_command(
+    OUTPUT "${DRUM909_GEN_SAMPLES}" "${DRUM909_GEN_TABLES}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${DRUM909_GEN_DIR}"
+    COMMAND ${Python3_EXECUTABLE} "${DRUM909_DIR}/tools/gen_drum_samples.py" "${DRUM909_GEN_SAMPLES}"
+    DEPENDS
+        "${DRUM909_DIR}/tools/gen_drum_samples.py"
+        "${DRUM909_DIR}/assets/909/hh.wav"
+        "${DRUM909_DIR}/assets/909/ride.wav"
+        "${DRUM909_DIR}/assets/909/crash.wav"
+    COMMENT "Generating 9W9 TR-909 sample and lookup tables"
+    VERBATIM
+)
+add_custom_target(drum909_generated DEPENDS "${DRUM909_GEN_SAMPLES}" "${DRUM909_GEN_TABLES}")
+
+# ---------------------------------------------------------------------------
 # Firmware target (preenfm3-Evo)
 # ---------------------------------------------------------------------------
 file(GLOB_RECURSE FW_SRC_FILES CONFIGURE_DEPENDS
@@ -143,6 +166,9 @@ target_include_directories(preenfm3_firmware PRIVATE
     "${FW_DIR}/Src/MidiController"
     "${FW_DIR}/Src/SimpleEffect"
     "${FW_DIR}/Src/synth"
+    "${FW_DIR}/Src/synth/drum909"
+    "${FW_DIR}/Src/synth/drum909/9W9"
+    "${DRUM909_GEN_DIR}"
     "${FW_DIR}/Src/utils"
     "${FW_DIR}/Drivers/STM32H7xx_HAL_Driver/Inc"
     "${FW_DIR}/Drivers/STM32H7xx_HAL_Driver/Inc/Legacy"
@@ -172,6 +198,7 @@ target_link_libraries(preenfm3_firmware PRIVATE
     tinyusb
     m
 )
+add_dependencies(preenfm3_firmware drum909_generated)
 
 target_link_options(preenfm3_firmware PRIVATE
     -T${FW_DIR}/preenfm3_2MB.ld

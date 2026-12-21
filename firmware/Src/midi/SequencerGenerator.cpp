@@ -712,8 +712,93 @@ static void applyMusicalClockDiv(Sequencer *seq, uint8_t track, uint8_t style, b
     }
 }
 
+// Polyphonic multi-piece GM TR-909 (9W9) drum kit groove generator
+static void generateDrum909Track(Sequencer *seq, uint8_t track, uint8_t density, uint8_t spice) {
+    if (seq == 0 || track >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    seq->setTrackHarmFollow(track, false);
+    seq->setNoteClockDiv(track, 1u);
+
+    uint8_t steps = seq->getNoteSteps(track);
+    uint16_t limitSub = (uint16_t) steps * 4u;
+    if (limitSub > 256u) limitSub = 256u;
+
+    StepSeqValue *buf = seq->stepGetSequence(track);
+    clearTrackSteps(seq, track);
+
+    const bool fourOnFloor = (seqGenRandRange(100u) < (uint32_t) (75u - (spice / 3u)));
+    const bool useClap = (seqGenRandRange(100u) < 55u);
+    const bool useRide = (spice >= 65u && seqGenRandRange(100u) < 40u);
+    const bool hats16 = (density >= 65u);
+    const uint8_t kickAltStep = (seqGenRandRange(2u) == 0u) ? 6u : 10u;
+
+    for (uint8_t st = 0u; st < steps; ++st) {
+        uint8_t s16 = st & 15u;
+        uint8_t notes[5];
+        uint8_t nCnt = 0u;
+        uint8_t vel = 96u;
+
+        // Kick (GM 36)
+        bool kick = fourOnFloor
+            ? ((s16 & 3u) == 0u)
+            : (s16 == 0u || s16 == kickAltStep || (density >= 55u && s16 == 14u));
+        if (!kick && density >= 50u && spice >= 45u && (s16 == 14u || s16 == 7u) && seqGenRandRange(100u) < 35u) {
+            kick = true;
+        }
+        if (kick && nCnt < 5u) {
+            notes[nCnt++] = 36u;
+            vel = (s16 == 0u) ? 122u : 112u;
+        }
+
+        // Snare (GM 38) & Clap (GM 39) on backbeats
+        if (s16 == 4u || s16 == 12u) {
+            if (nCnt < 5u) notes[nCnt++] = useClap ? 39u : 38u;
+            if (density >= 70u && nCnt < 5u) notes[nCnt++] = useClap ? 38u : 39u;
+            if (vel < 114u) vel = 114u;
+        } else if (spice >= 45u && (s16 == 7u || s16 == 9u || s16 == 15u) && seqGenRandRange(100u) < (uint32_t) (density / 2u)) {
+            if (nCnt < 5u) notes[nCnt++] = 38u; // Ghost snare
+            if (nCnt == 1u) vel = 72u;
+        }
+
+        // Hi-Hats (GM 42 CH, 46 OH) / Ride (GM 51)
+        if (hats16 || (s16 & 1u) == 0u) {
+            bool openHat = ((s16 & 3u) == 2u) && (density >= 35u) && (seqGenRandRange(100u) < 65u);
+            if (openHat) {
+                if (nCnt < 5u) notes[nCnt++] = 46u;
+            } else if (density >= 25u && (hats16 ? (seqGenRandRange(100u) < (uint32_t) (45u + density / 2u)) : true)) {
+                if (nCnt < 5u) notes[nCnt++] = useRide ? 51u : 42u;
+            }
+        }
+
+        // Rimshot (GM 37) syncopation & end-of-phrase Tom fills (GM 41/45/48)
+        if (spice >= 40u && (s16 == 3u || s16 == 11u) && seqGenRandRange(100u) < (uint32_t) (spice / 2u)) {
+            if (nCnt < 5u) notes[nCnt++] = 37u;
+        }
+        if (steps >= 16u && st >= (uint8_t) (steps - 3u) && spice >= 50u && seqGenRandRange(100u) < 60u) {
+            static const uint8_t toms[3] = { 48u, 45u, 41u };
+            if (nCnt < 5u) notes[nCnt++] = toms[st - (steps - 3u)];
+        }
+        // Crash (GM 49) on bar 1 downbeat when spice is high
+        if (st == 0u && spice >= 60u && nCnt < 5u) {
+            notes[nCnt++] = 49u;
+        }
+
+        if (nCnt > 0u) {
+            writeStepEvent(buf, (uint16_t) st * 4u, 2u, limitSub, vel, notes, nCnt);
+        }
+    }
+
+    setTrackProfile(seq, track, SEQ_TRK_FAM_PERC, 36u, 51u, 0u);
+    refreshTrackStepActivated(seq, track);
+}
+
 static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, uint8_t density, uint8_t spice) {
     if (seq == 0 || track >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    if (seq->isTimbreDrum909(track)) {
+        generateDrum909Track(seq, track, density, spice);
         return;
     }
     if (style == SEQ_GEN_STYLE_AUTO) {
@@ -2020,6 +2105,11 @@ static void generateDrumRoleTrack(Sequencer *seq, uint8_t track, uint8_t drumRol
 
     StepSeqValue *buf = seq->stepGetSequence(track);
     clearTrackSteps(seq, track);
+
+    if (seq->isTimbreDrum909(track)) {
+        generateDrum909Track(seq, track, density, spice);
+        return;
+    }
 
     for (uint8_t s = 0; s < steps; ++s) {
         uint8_t beatPos = s & 15u;

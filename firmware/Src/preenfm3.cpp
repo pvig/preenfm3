@@ -231,8 +231,10 @@ void preenfm3Loop() {
     }
 
     if (synthState.fullState.synthMode == SYNTH_MODE_EDIT_PFM3) {
-        // Oscillo refreqh : 8 Hz = 125 ms
-        if (unlikely((currentMillis - oscilloMillis) >= 125)) {
+        bool isDrum909View = (synthState.mixerState.instrumentState_[synthState.getCurrentTimbre()].engineType == TIMBRE_ENGINE_909
+                              && synthState.fullState.mainPage != 4);
+        // Oscillo refreqh : 8 Hz = 125 ms (skip in TR-909 editor to preserve the 909 graphic panel)
+        if (!isDrum909View && unlikely((currentMillis - oscilloMillis) >= 125)) {
             oscilloMillis = currentMillis;
             tft.oscilloRrefresh();
             float lf = synth.getLowerNoteFrequency(synthState.getCurrentTimbre());
