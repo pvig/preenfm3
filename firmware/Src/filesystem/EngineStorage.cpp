@@ -11,6 +11,7 @@
 #include "Tb303Timbre.h"
 #include "FminiParams.h"
 #include "FminiTimbre.h"
+#include "Drum606Timbre.h"
 
 // Matches the leading fields of preenfm3 V2 TimbreSharedParams so V2 .bnk files
 // (such as FMINI.BNK) load cleanly on preenfm3-Evo and vice versa.
@@ -38,6 +39,7 @@ int engineStorageNameOffset(uint32_t magic) {
     case DRUM909_PRESET_MAGIC: return (int) sizeof(Drum909Params);
     case TB303_PRESET_MAGIC:   return (int) sizeof(Tb303Params);
     case FMINI_PRESET_MAGIC:   return (int) sizeof(FminiParams);
+    case DRUM606_PRESET_MAGIC: return (int) sizeof(Drum606Params);
     default:                   return -1;
     }
 }
@@ -47,6 +49,7 @@ uint8_t engineStorageMagicToEngine(uint32_t magic) {
     case DRUM909_PRESET_MAGIC: return TIMBRE_ENGINE_909;
     case TB303_PRESET_MAGIC:   return TIMBRE_ENGINE_303;
     case FMINI_PRESET_MAGIC:   return TIMBRE_ENGINE_FMINI;
+    case DRUM606_PRESET_MAGIC: return TIMBRE_ENGINE_606;
     default:                   return TIMBRE_ENGINE_FM;
     }
 }
@@ -80,6 +83,11 @@ bool engineStoragePackSlot(uint8_t engineType, int timbre, const struct OneSynth
         paramSize = sizeof(FminiParams);
         magic = FMINI_PRESET_MAGIC;
         fminiCopyParamsOut(timbre, slot1024);
+        break;
+    case TIMBRE_ENGINE_606:
+        paramSize = sizeof(Drum606Params);
+        magic = DRUM606_PRESET_MAGIC;
+        drum606CopyParamsOut(timbre, slot1024);
         break;
     default:
         return false;
@@ -145,6 +153,10 @@ bool engineStorageUnpackSlot(const char *slot1024, int timbre, struct OneSynthPa
     case TIMBRE_ENGINE_FMINI:
         paramSize = sizeof(FminiParams);
         fminiCopyParamsIn(timbre, slot1024);
+        break;
+    case TIMBRE_ENGINE_606:
+        paramSize = sizeof(Drum606Params);
+        drum606CopyParamsIn(timbre, slot1024);
         break;
     default:
         return false;

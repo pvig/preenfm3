@@ -21,6 +21,7 @@
 #include "FMDisplayDrum909.h"
 #include "FMDisplayTb303.h"
 #include "FMDisplayFmini.h"
+#include "FMDisplayDrum606.h"
 #include "FMDisplay.h"
 #include "SynthState.h"
 #include "preenfm3.h"
@@ -3741,6 +3742,10 @@ void FMDisplayEditor::refreshEditorByStep(int &refreshStatus, int &endRefreshSta
         fminiEditorRefresh(tft_, synthState_, currentTimbre_, refreshStatus, endRefreshStatus);
         return;
     }
+    if (eng == TIMBRE_ENGINE_606 && synthState_->fullState.mainPage != 4) {
+        drum606EditorRefresh(tft_, synthState_, currentTimbre_, refreshStatus, endRefreshStatus);
+        return;
+    }
 
     if (synthState_->fullState.mainPage == -1) {
         switch (refreshStatus) {
@@ -4463,6 +4468,10 @@ void FMDisplayEditor::encoderTurnedPfm3(int encoder6, int ticks) {
         fminiEditorEncoder(tft_, synthState_, currentTimbre_, encoder6, ticks);
         return;
     }
+    if (eng == TIMBRE_ENGINE_606 && synthState_->fullState.mainPage != 4) {
+        drum606EditorEncoder(tft_, synthState_, currentTimbre_, encoder6, ticks);
+        return;
+    }
     struct FullState *fullState = &(synthState_->fullState);
 
     if (unlikely(fullState->mainPage == -1)) {
@@ -4899,6 +4908,10 @@ void FMDisplayEditor::buttonPressed(int button) {
         fminiEditorButton(synthState_, currentTimbre_, button);
         return;
     }
+    if (eng == TIMBRE_ENGINE_606 && synthState_->fullState.mainPage != 4) {
+        drum606EditorButton(synthState_, currentTimbre_, button);
+        return;
+    }
     if (synthState_->fullState.mainPage == -1) {
         if (button >= BUTTON_PFM3_1 && button <= BUTTON_PFM3_6) {
             synthState_->fullState.mainPage = button;
@@ -4984,6 +4997,10 @@ void FMDisplayEditor::buttonLongPressed(int instrument, int button) {
     }
     if (eng == TIMBRE_ENGINE_FMINI && synthState_->fullState.mainPage != 4) {
         fminiEditorButtonLong(synthState_, currentTimbre_, button);
+        return;
+    }
+    if (eng == TIMBRE_ENGINE_606 && synthState_->fullState.mainPage != 4) {
+        drum606EditorButtonLong(synthState_, currentTimbre_, button);
         return;
     }
     if (button == BUTTON_PREVIOUS_INSTRUMENT) {

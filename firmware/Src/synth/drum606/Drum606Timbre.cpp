@@ -1,0 +1,502 @@
+/*
+ * Drum606Timbre.cpp — Native 47.9 kHz analog-modeled TR-606 (Drumatix) engine.
+ * All DSP state lives in .ram_d2 (0 B DTCMRAM, 0 B ROM samples).
+ */
+#include "Drum606Timbre.h"
+
+#include <math.h>
+#include <string.h>
+#include "Common.h"
+
+static constexpr int   kMaxDrum606Kits = 2;
+static constexpr float kSr             = (float) PREENFM_FREQUENCY;
+static constexpr float kTwoPi          = 6.28318530718f;
+static constexpr float kInvSr          = 1.0f / kSr;
+
+// Classic Roland TR-606 / 808 6-oscillator Schmitt-trigger metallic ratios (Hz)
+static constexpr float kMetalBaseFreq[6] = {
+    245.0f, 306.0f, 365.0f, 415.0f, 540.0f, 800.0f
+};
+
+struct D606Svf {
+    float ic1;
+    float ic2;
+    void reset() { ic1 = 0.0f; ic2 = 0.0f; }
+    inline void step(float in, float g, float k, float &lp, float &bp, float &hp) {
+        float a1 = 1.0f / (1.0f + g * (g + k));
+        float a2 = g * a1;
+        float a3 = g * a2;
+        float v3 = in - ic2;
+        float v1 = a1 * ic1 + a2 * v3;
+        float v2 = ic2 + a2 * ic1 + a3 * v3;
+        ic1 = 2.0f * v1 - ic1;
+        ic2 = 2.0f * v2 - ic2;
+        lp = v2;
+        bp = v1;
+        hp = in - k * v1 - v2;
+    }
+};
+
+struct D606KitSlot {
+    // Bass Drum
+    float bdPhase, bdAmpEnv, bdAmpMul, bdPitchEnv, bdPitchMul, bdClickEnv, bdBaseFreq, bdGain;
+    // Snare Drum
+    float sdPhase1, sdPhase2, sdBodyEnv, sdBodyMul, sdNoiseEnv, sdNoiseMul, sdFreq1, sdFreq2, sdGain, sdSnappy;
+    D606Svf sdHpf;
+    // Low Tom & High Tom
+    float tomPhase[2], tomAmpEnv[2], tomAmpMul[2], tomPitchEnv[2], tomPitchMul[2], tomBaseFreq[2], tomGain[2];
+    // Shared 6-oscillator metallic bank
+    float metalPhase[6];
+    // Closed Hat, Open Hat, Cymbal
+    float chEnv, chMul, chGain;
+    float ohEnv, ohMul, ohGain;
+    float cyFastEnv, cyFastMul, cySlowEnv, cySlowMul, cyGain;
+    D606Svf hatFlt;
+    D606Svf cymBp1;
+    D606Svf cymBp2;
+    // PRNG for snare white noise
+    uint32_t rng;
+    int8_t   ownerTimbre;
+};
+
+static D606KitSlot   d606Pool[kMaxDrum606Kits] __attribute__((section(".ram_d2")));
+static Drum606Params d606Params[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d2")));
+static int8_t        d606TimbreSlot[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d2")));
+static uint8_t       d606Initialized = 0u; // Zeroed in .bss on boot
+
+static inline float fastTanh(float x) {
+    if (x > 3.0f) return 1.0f;
+    if (x < -3.0f) return -1.0f;
+    float x2 = x * x;
+    return x * (27.0f + x2) / (27.0f + 9.0f * x2);
+}
+
+static inline float envDecayMul(float ms) {
+    // 60 dB decay (~e^-6.9) over ms milliseconds
+    float samples = ms * (kSr * 0.001f);
+    if (samples < 16.0f) samples = 16.0f;
+    return expf(-6.907755f / samples);
+}
+
+static inline float svfG(float fc) {
+    if (fc < 60.0f) fc = 60.0f;
+    if (fc > kSr * 0.42f) fc = kSr * 0.42f;
+    return tanf(3.14159265f * fc * kInvSr);
+}
+
+static void initDefaultParams(Drum606Params &p) {
+    p.val[D606_BD_LEVEL]  = 112;
+    p.val[D606_BD_TUNE]   = 56;
+    p.val[D606_BD_DECAY]  = 58;
+    p.val[D606_BD_CLICK]  = 64;
+
+    p.val[D606_SD_LEVEL]  = 104;
+    p.val[D606_SD_TUNE]   = 64;
+    p.val[D606_SD_DECAY]  = 56;
+    p.val[D606_SD_SNAPPY] = 88;
+
+    p.val[D606_LT_LEVEL]  = 96;
+    p.val[D606_LT_TUNE]   = 56;
+    p.val[D606_LT_DECAY]  = 58;
+
+    p.val[D606_HT_LEVEL]  = 96;
+    p.val[D606_HT_TUNE]   = 72;
+    p.val[D606_HT_DECAY]  = 52;
+
+    p.val[D606_CH_LEVEL]  = 88;
+    p.val[D606_CH_DECAY]  = 40;
+    p.val[D606_CH_TONE]   = 82;
+    p.val[D606_CH_RESO]   = 48;
+    p.val[D606_CH_NOISE]  = 16;
+
+    p.val[D606_OH_LEVEL]  = 90;
+    p.val[D606_OH_DECAY]  = 72;
+    p.val[D606_OH_TONE]   = 82;
+    p.val[D606_OH_RESO]   = 48;
+    p.val[D606_OH_NOISE]  = 16;
+
+    p.val[D606_CY_LEVEL]  = 86;
+    p.val[D606_CY_DECAY]  = 84;
+    p.val[D606_CY_TONE]   = 76;
+    p.val[D606_CY_RESO]   = 56;
+    p.val[D606_CY_MIX]    = 68;
+    p.val[D606_CY_NOISE]  = 14;
+
+    p.val[D606_KIT_ACCENT] = 96;
+    p.val[D606_KIT_METAL]  = 64;
+    p.val[D606_KIT_DRIVE]  = 24;
+    p.val[D606_KIT_SPREAD] = 64;
+}
+
+static void clearSlot(D606KitSlot &slot) {
+    int8_t owner = slot.ownerTimbre;
+    memset(&slot, 0, sizeof(slot));
+    slot.ownerTimbre = owner;
+    slot.rng = 0x13579BDFu;
+}
+
+static D606KitSlot *acquireSlot(int timbre) {
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES) return nullptr;
+    if (!d606Initialized) drum606Init();
+
+    int8_t s = d606TimbreSlot[timbre];
+    if (s >= 0 && s < kMaxDrum606Kits && d606Pool[s].ownerTimbre == timbre) {
+        return &d606Pool[s];
+    }
+    int pick = -1;
+    for (int i = 0; i < kMaxDrum606Kits; ++i) {
+        if (d606Pool[i].ownerTimbre < 0) {
+            pick = i;
+            break;
+        }
+    }
+    if (pick < 0) {
+        pick = timbre % kMaxDrum606Kits;
+        int prev = d606Pool[pick].ownerTimbre;
+        if (prev >= 0 && prev < NUMBER_OF_TIMBRES) {
+            d606TimbreSlot[prev] = -1;
+        }
+    }
+    d606Pool[pick].ownerTimbre = (int8_t) timbre;
+    clearSlot(d606Pool[pick]);
+    d606TimbreSlot[timbre] = (int8_t) pick;
+    return &d606Pool[pick];
+}
+
+void drum606Init() {
+    if (d606Initialized) return;
+    for (int i = 0; i < kMaxDrum606Kits; ++i) {
+        d606Pool[i].ownerTimbre = -1;
+        clearSlot(d606Pool[i]);
+    }
+    for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+        initDefaultParams(d606Params[t]);
+        d606TimbreSlot[t] = -1;
+    }
+    d606Initialized = 1u;
+}
+
+void drum606Reset(int timbre) {
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES) return;
+    if (!d606Initialized) drum606Init();
+    D606KitSlot *slot = acquireSlot(timbre);
+    if (slot != nullptr) {
+        clearSlot(*slot);
+    }
+}
+
+void drum606NoteOn(int timbre, uint8_t note, uint8_t velocity) {
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || velocity == 0u) return;
+    D606KitSlot *slot = acquireSlot(timbre);
+    if (slot == nullptr) return;
+
+    const Drum606Params &p = d606Params[timbre];
+    const float accentAmt = (float) p.val[D606_KIT_ACCENT] * (1.0f / 127.0f);
+    const float velNorm = (float) (velocity & 0x7Fu) * (1.0f / 127.0f);
+    const float vGain = (1.0f - accentAmt * 0.65f) + accentAmt * 0.65f * velNorm;
+
+    switch (note & 0x7Fu) {
+    case 35:
+    case 36: { // Bass Drum
+        slot->bdPhase = 0.0f;
+        slot->bdBaseFreq = 38.0f + (float) p.val[D606_BD_TUNE] * (48.0f / 127.0f);
+        slot->bdAmpEnv = 1.0f;
+        slot->bdAmpMul = envDecayMul(80.0f + (float) p.val[D606_BD_DECAY] * (460.0f / 127.0f));
+        slot->bdPitchEnv = 1.0f;
+        slot->bdPitchMul = envDecayMul(22.0f);
+        slot->bdClickEnv = (float) p.val[D606_BD_CLICK] * (1.0f / 127.0f);
+        slot->bdGain = ((float) p.val[D606_BD_LEVEL] * (1.0f / 127.0f)) * vGain * 1.15f;
+        break;
+    }
+    case 38:
+    case 39:
+    case 40: { // Snare Drum (also maps GM 39 clap to snappy snare on 606)
+        slot->sdPhase1 = 0.0f;
+        slot->sdPhase2 = 0.0f;
+        float tuneMul = 0.72f + (float) p.val[D606_SD_TUNE] * (0.65f / 127.0f);
+        slot->sdFreq1 = 185.0f * tuneMul;
+        slot->sdFreq2 = 335.0f * tuneMul;
+        slot->sdBodyEnv = 1.0f;
+        slot->sdBodyMul = envDecayMul(75.0f + (float) p.val[D606_SD_DECAY] * (160.0f / 127.0f));
+        slot->sdNoiseEnv = 1.0f;
+        slot->sdNoiseMul = envDecayMul(90.0f + (float) p.val[D606_SD_DECAY] * (320.0f / 127.0f));
+        slot->sdSnappy = (float) p.val[D606_SD_SNAPPY] * (1.0f / 127.0f);
+        slot->sdGain = ((float) p.val[D606_SD_LEVEL] * (1.0f / 127.0f)) * vGain * 0.95f;
+        break;
+    }
+    case 41:
+    case 43:
+    case 45: { // Low Tom
+        slot->tomPhase[0] = 0.0f;
+        slot->tomBaseFreq[0] = 75.0f + (float) p.val[D606_LT_TUNE] * (55.0f / 127.0f);
+        slot->tomAmpEnv[0] = 1.0f;
+        slot->tomAmpMul[0] = envDecayMul(95.0f + (float) p.val[D606_LT_DECAY] * (360.0f / 127.0f));
+        slot->tomPitchEnv[0] = 1.0f;
+        slot->tomPitchMul[0] = envDecayMul(42.0f);
+        slot->tomGain[0] = ((float) p.val[D606_LT_LEVEL] * (1.0f / 127.0f)) * vGain * 0.95f;
+        break;
+    }
+    case 47:
+    case 48:
+    case 50: { // High Tom
+        slot->tomPhase[1] = 0.0f;
+        slot->tomBaseFreq[1] = 125.0f + (float) p.val[D606_HT_TUNE] * (95.0f / 127.0f);
+        slot->tomAmpEnv[1] = 1.0f;
+        slot->tomAmpMul[1] = envDecayMul(85.0f + (float) p.val[D606_HT_DECAY] * (300.0f / 127.0f));
+        slot->tomPitchEnv[1] = 1.0f;
+        slot->tomPitchMul[1] = envDecayMul(35.0f);
+        slot->tomGain[1] = ((float) p.val[D606_HT_LEVEL] * (1.0f / 127.0f)) * vGain * 0.95f;
+        break;
+    }
+    case 42:
+    case 44: { // Closed Hi-Hat (chokes Open Hat with 3 ms fade)
+        slot->chEnv = 1.0f;
+        slot->chMul = envDecayMul(25.0f + (float) p.val[D606_CH_DECAY] * (110.0f / 127.0f));
+        slot->chGain = ((float) p.val[D606_CH_LEVEL] * (1.0f / 127.0f)) * vGain * 0.72f;
+        if (slot->ohEnv > 0.0001f) {
+            slot->ohMul = envDecayMul(3.5f);
+        }
+        break;
+    }
+    case 46: { // Open Hi-Hat (chokes Closed Hat with 3 ms fade)
+        slot->ohEnv = 1.0f;
+        slot->ohMul = envDecayMul(120.0f + (float) p.val[D606_OH_DECAY] * (680.0f / 127.0f));
+        slot->ohGain = ((float) p.val[D606_OH_LEVEL] * (1.0f / 127.0f)) * vGain * 0.76f;
+        if (slot->chEnv > 0.0001f) {
+            slot->chMul = envDecayMul(3.5f);
+        }
+        break;
+    }
+    case 49:
+    case 51:
+    case 57:
+    case 59: { // Cymbal (dual-slope metallic shimmer)
+        slot->cyFastEnv = 1.0f;
+        slot->cyFastMul = envDecayMul(110.0f);
+        slot->cySlowEnv = 1.0f;
+        slot->cySlowMul = envDecayMul(260.0f + (float) p.val[D606_CY_DECAY] * (1400.0f / 127.0f));
+        slot->cyGain = ((float) p.val[D606_CY_LEVEL] * (1.0f / 127.0f)) * vGain * 0.72f;
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+uint8_t drum606RenderBlock(int timbre, float *outStereo, float volumeGain) {
+    if (!d606Initialized || timbre < 0 || timbre >= NUMBER_OF_TIMBRES) {
+        memset(outStereo, 0, sizeof(float) * BLOCK_SIZE * 2);
+        return 0u;
+    }
+    int8_t s = d606TimbreSlot[timbre];
+    if (s < 0 || s >= kMaxDrum606Kits || d606Pool[s].ownerTimbre != timbre) {
+        memset(outStereo, 0, sizeof(float) * BLOCK_SIZE * 2);
+        return 0u;
+    }
+
+    D606KitSlot &slot = d606Pool[s];
+    const Drum606Params &p = d606Params[timbre];
+
+    bool anyMetal = (slot.chEnv > 1e-4f || slot.ohEnv > 1e-4f || slot.cySlowEnv > 1e-4f);
+    bool anyActive = anyMetal || (slot.bdAmpEnv > 1e-4f) || (slot.sdBodyEnv > 1e-4f)
+                     || (slot.sdNoiseEnv > 1e-4f) || (slot.tomAmpEnv[0] > 1e-4f)
+                     || (slot.tomAmpEnv[1] > 1e-4f);
+
+    if (!anyActive) {
+        memset(outStereo, 0, sizeof(float) * BLOCK_SIZE * 2);
+        return 0u;
+    }
+
+    // Block-rate filter coefficients
+    const float metalScale = 0.75f + (float) p.val[D606_KIT_METAL] * (0.55f / 127.0f);
+    const float spreadScale = 0.55f + (float) p.val[D606_KIT_SPREAD] * (0.90f / 127.0f);
+    float metalInc[6];
+    if (anyMetal) {
+        const float f0 = kMetalBaseFreq[0];
+        for (int m = 0; m < 6; ++m) {
+            float ratio = 1.0f + (kMetalBaseFreq[m] / f0 - 1.0f) * spreadScale;
+            metalInc[m] = f0 * ratio * metalScale * kInvSr;
+        }
+    }
+    const bool useOhParams = (slot.ohEnv > slot.chEnv);
+    const float hatTone  = (float) p.val[useOhParams ? D606_OH_TONE  : D606_CH_TONE];
+    const float hatReso  = (float) p.val[useOhParams ? D606_OH_RESO  : D606_CH_RESO];
+    const float hatNoise = (float) p.val[useOhParams ? D606_OH_NOISE : D606_CH_NOISE] * (0.55f / 127.0f);
+    const float kHat     = 1.35f - hatReso * (1.15f / 127.0f);
+
+    const float cymReso  = (float) p.val[D606_CY_RESO];
+    const float kCym1    = 1.25f - cymReso * (1.05f / 127.0f);
+    const float kCym2    = 1.30f - cymReso * (1.08f / 127.0f);
+    const float cymHiMix = (float) p.val[D606_CY_MIX] * (1.0f / 127.0f);
+    const float cymNoise = (float) p.val[D606_CY_NOISE] * (0.50f / 127.0f);
+
+    const float gHat  = svfG(4200.0f + hatTone * (6200.0f / 127.0f));
+    const float gCym1 = svfG(2400.0f + (float) p.val[D606_CY_TONE] * (2400.0f / 127.0f));
+    const float gCym2 = svfG(6800.0f + (float) p.val[D606_CY_TONE] * (4800.0f / 127.0f));
+    const float gSdHp = svfG(1400.0f + (float) p.val[D606_SD_SNAPPY] * (1800.0f / 127.0f));
+
+    const float driveAmt = 1.0f + (float) p.val[D606_KIT_DRIVE] * (2.5f / 127.0f);
+    const float gain = volumeGain * 2.4f;
+
+    float *out = outStereo;
+    for (int i = 0; i < BLOCK_SIZE; ++i) {
+        float mixL = 0.0f;
+        float mixR = 0.0f;
+
+        // 1. Bass Drum (center)
+        if (slot.bdAmpEnv > 1e-4f) {
+            float freq = slot.bdBaseFreq * (1.0f + 2.4f * slot.bdPitchEnv);
+            slot.bdPhase += freq * kTwoPi * kInvSr;
+            if (slot.bdPhase >= kTwoPi) slot.bdPhase -= kTwoPi;
+            float body = sinf(slot.bdPhase);
+            // Subtle bridged-T warm saturation + attack click
+            float smp = (fastTanh(body * 1.45f) + slot.bdClickEnv * 0.65f * body) * slot.bdAmpEnv * slot.bdGain;
+            mixL += smp;
+            mixR += smp;
+            slot.bdAmpEnv *= slot.bdAmpMul;
+            slot.bdPitchEnv *= slot.bdPitchMul;
+            slot.bdClickEnv *= 0.965f;
+        } else {
+            slot.bdAmpEnv = 0.0f;
+        }
+
+        // 2. Snare Drum (center)
+        if (slot.sdBodyEnv > 1e-4f || slot.sdNoiseEnv > 1e-4f) {
+            float body = 0.0f;
+            if (slot.sdBodyEnv > 1e-4f) {
+                slot.sdPhase1 += slot.sdFreq1 * kTwoPi * kInvSr;
+                if (slot.sdPhase1 >= kTwoPi) slot.sdPhase1 -= kTwoPi;
+                slot.sdPhase2 += slot.sdFreq2 * kTwoPi * kInvSr;
+                if (slot.sdPhase2 >= kTwoPi) slot.sdPhase2 -= kTwoPi;
+                body = (sinf(slot.sdPhase1) * 0.65f + sinf(slot.sdPhase2) * 0.45f) * slot.sdBodyEnv;
+                slot.sdBodyEnv *= slot.sdBodyMul;
+            } else {
+                slot.sdBodyEnv = 0.0f;
+            }
+            float snap = 0.0f;
+            if (slot.sdNoiseEnv > 1e-4f) {
+                slot.rng = 1664525u * slot.rng + 1013904223u;
+                float wn = ((float) ((int32_t) slot.rng >> 16)) * (1.0f / 32768.0f);
+                float lp, bp, hp;
+                slot.sdHpf.step(wn, gSdHp, 0.9f, lp, bp, hp);
+                snap = (hp * 0.65f + bp * 0.45f) * slot.sdNoiseEnv * slot.sdSnappy;
+                slot.sdNoiseEnv *= slot.sdNoiseMul;
+            } else {
+                slot.sdNoiseEnv = 0.0f;
+            }
+            float smp = (body * 0.7f + snap * 1.1f) * slot.sdGain;
+            mixL += smp;
+            mixR += smp;
+        }
+
+        // 3. Low Tom (slightly left) & High Tom (slightly right)
+        for (int t = 0; t < 2; ++t) {
+            if (slot.tomAmpEnv[t] > 1e-4f) {
+                float freq = slot.tomBaseFreq[t] * (1.0f + 0.65f * slot.tomPitchEnv[t]);
+                slot.tomPhase[t] += freq * kTwoPi * kInvSr;
+                if (slot.tomPhase[t] >= kTwoPi) slot.tomPhase[t] -= kTwoPi;
+                float smp = fastTanh(sinf(slot.tomPhase[t]) * 1.25f) * slot.tomAmpEnv[t] * slot.tomGain[t];
+                mixL += smp * ((t == 0) ? 1.15f : 0.85f);
+                mixR += smp * ((t == 0) ? 0.85f : 1.15f);
+                slot.tomAmpEnv[t] *= slot.tomAmpMul[t];
+                slot.tomPitchEnv[t] *= slot.tomPitchMul[t];
+            } else {
+                slot.tomAmpEnv[t] = 0.0f;
+            }
+        }
+
+        // 4. Shared 6-oscillator metallic bank -> CH / OH / CY
+        if (anyMetal) {
+            float metal = 0.0f;
+            for (int m = 0; m < 6; ++m) {
+                slot.metalPhase[m] += metalInc[m];
+                if (slot.metalPhase[m] >= 1.0f) slot.metalPhase[m] -= 1.0f;
+                metal += (slot.metalPhase[m] < 0.5f) ? 0.16667f : -0.16667f;
+            }
+            float mNoise = 0.0f;
+            if (hatNoise > 0.001f || cymNoise > 0.001f) {
+                slot.rng = 1664525u * slot.rng + 1013904223u;
+                mNoise = ((float) ((int32_t) slot.rng >> 16)) * (1.0f / 32768.0f);
+            }
+
+            if (slot.chEnv > 1e-4f || slot.ohEnv > 1e-4f) {
+                float lp, bp, hp;
+                float hatIn = metal * (1.0f - hatNoise * 0.5f) + mNoise * hatNoise;
+                slot.hatFlt.step(hatIn, gHat, kHat, lp, bp, hp);
+                float hatSrc = hp * 0.72f + bp * 0.45f;
+                float hatSmp = 0.0f;
+                if (slot.chEnv > 1e-4f) {
+                    hatSmp += hatSrc * slot.chEnv * slot.chGain;
+                    slot.chEnv *= slot.chMul;
+                } else {
+                    slot.chEnv = 0.0f;
+                }
+                if (slot.ohEnv > 1e-4f) {
+                    hatSmp += hatSrc * slot.ohEnv * slot.ohGain;
+                    slot.ohEnv *= slot.ohMul;
+                } else {
+                    slot.ohEnv = 0.0f;
+                }
+                mixL += hatSmp * 0.90f;
+                mixR += hatSmp * 1.10f;
+            }
+
+            if (slot.cySlowEnv > 1e-4f) {
+                float lp1, bp1, hp1, lp2, bp2, hp2;
+                float cymIn = metal * (1.0f - cymNoise * 0.5f) + mNoise * cymNoise;
+                slot.cymBp1.step(cymIn, gCym1, kCym1, lp1, bp1, hp1);
+                slot.cymBp2.step(cymIn, gCym2, kCym2, lp2, bp2, hp2);
+                float env = 0.55f * slot.cyFastEnv + 0.45f * slot.cySlowEnv;
+                float loBand = bp1 * (1.0f - cymHiMix * 0.65f);
+                float hiBand = (hp2 * 0.70f + bp2 * 0.40f) * (0.35f + cymHiMix * 0.95f);
+                float cySmp = (loBand + hiBand) * env * slot.cyGain;
+                mixL += cySmp * 1.10f;
+                mixR += cySmp * 0.90f;
+                slot.cyFastEnv *= slot.cyFastMul;
+                slot.cySlowEnv *= slot.cySlowMul;
+            } else {
+                slot.cyFastEnv = 0.0f;
+                slot.cySlowEnv = 0.0f;
+            }
+        }
+
+        if (driveAmt > 1.01f) {
+            mixL = fastTanh(mixL * driveAmt) / (0.65f + 0.35f * driveAmt);
+            mixR = fastTanh(mixR * driveAmt) / (0.65f + 0.35f * driveAmt);
+        }
+
+        *out++ = mixL * gain;
+        *out++ = mixR * gain;
+    }
+
+    return 1u;
+}
+
+uint8_t drum606GetParam(int timbre, int paramId) {
+    if (!d606Initialized) drum606Init();
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || paramId < 0 || paramId >= D606_PARAM_COUNT) {
+        return 0u;
+    }
+    return d606Params[timbre].val[paramId];
+}
+
+void drum606SetParam(int timbre, int paramId, uint8_t value) {
+    if (!d606Initialized) drum606Init();
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || paramId < 0 || paramId >= D606_PARAM_COUNT) {
+        return;
+    }
+    if (value > 127u) value = 127u;
+    d606Params[timbre].val[paramId] = value;
+}
+
+void drum606CopyParamsOut(int timbre, void *dst) {
+    if (!d606Initialized) drum606Init();
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || dst == nullptr) return;
+    memcpy(dst, &d606Params[timbre], sizeof(Drum606Params));
+}
+
+void drum606CopyParamsIn(int timbre, const void *src) {
+    if (!d606Initialized) drum606Init();
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || src == nullptr) return;
+    memcpy(&d606Params[timbre], src, sizeof(Drum606Params));
+}

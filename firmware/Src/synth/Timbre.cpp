@@ -23,6 +23,7 @@
 #include "Drum909Timbre.h"
 #include "Tb303Timbre.h"
 #include "FminiTimbre.h"
+#include "Drum606Timbre.h"
 
 #define INV127 .00787401574803149606f
 #define INV16 .0625
@@ -357,7 +358,7 @@ void Timbre::initVoicePointer(int n, Voice *voice) {
 
 void Timbre::noteOn(char note, char velocity) {
     uint8_t eng = mixerState_->instrumentState_[timbreNumber_].engineType;
-    if (unlikely(eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303 || eng == TIMBRE_ENGINE_FMINI)) {
+    if (unlikely(eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303 || eng == TIMBRE_ENGINE_FMINI || eng == TIMBRE_ENGINE_606)) {
         if (params_.engineArp1.clock) {
             arpeggiatorNoteOn(note, velocity);
         } else {
@@ -382,7 +383,7 @@ void Timbre::noteOn(char note, char velocity) {
 
 void Timbre::noteOff(char note) {
     uint8_t eng = mixerState_->instrumentState_[timbreNumber_].engineType;
-    if (unlikely(eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303 || eng == TIMBRE_ENGINE_FMINI)) {
+    if (unlikely(eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303 || eng == TIMBRE_ENGINE_FMINI || eng == TIMBRE_ENGINE_606)) {
         if (params_.engineArp1.clock) {
             arpeggiatorNoteOff(note);
         } else {
@@ -449,6 +450,12 @@ void Timbre::preenNoteOn(char note, char velocity, bool restored) {
     if (unlikely(eng == TIMBRE_ENGINE_FMINI)) {
         if (numberOfVoices_ > 0) {
             fminiNoteOn(timbreNumber_, (uint8_t) (note & 0x7f), (uint8_t) velocity, (uint8_t) numberOfVoices_);
+        }
+        return;
+    }
+    if (unlikely(eng == TIMBRE_ENGINE_606)) {
+        if (numberOfVoices_ > 0) {
+            drum606NoteOn(timbreNumber_, (uint8_t) (note & 0x7f), (uint8_t) velocity);
         }
         return;
     }
@@ -554,7 +561,7 @@ void Timbre::preenNoteOnUpdateMatrix(int voiceToUse, int note, int velocity) {
 
 void Timbre::preenNoteOff(char note, bool restoreNotes) {
     uint8_t eng = mixerState_->instrumentState_[timbreNumber_].engineType;
-    if (unlikely(eng == TIMBRE_ENGINE_909)) {
+    if (unlikely(eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_606)) {
         return;
     }
     if (unlikely(eng == TIMBRE_ENGINE_303)) {
@@ -937,6 +944,18 @@ uint8_t Timbre::renderFminiBlock(float volumeGain) {
         return active;
     }
     return fminiRenderBlock(timbreNumber_, sampleBlock_, volumeGain);
+}
+
+uint8_t Timbre::renderDrum606Block(float volumeGain) {
+    if (params_.effect1.type != FILTER_OFF && numberOfVoices_ > 0 && voiceNumber_[0] >= 0) {
+        Voice *v0 = voices_[voiceNumber_[0]];
+        float *vBuf = v0->getSampleBlock();
+        uint8_t active = drum606RenderBlock(timbreNumber_, vBuf, volumeGain);
+        v0->fxAfterBlock();
+        memcpy(sampleBlock_, vBuf, sizeof(float) * BLOCK_SIZE * 2);
+        return active;
+    }
+    return drum606RenderBlock(timbreNumber_, sampleBlock_, volumeGain);
 }
 
 void Timbre::voicesToTimbre(float volumeGain) {
