@@ -22,9 +22,9 @@ struct Tb303Slot {
     uint8_t        active;
 };
 
-static Tb303Slot   tb303Slots[kMaxTb303Slots] __attribute__((section(".ram_d2")));
-static Tb303Params tb303Params[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d2")));
-static int8_t      tb303TimbreSlot[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d2")));
+static Tb303Slot   tb303Slots[kMaxTb303Slots] __attribute__((section(".ram_d2b_cached")));
+static Tb303Params tb303Params[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d2b_cached")));
+static int8_t      tb303TimbreSlot[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d2b_cached")));
 static uint8_t     tb303Initialized = 0u; // Zeroed in .bss on boot so tb303Init() always runs
 
 enum Tb303ControlChange {

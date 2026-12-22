@@ -406,28 +406,39 @@ protected:
 //-------------------------------------------------------------------------------------------------
 // inlined functions:
 
+static INLINE float open303FastExp2f(float x) {
+    if (x < -10.0f) x = -10.0f;
+    if (x > 10.0f)  x = 10.0f;
+    float xi = floorf(x);
+    float f = x - xi;
+    float p = 1.0f + f * (0.6931472f + f * (0.2402265f + f * 0.0666263f));
+    union { float fl; unsigned int u; } v;
+    v.u = (unsigned int)((int)xi + 127) << 23;
+    return p * v.fl;
+}
+
 INLINE float Open303::getSample() {
     if (idle)
         return 0.0f;
 
-    // calculate instantaneous oscillator frequency and set up the oscillator:
+    // Step pitch slew and filter/amp envelopes at audio rate:
     float instFreq = pitchSlewLimiter.getSample(oscFreq);
-    oscillator.setFrequency(instFreq * pitchWheelFactor);
-    oscillator.calculateIncrement();
-
-    // calculate instantaneous cutoff frequency from the nominal cutoff and all its modifiers:
     float mainEnvOut = mainEnv.getSample();
     float tmp1 = n1 * rc1.getSample(mainEnvOut);
     float tmp2 = (accentGain > 0.0f) ? mainEnvOut : 0.0f;
     tmp2 = n2 * rc2.getSample(tmp2);
-    // Update exp2f + TeeBeeFilter coefficients every 4 samples (12 kHz control rate -> inaudible, 4x faster)
-    if ((ctrlCounter++ & 3u) == 0u) {
+
+    // Update oscillator increment + TeeBeeFilter cutoff every 8 samples (6 kHz control rate -> inaudible, 8x faster)
+    if ((ctrlCounter++ & 7u) == 0u) {
+        oscillator.setFrequency(instFreq * pitchWheelFactor);
+        oscillator.calculateIncrement();
         float envModOct = envScaler * (tmp1 - envOffset) + accentGain * tmp2;
-        filter.setCutoff(cutoff * exp2f(envModOct));
+        filter.setCutoff(cutoff * open303FastExp2f(envModOct));
     }
 
     float ampEnvOut = ampEnv.getSample();
-    if (ampEnv.isNoteOn())
+    const bool noteOn = ampEnv.isNoteOn();
+    if (noteOn)
         ampEnvOut += 0.45f * mainEnvOut + accentGain * 4.0f * mainEnvOut;
     ampEnvOut = ampDeClicker.getSample(ampEnvOut);
 
@@ -456,8 +467,8 @@ INLINE float Open303::getSample() {
     tmp = notch.getSample(tmp);
     tmp *= ampEnvOut * ampScaler;
 
-    // find out whether we may switch ourselves off for the next call:
-    idle = (ampEnv.endIsReached() && fabsf(tmp) < 0.000001f);
+    // find out whether we may switch ourselves off for the next call (inlined, zero function call):
+    idle = (!noteOn && ampEnvOut < 0.000001f && fabsf(tmp) < 0.000001f);
 
     return tmp;
 }
