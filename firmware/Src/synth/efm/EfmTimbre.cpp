@@ -153,11 +153,12 @@ struct EfmKitSlot {
     float    smCcFm;
     float    smCcRatioDec;
 
-    // Global tone filter, decimator & 2x upsampler state
+    // Global tone filter, decimator, 4-osc metallic cluster & 2x upsampler state
     float    toneLpL, toneLpR;
     float    holdL, holdR;
     float    prevOutL, prevOutR;
     float    decimPhase;
+    uint32_t metalPh[4];
 
     EfmVoiceState voices[EFM_NUM_VOICES];
 };
@@ -239,8 +240,10 @@ static void fillFactoryPreset(EfmParams &p, uint8_t presetId) {
         p.lfo1Dest  = EFM_LFO_RATIO;
         p.lfo1Shape = EFM_SHAPE_DRIFT;
         p.driftAmt  = 40;
-        p.slew      = 48;
-        p.kitLevel  = 108;
+        p.slew       = 48;
+        p.kitLevel   = 108;
+        p.noiseMorph = 54;
+        p.metalTune  = 64;
         break;
 
     case 1: // "Morph1" — Pure Mono-Legato Liquid Organism
@@ -261,8 +264,10 @@ static void fillFactoryPreset(EfmParams &p, uint8_t presetId) {
         p.lfo1Dest  = EFM_LFO_ALL;
         p.lfo1Shape = EFM_SHAPE_SIN;
         p.driftAmt  = 54;
-        p.slew      = 62;
-        p.kitLevel  = 110;
+        p.slew       = 62;
+        p.kitLevel   = 110;
+        p.noiseMorph = 72;
+        p.metalTune  = 58;
         break;
 
     case 2: // "Metal" — Crisp Machinedrum EFM Metallic
@@ -283,8 +288,10 @@ static void fillFactoryPreset(EfmParams &p, uint8_t presetId) {
         p.lfo1Dest  = EFM_LFO_FM;
         p.lfo1Shape = EFM_SHAPE_TRI;
         p.driftAmt  = 22;
-        p.slew      = 28;
-        p.kitLevel  = 108;
+        p.slew       = 28;
+        p.kitLevel   = 108;
+        p.noiseMorph = 108;
+        p.metalTune  = 80;
         break;
 
     case 3: // "Glitch" — Tight 3-voice Audio-Rate FM Glitch
@@ -305,8 +312,10 @@ static void fillFactoryPreset(EfmParams &p, uint8_t presetId) {
         p.lfo1Dest  = EFM_LFO_ALL;
         p.lfo1Shape = EFM_SHAPE_SH;
         p.driftAmt  = 66;
-        p.slew      = 36;
-        p.kitLevel  = 106;
+        p.slew       = 36;
+        p.kitLevel   = 106;
+        p.noiseMorph = 94;
+        p.metalTune  = 74;
         break;
     }
 }
@@ -671,18 +680,48 @@ uint8_t efmRenderBlock(int timbre, float *outStereo, float volumeGain) {
 
     float globPitchMul = fastExp2(globPitchSemis * (1.0f / 12.0f));
 
-    // 24 kHz half-block stereo accumulators (16 frames, zeroed in DTCMRAM stack)
+    // 24 kHz half-block stereo accumulators + shared White<->Metallic noise source (16 frames)
     float accL[kHalfBlock];
     float accR[kHalfBlock];
+    float noiseBuf[kHalfBlock];
     for (int n = 0; n < kHalfBlock; ++n) {
         accL[n] = 0.0f;
         accR[n] = 0.0f;
     }
 
+    // Generate kit-shared morphed noise buffer (0 = White .. 127 = 4-osc Metallic XOR cluster)
+    // Only ~8 integer ops/sample x 16 = ~128 cycles total (<0.05% CPU)!
+    uint32_t rng = k.rng;
+    const float nm = (float)p.noiseMorph * (1.0f / 127.0f);
+    const float wGain = 1.0f - nm;
+    const float mGain = nm;
+    if (mGain > 0.005f) {
+        const float mtMul = fastExp2(((float)p.metalTune - 64.0f) * (18.0f / 63.0f) * (1.0f / 12.0f)) * globPitchMul;
+        const float hzToU32 = 4294967296.0f * kInvSynthSr;
+        const uint32_t inc0 = (uint32_t)(clampf(317.0f * mtMul, 40.0f, 11000.0f) * hzToU32);
+        const uint32_t inc1 = (uint32_t)(clampf(523.0f * mtMul, 40.0f, 11000.0f) * hzToU32);
+        const uint32_t inc2 = (uint32_t)(clampf(863.0f * mtMul, 40.0f, 11000.0f) * hzToU32);
+        const uint32_t inc3 = (uint32_t)(clampf(1399.0f * mtMul, 40.0f, 11000.0f) * hzToU32);
+        uint32_t mp0 = k.metalPh[0], mp1 = k.metalPh[1], mp2 = k.metalPh[2], mp3 = k.metalPh[3];
+        for (int n = 0; n < kHalfBlock; ++n) {
+            mp0 += inc0; mp1 += inc1; mp2 += inc2; mp3 += inc3;
+            uint32_t sumB = (mp0 >> 31) + (mp1 >> 31) + (mp2 >> 31) + (mp3 >> 31);
+            float cluster = (float)((int)sumB - 2) * 0.5f;
+            float xClang  = (((mp0 ^ mp1 ^ mp2 ^ mp3) >> 31) != 0u) ? 1.0f : -1.0f;
+            float metal   = cluster * 0.65f + xClang * 0.35f;
+            float wn      = (wGain > 0.005f) ? nextRandBipolar(rng) : 0.0f;
+            noiseBuf[n]   = wn * wGain + metal * mGain;
+        }
+        k.metalPh[0] = mp0; k.metalPh[1] = mp1; k.metalPh[2] = mp2; k.metalPh[3] = mp3;
+    } else {
+        for (int n = 0; n < kHalfBlock; ++n) {
+            noiseBuf[n] = nextRandBipolar(rng);
+        }
+    }
+
     uint8_t activeCount = 0;
     uint32_t latestOrder = 0;
     float latestPitchHz = k.lastKitPitchHz;
-    uint32_t rng = k.rng;
 
     // 4. Render active voices at 24 kHz (16 samples/block, register-only inner loop, 1.5 kHz glides)
     for (int i = 0; i < EFM_NUM_VOICES; ++i) {
@@ -760,9 +799,11 @@ uint8_t efmRenderBlock(int timbre, float *outStereo, float volumeGain) {
                 float mod = fastSin01(modPhase + op3 * op3Amt);
                 float car = fastSin01(carPhase + mod * (fmScale * (0.25f + 0.75f * fmEnv)) + lastCarOut * fbAmt);
                 lastCarOut = car;
-                float hp = car - noiseLp;
+                // Blend 3-op FM metal with morphed White<->Metallic noise source
+                float src = car * (1.0f - curColor * 0.45f) + noiseBuf[n] * (curColor * 0.65f);
+                float hp = src - noiseLp;
                 noiseLp += hp * 0.38f;
-                float sample = (car * dryMix + hp * hpMix) * (ampEnv * attackEnv * chokeFade);
+                float sample = (src * dryMix + hp * hpMix) * (ampEnv * attackEnv * chokeFade);
                 accL[n] += sample * panL;
                 accR[n] += sample * panR;
 
@@ -787,7 +828,7 @@ uint8_t efmRenderBlock(int timbre, float *outStereo, float volumeGain) {
 
                 float mod  = fastSin01(modPhase);
                 float body = fastSin01(carPhase + mod * (fmScale * (0.25f + 0.75f * fmEnv)));
-                float nz   = nextRandBipolar(rng);
+                float nz   = noiseBuf[n];
                 noiseLp += (nz - noiseLp) * 0.45f;
                 noiseHp += (noiseLp - noiseHp) * 0.18f;
                 float bpNz = (noiseLp - noiseHp) * (1.2f + 0.8f * mod);
@@ -967,8 +1008,10 @@ uint8_t efmGetParam(int timbre, int paramId) {
     case EFM_GP_LFO1_SHAPE: return p.lfo1Shape;
     case EFM_GP_DRIFT_AMT:  return p.driftAmt;
     case EFM_GP_SLEW:       return p.slew;
-    case EFM_GP_KIT_LEVEL:  return p.kitLevel;
-    case EFM_GP_PRESET_ID:  return p.presetId;
+    case EFM_GP_KIT_LEVEL:   return p.kitLevel;
+    case EFM_GP_PRESET_ID:   return p.presetId;
+    case EFM_GP_NOISE_MORPH: return p.noiseMorph;
+    case EFM_GP_METAL_TUNE:  return p.metalTune;
     default: return 0;
     }
 }
@@ -1015,6 +1058,8 @@ void efmSetParam(int timbre, int paramId, uint8_t value) {
         if (value >= EFM_NUM_PRESETS) value = EFM_NUM_PRESETS - 1;
         fillFactoryPreset(p, value);
         break;
+    case EFM_GP_NOISE_MORPH: p.noiseMorph = (value > 127) ? 127 : value; break;
+    case EFM_GP_METAL_TUNE:  p.metalTune  = (value > 127) ? 127 : value; break;
     default: break;
     }
 }

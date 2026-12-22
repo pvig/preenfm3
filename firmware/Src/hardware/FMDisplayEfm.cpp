@@ -17,10 +17,11 @@ static const char *const kVoiceParamLabels[EFM_VP_COUNT] = {
     "Pitch", "Ratio", "FM", "Decay", "Sweep", "SwpTm", "Glide", "Color", "Level", "Pan"
 };
 
-static const char *const kGlobalParamLabels[12] = {
+static const char *const kGlobalParamLabels[14] = {
     "Glide", "Mode", "Fold", "Tone",
     "Rate", "Depth", "Dest", "Shape",
-    "Drift", "Slew", "Level", "Kit"
+    "Drift", "Slew", "Level", "Kit",
+    "NzMrp", "MtTun"
 };
 
 struct EfmPageDef {
@@ -81,11 +82,19 @@ static const EfmPageDef kPageMod = {
     36
 };
 
-static const EfmPageDef kPageKit = {
-    "Kit Liquid & Tone",
-    { EFM_GP_KIT_GLIDE, EFM_GP_PLAY_MODE, EFM_GP_FOLD,
-      EFM_GP_TONE, EFM_GP_KIT_LEVEL, EFM_GP_PRESET_ID },
-    36
+static const EfmPageDef kPageKit[2] = {
+    {
+        "Kit Liquid & Tone",
+        { EFM_GP_KIT_GLIDE, EFM_GP_PLAY_MODE, EFM_GP_FOLD,
+          EFM_GP_TONE, EFM_GP_KIT_LEVEL, EFM_GP_PRESET_ID },
+        36
+    },
+    {
+        "Kit Noise Morph",
+        { EFM_GP_NOISE_MORPH, EFM_GP_METAL_TUNE, EFM_GP_FOLD,
+          EFM_GP_TONE, EFM_GP_KIT_LEVEL, EFM_GP_PRESET_ID },
+        38
+    }
 };
 
 static const EfmBtnDef kPartsBtns[6] = {
@@ -103,10 +112,11 @@ static const char *const kRootLabels[6] = {
 
 static uint8_t efmCurBtn __attribute__((section(".ram_d3"))) = 0u;
 static uint8_t efmSubPage[6] __attribute__((section(".ram_d3"))) = { 0, 0, 0, 0, 0, 0 };
+static uint8_t efmKitSub __attribute__((section(".ram_d3"))) = 0u;
 
 static const EfmPageDef& currentPage(int mainPage) {
     if (mainPage == 1) return kPageMod;
-    if (mainPage == 2) return kPageKit;
+    if (mainPage == 2) return kPageKit[efmKitSub & 1u];
     uint8_t b = (efmCurBtn < 6u) ? efmCurBtn : 0u;
     uint8_t s = (efmSubPage[b] < kPartsBtns[b].numPages) ? efmSubPage[b] : 0u;
     return kPartsBtns[b].pages[s];
@@ -138,7 +148,7 @@ static int getParamMax(int paramId) {
 }
 
 static bool isBipolarParam(int paramId) {
-    if (paramId == EFM_GP_TONE) return true;
+    if (paramId == EFM_GP_TONE || paramId == EFM_GP_METAL_TUNE) return true;
     if (paramId >= 0 && paramId < EFM_GLOBAL_BASE) {
         int vp = paramId % EFM_VP_COUNT;
         return (vp == EFM_VP_SWEEP || vp == EFM_VP_PAN || vp == EFM_VP_PITCH);
@@ -366,7 +376,9 @@ void efmEditorRefresh(FirmwareTftDisplay *tft, SynthState *synthState, int timbr
             } else {
                 const char *lbl = (btn == 0) ? "Parts" : ((btn == 1) ? "Mod" : ((btn == 2) ? "Kit" : ""));
                 bool active = (btn == mainPage);
-                drawEfmButton(tft, lbl, (uint8_t) btn, (btn <= 2) ? 1 : 0, active ? 1 : 0, btn <= 2);
+                uint8_t nStates = (btn == 2) ? 2u : ((btn <= 2) ? 1u : 0u);
+                uint8_t actState = active ? ((btn == 2) ? (uint8_t)((efmKitSub & 1u) + 1u) : 1u) : 0u;
+                drawEfmButton(tft, lbl, (uint8_t) btn, nStates, actState, btn <= 2);
             }
             break;
         }
@@ -461,7 +473,12 @@ void efmEditorButton(SynthState *synthState, int timbre, int button) {
         }
         synthState->propagateNewPfm3Page();
     } else if ((mainPage == 1 || mainPage == 2) && button >= BUTTON_PFM3_1 && button <= BUTTON_PFM3_3) {
-        synthState->fullState.mainPage = button - BUTTON_PFM3_1;
+        int target = button - BUTTON_PFM3_1;
+        if (target == 2 && mainPage == 2) {
+            efmKitSub ^= 1u; // Toggle Kit Tone <-> Kit Noise Morph
+        } else {
+            synthState->fullState.mainPage = target;
+        }
         synthState->propagateNewPfm3Page();
     }
 }

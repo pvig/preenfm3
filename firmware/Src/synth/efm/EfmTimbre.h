@@ -83,7 +83,9 @@ enum EfmGlobalParam {
     EFM_GP_SLEW       = EFM_GLOBAL_BASE + 9, // CC & mod smoothing time
     EFM_GP_KIT_LEVEL  = EFM_GLOBAL_BASE + 10,
     EFM_GP_PRESET_ID  = EFM_GLOBAL_BASE + 11,
-    EFM_PARAM_COUNT   = EFM_GLOBAL_BASE + 12
+    EFM_GP_NOISE_MORPH = EFM_GLOBAL_BASE + 12, // 0=White .. 64=Hybrid .. 127=Metallic XOR
+    EFM_GP_METAL_TUNE  = EFM_GLOBAL_BASE + 13, // 0..127 metallic cluster pitch (64 = neutral)
+    EFM_PARAM_COUNT   = EFM_GLOBAL_BASE + 14
 };
 
 static inline int efmVoiceParamId(int voice, int vp) {
@@ -117,7 +119,9 @@ struct EfmParams {
     uint8_t slew;
     uint8_t kitLevel;
     uint8_t presetId;
-    uint8_t reserved[4];
+    uint8_t noiseMorph; // 0 = pure white noise, 64 = hybrid, 127 = metallic XOR cluster
+    uint8_t metalTune;  // 0..127 metallic cluster tuning (64 = 1.0x)
+    uint8_t reserved[2];
 }; // 96 bytes total
 
 void    efmInit();
