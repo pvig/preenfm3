@@ -56,6 +56,8 @@ public:
     uint8_t voicesNextBlock();
     void glide();
     void voicesToTimbre(float volumeGain);
+    bool hasRenderedAudio() const;
+    bool isFx2Off() const { return params_.effect2.type == FILTER2_OFF; }
     uint8_t renderDrum909Block(float volumeGain);
     uint8_t renderTb303Block(float volumeGain);
     uint8_t renderFminiBlock(float volumeGain);

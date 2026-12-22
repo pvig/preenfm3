@@ -251,7 +251,6 @@ target_compile_options(preenfm3_firmware PRIVATE
     -ffunction-sections
     -fno-strict-aliasing
     -fno-tree-vectorize
-    -funroll-loops
 )
 
 target_link_libraries(preenfm3_firmware PRIVATE

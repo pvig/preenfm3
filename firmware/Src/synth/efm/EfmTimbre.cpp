@@ -576,6 +576,7 @@ void efmSetModSource(int timbre, int source, float value) {
     }
 }
 
+__attribute__((section(".itcm_text")))
 uint8_t efmRenderBlock(int timbre, float *outStereo, float volumeGain) {
     if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES) {
         memset(outStereo, 0, sizeof(float) * kBlockSize * 2);

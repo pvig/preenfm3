@@ -67,9 +67,11 @@ int ili9341NumberOfErrors = 0;
 
 RingBuffer<uint8_t, 288> usbMidi;
 
-RAM_D2_SECTION int32_t waveform1[64 * 2];
-RAM_D2_SECTION int32_t waveform2[64 * 2];
-RAM_D2_SECTION int32_t waveform3[64 * 2];
+// SAI DMA buffers live in Non-Cacheable RAM_D2C (SRAM3) so RAM_D2 can run Write-Back L1 D-Cached
+#define RAM_D2C_SECTION __attribute__((section(".ram_d2c")))
+RAM_D2C_SECTION int32_t waveform1[64 * 2];
+RAM_D2C_SECTION int32_t waveform2[64 * 2];
+RAM_D2C_SECTION int32_t waveform3[64 * 2];
 
 #ifdef __cplusplus
 extern "C" {

@@ -61,6 +61,7 @@ namespace chunkware_simple
 		// runtime
 		virtual void initRuntime( void );			// call before runtime (in resume())
 		float processPfm3( float *inStereo);
+		void  processSilence( void );
 
 		float getCurrentVolume() {
 		    return (threshdB_ <= 100.0f) ? (keydBMax_ + getMakeup()) : keydBMax_;

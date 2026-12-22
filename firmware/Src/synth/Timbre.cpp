@@ -977,6 +977,11 @@ uint8_t Timbre::renderEfmBlock(float volumeGain) {
     return efmRenderBlock(timbreNumber_, sampleBlock_, volumeGain);
 }
 
+bool Timbre::hasRenderedAudio() const {
+    return (timbreRenderedMask[timbreNumber_] != 0u || isZeroFadeActive());
+}
+
+__attribute__((section(".itcm_text")))
 void Timbre::voicesToTimbre(float volumeGain) {
     uint32_t mask = timbreRenderedMask[timbreNumber_];
     if (mask == 0u || unlikely(numberOfVoices_ <= 0 || voiceNumber_[0] < 0)) {

@@ -86,6 +86,18 @@ namespace chunkware_simple
         return gain;
 	}
 
+	//-------------------------------------------------------------
+	INLINE void SimpleComp::processSilence( void )
+	{
+	    keydBMaxCpt_++;
+	    if (unlikely(keydBMaxCpt_ == 0)) {
+	        keydBMax_ = keydBMaxTmp_;
+	        keydBMaxTmp_ = -100.0f;
+	    }
+	    gr_ = 0.0f;
+	    previousGain_ = 1.0f;
+	}
+
     //-------------------------------------------------------------
     INLINE float SimpleComp::getGain(float sample )
     {

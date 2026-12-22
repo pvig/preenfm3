@@ -566,6 +566,7 @@ void FxBus::paramChanged() {
 /**
  * add timbre block to bus mix
  */
+__attribute__((section(".itcm_text")))
 void FxBus::mixAdd(float *inStereo, float send, float reverbLevel) {
     if (send > 0) {
         const float level = - panTable[(int)(send * 255)] * 0.0625f * reverbLevel;
@@ -619,8 +620,14 @@ inline void FxBus::lfoProcess(float *lfo, float *lfotri, float *lfoInc) {
 /**
  * process fx on bus mix
  */
+static uint16_t fxTailSilentBlocks = 400u;
+
+__attribute__((section(".itcm_text")))
 void FxBus::processBlock(int32_t *outBuff) {
-    if (totalSent == 0.0f || unlikely(fxPresetFadeGain <= 0.0f)) {
+    if (totalSent != 0.0f) {
+        fxTailSilentBlocks = 0u;
+    }
+    if (fxTailSilentBlocks >= 400u || unlikely(fxPresetFadeGain <= 0.0f)) {
         fxPrevOutL = 0.0f;
         fxPrevOutR = 0.0f;
         return;
@@ -653,6 +660,7 @@ void FxBus::processBlock(int32_t *outBuff) {
     timeCvControl4 = clamp(diff4Base + lfo4 * diff4Mod, -diffuserBufferLen4M1, diffuserBufferLen4M1);
 
     const float blockOutMult = sampleMultipler * fxPresetFadeGain;
+    float tailPeak = 0.0f;
     const float blockInGain = (fxPresetFadeState == 1u) ? fxPresetFadeGain : 1.0f;
 
     // 24 kHz half-rate Dattorro tank (16 iterations/block with 2x box-filter input & linear output upsampling)
@@ -841,6 +849,8 @@ void FxBus::processBlock(int32_t *outBuff) {
         float midR = 0.5f * (fxPrevOutR + outR);
         fxPrevOutL = outL;
         fxPrevOutR = outR;
+        float absSum = fabsf(outL) + fabsf(outR);
+        if (absSum > tailPeak) tailPeak = absSum;
 
         *(outBuff++) += (int32_t) ( midL * blockOutMult);
         *(outBuff++) += (int32_t) ( midR * blockOutMult);
@@ -874,6 +884,13 @@ void FxBus::processBlock(int32_t *outBuff) {
         delay4ReadPos         = modulo(delay4WritePos + delay4ReadLen, delay4BufferSize);
     }
 
+    if (totalSent == 0.0f && tailPeak < 0.0001f) {
+        if (fxTailSilentBlocks < 400u) {
+            ++fxTailSilentBlocks;
+        }
+    } else {
+        fxTailSilentBlocks = 0u;
+    }
 }
 
 static inline float fastInvSqrt(float u) {
@@ -931,35 +948,34 @@ void FxBus::applyWarmSaturation(float *samples, int mode, int timbre) {
             break;
         }
         case SATURATION_WARM: {
-            // Analog console bus glue with branchless 1st-order ADAA:
-            // (G(u) - G(uPrev)) / (u - uPrev) == (u + uPrev) / (sqrt(1 + k*u^2) + sqrt(1 + k*uPrev^2))
+            // Analog console bus glue with trapezoidal 2-tap smoothing via fastInvSqrt (0 vsqrt, 0 vdiv)
             const float k = 0.15f;
             float *stL = satAdaaState[timbre][0];
             float *stR = satAdaaState[timbre][1];
             if (satLastMode[timbre] != SATURATION_WARM) {
                 float uL = 2.2f * samples[0];
                 float uR = 2.2f * samples[1];
-                stL[0] = uL; stL[1] = hwSqrtf(1.0f + k * uL * uL);
-                stR[0] = uR; stR[1] = hwSqrtf(1.0f + k * uR * uR);
+                stL[0] = uL * fastInvSqrt(1.0f + k * uL * uL);
+                stR[0] = uR * fastInvSqrt(1.0f + k * uR * uR);
                 satLastMode[timbre] = SATURATION_WARM;
             }
-            float uPrevL = stL[0], gPrevL = stL[1];
-            float uPrevR = stR[0], gPrevR = stR[1];
+            float yPrevL = stL[0];
+            float yPrevR = stR[0];
             while (samples < end) {
                 float uL = 2.2f * samples[0];
-                float gL = hwSqrtf(1.0f + k * uL * uL);
-                samples[0] = 0.45f * (uL + uPrevL) / (gL + gPrevL);
-                uPrevL = uL; gPrevL = gL;
+                float yL = uL * fastInvSqrt(1.0f + k * uL * uL);
+                samples[0] = 0.225f * (yL + yPrevL);
+                yPrevL = yL;
 
                 float uR = 2.2f * samples[1];
-                float gR = hwSqrtf(1.0f + k * uR * uR);
-                samples[1] = 0.45f * (uR + uPrevR) / (gR + gPrevR);
-                uPrevR = uR; gPrevR = gR;
+                float yR = uR * fastInvSqrt(1.0f + k * uR * uR);
+                samples[1] = 0.225f * (yR + yPrevR);
+                yPrevR = yR;
 
                 samples += 2;
             }
-            stL[0] = uPrevL; stL[1] = gPrevL;
-            stR[0] = uPrevR; stR[1] = gPrevR;
+            stL[0] = yPrevL;
+            stR[0] = yPrevR;
             break;
         }
         case SATURATION_DRIVE: {
@@ -981,42 +997,41 @@ void FxBus::applyWarmSaturation(float *samples, int mode, int timbre) {
             break;
         }
         case SATURATION_FUZZ: {
-            // Parallel Studio Fuzz / Pentode Grit with branchless 1st-order ADAA:
-            // (G(u) - G(uPrev)) / (u - uPrev) == (u + uPrev) / (sqrt(1 + u^2) + sqrt(1 + uPrev^2))
+            // Parallel Studio Fuzz / Pentode Grit with trapezoidal 2-tap smoothing via fastInvSqrt (0 vsqrt, 0 vdiv)
             const float bias = 0.22f;
-            const float dc = 0.21486f; // bias / sqrtf(1.0f + bias * bias)
+            const float dc = 0.21486f;
             float *stL = satAdaaState[timbre][0];
             float *stR = satAdaaState[timbre][1];
             if (satLastMode[timbre] != SATURATION_FUZZ) {
                 float uL = 7.5f * samples[0] + bias;
                 float uR = 7.5f * samples[1] + bias;
-                stL[0] = uL; stL[1] = hwSqrtf(1.0f + uL * uL);
-                stR[0] = uR; stR[1] = hwSqrtf(1.0f + uR * uR);
+                stL[0] = samples[0]; stL[1] = uL * fastInvSqrt(1.0f + uL * uL);
+                stR[0] = samples[1]; stR[1] = uR * fastInvSqrt(1.0f + uR * uR);
                 satLastMode[timbre] = SATURATION_FUZZ;
             }
-            float uPrevL = stL[0], gPrevL = stL[1];
-            float uPrevR = stR[0], gPrevR = stR[1];
+            float sPrevL = stL[0], yPrevL = stL[1];
+            float sPrevR = stR[0], yPrevR = stR[1];
             while (samples < end) {
                 float sL = samples[0];
                 float uL = 7.5f * sL + bias;
-                float gL = hwSqrtf(1.0f + uL * uL);
-                float wetL = (uL + uPrevL) / (gL + gPrevL) - dc;
-                float dryL = 0.5f * (sL + (uPrevL - bias) * (1.0f / 7.5f));
-                uPrevL = uL; gPrevL = gL;
+                float yL = uL * fastInvSqrt(1.0f + uL * uL);
+                float wetL = 0.5f * (yL + yPrevL) - dc;
+                float dryL = 0.5f * (sL + sPrevL);
+                sPrevL = sL; yPrevL = yL;
                 samples[0] = 0.45f * dryL + 0.11f * wetL;
 
                 float sR = samples[1];
                 float uR = 7.5f * sR + bias;
-                float gR = hwSqrtf(1.0f + uR * uR);
-                float wetR = (uR + uPrevR) / (gR + gPrevR) - dc;
-                float dryR = 0.5f * (sR + (uPrevR - bias) * (1.0f / 7.5f));
-                uPrevR = uR; gPrevR = gR;
+                float yR = uR * fastInvSqrt(1.0f + uR * uR);
+                float wetR = 0.5f * (yR + yPrevR) - dc;
+                float dryR = 0.5f * (sR + sPrevR);
+                sPrevR = sR; yPrevR = yR;
                 samples[1] = 0.45f * dryR + 0.11f * wetR;
 
                 samples += 2;
             }
-            stL[0] = uPrevL; stL[1] = gPrevL;
-            stR[0] = uPrevR; stR[1] = gPrevR;
+            stL[0] = sPrevL; stL[1] = yPrevL;
+            stR[0] = sPrevR; stR[1] = yPrevR;
             break;
         }
         case SATURATION_OVERDRIVE: {

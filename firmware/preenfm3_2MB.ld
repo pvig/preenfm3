@@ -54,6 +54,7 @@ PHDRS
 {
   text PT_LOAD FLAGS(5);
   data PT_LOAD FLAGS(6);
+  itcm PT_LOAD FLAGS(7);
 }
 
 /* Define output sections */
@@ -199,6 +200,18 @@ SECTIONS
   {
     *(.instruction_ram)
   } >ITCMRAM :data
+
+  /* Hot audio DSP code executed from zero-wait-state ITCMRAM (copied from Flash at reset) */
+  _siitcm = LOADADDR(.itcm_text);
+  .itcm_text :
+  {
+    . = ALIGN(4);
+    _sitcm = .;
+    *(.itcm_text)
+    *(.itcm_text*)
+    . = ALIGN(4);
+    _eitcm = .;
+  } >ITCMRAM AT> FLASH :itcm
 
   /* Remove information from the standard libraries */
   /DISCARD/ :

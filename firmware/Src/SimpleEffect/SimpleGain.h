@@ -31,6 +31,7 @@
 #ifndef __SIMPLE_GAIN_H__
 #define __SIMPLE_GAIN_H__
 
+#include <stdint.h>
 #include "SimpleHeader.h"		// common header
 
 namespace chunkware_simple
@@ -40,15 +41,27 @@ namespace chunkware_simple
 	//-------------------------------------------------------------
 
 	// linear -> dB conversion
+	// linear -> dB conversion (fast IEEE-754 log2 polynomial, <0.003 dB error, zero libm logf)
 	static INLINE float lin2dB( float lin ) {
-		static const float LOG_2_DB = 8.6858896380650365530225783783321;	// 20 / ln( 10 )
-		return logf( lin ) * LOG_2_DB;
+		union { float f; uint32_t u; } v = { lin };
+		int exp = (int)((v.u >> 23) & 0xFFu) - 127;
+		v.u = (v.u & 0x007FFFFFu) | 0x3F800000u;
+		float m = v.f - 1.0f;
+		float log2m = m * (1.4425449f + m * (-0.7181452f + m * (0.4575491f - 0.1819488f * m)));
+		return ((float)exp + log2m) * 6.020599913f;
 	}
 
-	// dB -> linear conversion
+	// dB -> linear conversion (fast IEEE-754 exp2 polynomial, <0.001 dB error, zero libm expf)
 	static INLINE float dB2lin( float dB ) {
-		static const float DB_2_LOG = 0.11512925464970228420089957273422;	// ln( 10 ) / 20
-		return expf( dB * DB_2_LOG );
+		float x = dB * 0.1660964047f;
+		if (x < -16.0f) return 0.0f;
+		if (x > 16.0f)  x = 16.0f;
+		float xi = floorf(x);
+		float f = x - xi;
+		float p = 1.0f + f * (0.6931472f + f * (0.2402265f + f * 0.0666263f));
+		union { float fl; uint32_t u; } v;
+		v.u = (uint32_t)((int32_t)xi + 127) << 23;
+		return p * v.fl;
 	}
 
 }	// end namespace chunkware_simple

@@ -423,6 +423,7 @@ static inline void mixMonoToChannel(int32_t *dest, const int32_t *endDest, const
     }
 }
 
+__attribute__((section(".itcm_text")))
 void Synth::mixAndPan(int32_t *dest, float *source, float &pan, float sampleMultipler) {
     float sampleR, sampleL;
     if (likely(pan == 0.0f)) {
@@ -565,20 +566,45 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
 
         // We divide by 5 to have headroom before saturating (>1.0f)
         float volGain = smoothVolume_[timbre] * 0.2f * fadeMul;
+        bool hasAudio = false;
         if (eng == TIMBRE_ENGINE_909) {
-            numberOfPlayingVoices_ += timbres_[timbre].renderDrum909Block(volGain);
+            uint8_t act = timbres_[timbre].renderDrum909Block(volGain);
+            numberOfPlayingVoices_ += act;
+            hasAudio = (act > 0u);
         } else if (eng == TIMBRE_ENGINE_303) {
-            numberOfPlayingVoices_ += timbres_[timbre].renderTb303Block(volGain);
+            uint8_t act = timbres_[timbre].renderTb303Block(volGain);
+            numberOfPlayingVoices_ += act;
+            hasAudio = (act > 0u);
         } else if (eng == TIMBRE_ENGINE_FMINI) {
-            numberOfPlayingVoices_ += timbres_[timbre].renderFminiBlock(volGain);
+            uint8_t act = timbres_[timbre].renderFminiBlock(volGain);
+            numberOfPlayingVoices_ += act;
+            hasAudio = (act > 0u);
         } else if (eng == TIMBRE_ENGINE_606) {
-            numberOfPlayingVoices_ += timbres_[timbre].renderDrum606Block(volGain);
+            uint8_t act = timbres_[timbre].renderDrum606Block(volGain);
+            numberOfPlayingVoices_ += act;
+            hasAudio = (act > 0u);
         } else if (eng == TIMBRE_ENGINE_EFM) {
-            numberOfPlayingVoices_ += timbres_[timbre].renderEfmBlock(volGain);
+            uint8_t act = timbres_[timbre].renderEfmBlock(volGain);
+            numberOfPlayingVoices_ += act;
+            hasAudio = (act > 0u);
         } else {
-            timbres_[timbre].voicesToTimbre(volGain);
+            hasAudio = timbres_[timbre].hasRenderedAudio();
+            if (hasAudio) {
+                timbres_[timbre].voicesToTimbre(volGain);
+            } else if (!timbres_[timbre].isFx2Off()) {
+                timbres_[timbre].cleanNextBlock();
+            }
         }
-        timbres_[timbre].gateFx();
+
+        if (!hasAudio && timbres_[timbre].isFx2Off()) {
+            instrumentCompressor_[timbre].processSilence();
+            timbreActive[timbre] = false;
+            continue;
+        }
+
+        if (hasAudio) {
+            timbres_[timbre].gateFx();
+        }
         timbres_[timbre].fxAfterBlock();
 
         // Smooth pan to avoid audio noise (pre-scaled constant avoids float division)

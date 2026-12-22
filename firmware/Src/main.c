@@ -715,14 +715,14 @@ void MPU_RegionConfig(void) {
 
     HAL_MPU_ConfigRegion(&MPU_InitStruct);
 
-    /* Configure the MPU attributes as WT for RADM_D2 (first 128ko) */
-    // waveforms sent to DAC through SAI
+    /* Configure the MPU attributes as Write-Back D-Cached for RAM_D2 (first 128 KB: FxBus reverb, drum909, USB ring).
+       SAI DMA waveform buffers live in Non-Cacheable RAM_D2C (SRAM3). */
     MPU_InitStruct.Number = MPU_REGION_NUMBER2;
     MPU_InitStruct.Enable = MPU_REGION_ENABLE;
     MPU_InitStruct.BaseAddress = 0x30000000;
     MPU_InitStruct.Size = MPU_REGION_SIZE_128KB;
     MPU_InitStruct.AccessPermission = MPU_REGION_FULL_ACCESS;
-    MPU_InitStruct.IsBufferable = MPU_ACCESS_NOT_BUFFERABLE;
+    MPU_InitStruct.IsBufferable = MPU_ACCESS_BUFFERABLE;
     MPU_InitStruct.IsCacheable = MPU_ACCESS_CACHEABLE;
     MPU_InitStruct.IsShareable = MPU_ACCESS_NOT_SHAREABLE;
     MPU_InitStruct.TypeExtField = MPU_TEX_LEVEL0;

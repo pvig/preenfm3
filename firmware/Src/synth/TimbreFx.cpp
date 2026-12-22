@@ -206,7 +206,8 @@ void Timbre::fxAfterBlock()
         return;
     }
 
-    if (!voices_[lastPlayedNote_]->isPlaying())
+    if (mixerState_->instrumentState_[timbreNumber_].engineType == TIMBRE_ENGINE_FM
+        && !voices_[lastPlayedNote_]->isPlaying())
     {
         // this voice is not playing but still need to calculate lfo
         voices_[lastPlayedNote_]->matrix.computeAllDestinations();
@@ -2447,19 +2448,19 @@ inline float Timbre::iirFilter(float x, float a1, float *xn1, float *xn2, float 
 
 inline float Timbre::delayInterpolation(float readPos, float buffer[], int bufferLenM1)
 {
-    int readPosInt = readPos;
+    int readPosInt = (int)readPos;
     float y1 = buffer[readPosInt];
     float y0 = buffer[(readPosInt - 1) & bufferLenM1];
-    float x = 1 - (readPos - floorf(readPos));
+    float x = 1.0f - (readPos - (float)readPosInt);
     return (y0 - y1) * x + y1;
 }
 
 inline float Timbre::delayInterpolation2(float readPos, float buffer[], int bufferLenM1, int offset)
 {
-    int readPosInt = readPos;
+    int readPosInt = (int)readPos;
     float y1 = buffer[offset + readPosInt];
     float y0 = buffer[offset + ((readPosInt - 1) & bufferLenM1)];
-    float x = 1 - (readPos - floorf(readPos));
+    float x = 1.0f - (readPos - (float)readPosInt);
     return (y0 - y1) * x + y1;
 }
 
