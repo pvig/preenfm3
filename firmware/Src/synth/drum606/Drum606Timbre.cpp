@@ -10,30 +10,56 @@
 
 static constexpr int   kMaxDrum606Kits = 2;
 static constexpr float kSr             = (float) PREENFM_FREQUENCY;
-static constexpr float kTwoPi          = 6.28318530718f;
 static constexpr float kInvSr          = 1.0f / kSr;
+
+extern float sinTable[]; // 2048-entry sine LUT in zero-wait-state DTCMRAM
+
+static inline float fastSin01(float p) {
+    return sinTable[((int)(p * 2048.0f)) & 0x7FF];
+}
+
+// Zero-divide cubic soft clipper on [-1.5, 1.5] -> [-1, 1]
+static inline float softClip(float x) {
+    if (x > 1.5f)  return 1.0f;
+    if (x < -1.5f) return -1.0f;
+    return x * (1.0f - 0.14814815f * x * x);
+}
 
 // Classic Roland TR-606 / 808 6-oscillator Schmitt-trigger metallic ratios (Hz)
 static constexpr float kMetalBaseFreq[6] = {
     245.0f, 306.0f, 365.0f, 415.0f, 540.0f, 800.0f
 };
 
+struct D606SvfCoeff {
+    float a1, a2, a3, k;
+};
+
+static inline D606SvfCoeff makeSvfCoeff(float fc, float k) {
+    if (fc < 60.0f) fc = 60.0f;
+    if (fc > kSr * 0.42f) fc = kSr * 0.42f;
+    // Fast 5th-order tan(x) approximation (no libm tanf)
+    float x = 3.14159265f * fc * kInvSr;
+    float x2 = x * x;
+    float g = x * (1.0f + x2 * (0.3333333f + x2 * 0.1333333f));
+    float a1 = 1.0f / (1.0f + g * (g + k));
+    float a2 = g * a1;
+    float a3 = g * a2;
+    return { a1, a2, a3, k };
+}
+
 struct D606Svf {
     float ic1;
     float ic2;
     void reset() { ic1 = 0.0f; ic2 = 0.0f; }
-    inline void step(float in, float g, float k, float &lp, float &bp, float &hp) {
-        float a1 = 1.0f / (1.0f + g * (g + k));
-        float a2 = g * a1;
-        float a3 = g * a2;
+    inline void step(float in, const D606SvfCoeff &c, float &lp, float &bp, float &hp) {
         float v3 = in - ic2;
-        float v1 = a1 * ic1 + a2 * v3;
-        float v2 = ic2 + a2 * ic1 + a3 * v3;
+        float v1 = c.a1 * ic1 + c.a2 * v3;
+        float v2 = ic2 + c.a2 * ic1 + c.a3 * v3;
         ic1 = 2.0f * v1 - ic1;
         ic2 = 2.0f * v2 - ic2;
         lp = v2;
         bp = v1;
-        hp = in - k * v1 - v2;
+        hp = in - c.k * v1 - v2;
     }
 };
 
@@ -59,29 +85,16 @@ struct D606KitSlot {
     int8_t   ownerTimbre;
 };
 
-static D606KitSlot   d606Pool[kMaxDrum606Kits] __attribute__((section(".ram_d2")));
-static Drum606Params d606Params[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d2")));
-static int8_t        d606TimbreSlot[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d2")));
+static D606KitSlot   d606Pool[kMaxDrum606Kits] __attribute__((section(".ram_d2b_cached")));
+static Drum606Params d606Params[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d2b_cached")));
+static int8_t        d606TimbreSlot[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d2b_cached")));
 static uint8_t       d606Initialized = 0u; // Zeroed in .bss on boot
-
-static inline float fastTanh(float x) {
-    if (x > 3.0f) return 1.0f;
-    if (x < -3.0f) return -1.0f;
-    float x2 = x * x;
-    return x * (27.0f + x2) / (27.0f + 9.0f * x2);
-}
 
 static inline float envDecayMul(float ms) {
     // 60 dB decay (~e^-6.9) over ms milliseconds
     float samples = ms * (kSr * 0.001f);
     if (samples < 16.0f) samples = 16.0f;
     return expf(-6.907755f / samples);
-}
-
-static inline float svfG(float fc) {
-    if (fc < 60.0f) fc = 60.0f;
-    if (fc > kSr * 0.42f) fc = kSr * 0.42f;
-    return tanf(3.14159265f * fc * kInvSr);
 }
 
 static void initDefaultParams(Drum606Params &p) {
@@ -307,17 +320,23 @@ uint8_t drum606RenderBlock(int timbre, float *outStereo, float volumeGain) {
         return 0u;
     }
 
-    // Block-rate filter coefficients
+    // Block-rate filter coefficients (precomputed once per block, only when active)
     const float metalScale = 0.75f + (float) p.val[D606_KIT_METAL] * (0.55f / 127.0f);
     const float spreadScale = 0.55f + (float) p.val[D606_KIT_SPREAD] * (0.90f / 127.0f);
     float metalInc[6];
     if (anyMetal) {
         const float f0 = kMetalBaseFreq[0];
+        const float invF0 = 1.0f / f0;
+        const float mFactor = f0 * metalScale * kInvSr;
         for (int m = 0; m < 6; ++m) {
-            float ratio = 1.0f + (kMetalBaseFreq[m] / f0 - 1.0f) * spreadScale;
-            metalInc[m] = f0 * ratio * metalScale * kInvSr;
+            float ratio = 1.0f + (kMetalBaseFreq[m] * invF0 - 1.0f) * spreadScale;
+            metalInc[m] = ratio * mFactor;
         }
     }
+    const bool hatActive = (slot.chEnv > 1e-4f || slot.ohEnv > 1e-4f);
+    const bool cymActive = (slot.cySlowEnv > 1e-4f);
+    const bool sdNoiseActive = (slot.sdNoiseEnv > 1e-4f);
+
     const bool useOhParams = (slot.ohEnv > slot.chEnv);
     const float hatTone  = (float) p.val[useOhParams ? D606_OH_TONE  : D606_CH_TONE];
     const float hatReso  = (float) p.val[useOhParams ? D606_OH_RESO  : D606_CH_RESO];
@@ -330,13 +349,17 @@ uint8_t drum606RenderBlock(int timbre, float *outStereo, float volumeGain) {
     const float cymHiMix = (float) p.val[D606_CY_MIX] * (1.0f / 127.0f);
     const float cymNoise = (float) p.val[D606_CY_NOISE] * (0.50f / 127.0f);
 
-    const float gHat  = svfG(4200.0f + hatTone * (6200.0f / 127.0f));
-    const float gCym1 = svfG(2400.0f + (float) p.val[D606_CY_TONE] * (2400.0f / 127.0f));
-    const float gCym2 = svfG(6800.0f + (float) p.val[D606_CY_TONE] * (4800.0f / 127.0f));
-    const float gSdHp = svfG(1400.0f + (float) p.val[D606_SD_SNAPPY] * (1800.0f / 127.0f));
+    D606SvfCoeff cHat  = hatActive     ? makeSvfCoeff(4200.0f + hatTone * (6200.0f / 127.0f), kHat) : D606SvfCoeff{};
+    D606SvfCoeff cCym1 = cymActive     ? makeSvfCoeff(2400.0f + (float) p.val[D606_CY_TONE] * (2400.0f / 127.0f), kCym1) : D606SvfCoeff{};
+    D606SvfCoeff cCym2 = cymActive     ? makeSvfCoeff(6800.0f + (float) p.val[D606_CY_TONE] * (4800.0f / 127.0f), kCym2) : D606SvfCoeff{};
+    D606SvfCoeff cSdHp = sdNoiseActive ? makeSvfCoeff(1400.0f + (float) p.val[D606_SD_SNAPPY] * (1800.0f / 127.0f), 0.9f) : D606SvfCoeff{};
 
     const float driveAmt = 1.0f + (float) p.val[D606_KIT_DRIVE] * (2.5f / 127.0f);
-    const float gain = volumeGain * 2.4f;
+    const bool  hasDrive = (driveAmt > 1.01f);
+    const float invDrive = hasDrive ? (1.0f / (0.65f + 0.35f * driveAmt)) : 1.0f;
+    const float gain     = volumeGain * 2.4f;
+    const float sdInc1   = slot.sdFreq1 * kInvSr;
+    const float sdInc2   = slot.sdFreq2 * kInvSr;
 
     float *out = outStereo;
     for (int i = 0; i < BLOCK_SIZE; ++i) {
@@ -346,11 +369,11 @@ uint8_t drum606RenderBlock(int timbre, float *outStereo, float volumeGain) {
         // 1. Bass Drum (center)
         if (slot.bdAmpEnv > 1e-4f) {
             float freq = slot.bdBaseFreq * (1.0f + 2.4f * slot.bdPitchEnv);
-            slot.bdPhase += freq * kTwoPi * kInvSr;
-            if (slot.bdPhase >= kTwoPi) slot.bdPhase -= kTwoPi;
-            float body = sinf(slot.bdPhase);
+            slot.bdPhase += freq * kInvSr;
+            if (slot.bdPhase >= 1.0f) slot.bdPhase -= 1.0f;
+            float body = fastSin01(slot.bdPhase);
             // Subtle bridged-T warm saturation + attack click
-            float smp = (fastTanh(body * 1.45f) + slot.bdClickEnv * 0.65f * body) * slot.bdAmpEnv * slot.bdGain;
+            float smp = (softClip(body * 1.35f) + slot.bdClickEnv * 0.65f * body) * slot.bdAmpEnv * slot.bdGain;
             mixL += smp;
             mixR += smp;
             slot.bdAmpEnv *= slot.bdAmpMul;
@@ -364,11 +387,11 @@ uint8_t drum606RenderBlock(int timbre, float *outStereo, float volumeGain) {
         if (slot.sdBodyEnv > 1e-4f || slot.sdNoiseEnv > 1e-4f) {
             float body = 0.0f;
             if (slot.sdBodyEnv > 1e-4f) {
-                slot.sdPhase1 += slot.sdFreq1 * kTwoPi * kInvSr;
-                if (slot.sdPhase1 >= kTwoPi) slot.sdPhase1 -= kTwoPi;
-                slot.sdPhase2 += slot.sdFreq2 * kTwoPi * kInvSr;
-                if (slot.sdPhase2 >= kTwoPi) slot.sdPhase2 -= kTwoPi;
-                body = (sinf(slot.sdPhase1) * 0.65f + sinf(slot.sdPhase2) * 0.45f) * slot.sdBodyEnv;
+                slot.sdPhase1 += sdInc1;
+                if (slot.sdPhase1 >= 1.0f) slot.sdPhase1 -= 1.0f;
+                slot.sdPhase2 += sdInc2;
+                if (slot.sdPhase2 >= 1.0f) slot.sdPhase2 -= 1.0f;
+                body = (fastSin01(slot.sdPhase1) * 0.65f + fastSin01(slot.sdPhase2) * 0.45f) * slot.sdBodyEnv;
                 slot.sdBodyEnv *= slot.sdBodyMul;
             } else {
                 slot.sdBodyEnv = 0.0f;
@@ -378,7 +401,7 @@ uint8_t drum606RenderBlock(int timbre, float *outStereo, float volumeGain) {
                 slot.rng = 1664525u * slot.rng + 1013904223u;
                 float wn = ((float) ((int32_t) slot.rng >> 16)) * (1.0f / 32768.0f);
                 float lp, bp, hp;
-                slot.sdHpf.step(wn, gSdHp, 0.9f, lp, bp, hp);
+                slot.sdHpf.step(wn, cSdHp, lp, bp, hp);
                 snap = (hp * 0.65f + bp * 0.45f) * slot.sdNoiseEnv * slot.sdSnappy;
                 slot.sdNoiseEnv *= slot.sdNoiseMul;
             } else {
@@ -393,9 +416,9 @@ uint8_t drum606RenderBlock(int timbre, float *outStereo, float volumeGain) {
         for (int t = 0; t < 2; ++t) {
             if (slot.tomAmpEnv[t] > 1e-4f) {
                 float freq = slot.tomBaseFreq[t] * (1.0f + 0.65f * slot.tomPitchEnv[t]);
-                slot.tomPhase[t] += freq * kTwoPi * kInvSr;
-                if (slot.tomPhase[t] >= kTwoPi) slot.tomPhase[t] -= kTwoPi;
-                float smp = fastTanh(sinf(slot.tomPhase[t]) * 1.25f) * slot.tomAmpEnv[t] * slot.tomGain[t];
+                slot.tomPhase[t] += freq * kInvSr;
+                if (slot.tomPhase[t] >= 1.0f) slot.tomPhase[t] -= 1.0f;
+                float smp = softClip(fastSin01(slot.tomPhase[t]) * 1.2f) * slot.tomAmpEnv[t] * slot.tomGain[t];
                 mixL += smp * ((t == 0) ? 1.15f : 0.85f);
                 mixR += smp * ((t == 0) ? 0.85f : 1.15f);
                 slot.tomAmpEnv[t] *= slot.tomAmpMul[t];
@@ -422,7 +445,7 @@ uint8_t drum606RenderBlock(int timbre, float *outStereo, float volumeGain) {
             if (slot.chEnv > 1e-4f || slot.ohEnv > 1e-4f) {
                 float lp, bp, hp;
                 float hatIn = metal * (1.0f - hatNoise * 0.5f) + mNoise * hatNoise;
-                slot.hatFlt.step(hatIn, gHat, kHat, lp, bp, hp);
+                slot.hatFlt.step(hatIn, cHat, lp, bp, hp);
                 float hatSrc = hp * 0.72f + bp * 0.45f;
                 float hatSmp = 0.0f;
                 if (slot.chEnv > 1e-4f) {
@@ -444,8 +467,8 @@ uint8_t drum606RenderBlock(int timbre, float *outStereo, float volumeGain) {
             if (slot.cySlowEnv > 1e-4f) {
                 float lp1, bp1, hp1, lp2, bp2, hp2;
                 float cymIn = metal * (1.0f - cymNoise * 0.5f) + mNoise * cymNoise;
-                slot.cymBp1.step(cymIn, gCym1, kCym1, lp1, bp1, hp1);
-                slot.cymBp2.step(cymIn, gCym2, kCym2, lp2, bp2, hp2);
+                slot.cymBp1.step(cymIn, cCym1, lp1, bp1, hp1);
+                slot.cymBp2.step(cymIn, cCym2, lp2, bp2, hp2);
                 float env = 0.55f * slot.cyFastEnv + 0.45f * slot.cySlowEnv;
                 float loBand = bp1 * (1.0f - cymHiMix * 0.65f);
                 float hiBand = (hp2 * 0.70f + bp2 * 0.40f) * (0.35f + cymHiMix * 0.95f);
@@ -460,9 +483,9 @@ uint8_t drum606RenderBlock(int timbre, float *outStereo, float volumeGain) {
             }
         }
 
-        if (driveAmt > 1.01f) {
-            mixL = fastTanh(mixL * driveAmt) / (0.65f + 0.35f * driveAmt);
-            mixR = fastTanh(mixR * driveAmt) / (0.65f + 0.35f * driveAmt);
+        if (hasDrive) {
+            mixL = softClip(mixL * driveAmt) * invDrive;
+            mixR = softClip(mixR * driveAmt) * invDrive;
         }
 
         *out++ = mixL * gain;

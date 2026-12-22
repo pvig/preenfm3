@@ -846,12 +846,13 @@ void drum909_render(drum909_t *d, float *dry, float *rev, float *dly, int n)
 
 void drum909_render_st(drum909_t *d, float *dry_l, float *dry_r, float *rev, float *dly, int n)
 {
+    const int bn = n > 256 ? 256 : n;
     d9_dry_r = dry_r;
-    for (int v = 0; v < DR_NUM; ++v) {             /* every voice's pan glides, sounding or not */
+    for (int v = 0; v < DR_NUM; ++v) {             /* skip glide math when pan is already settled */
         d9_pl0[v] = d->pan_lc[v];
         d9_pr0[v] = d->pan_rc[v];
-        d->pan_dl[v] = x0x_glide_block(&d->pan_lc[v], d->pan_l[v], n > 256 ? 256 : n);
-        d->pan_dr[v] = x0x_glide_block(&d->pan_rc[v], d->pan_r[v], n > 256 ? 256 : n);
+        d->pan_dl[v] = (d->pan_lc[v] != d->pan_l[v]) ? x0x_glide_block(&d->pan_lc[v], d->pan_l[v], bn) : 0.0f;
+        d->pan_dr[v] = (d->pan_rc[v] != d->pan_r[v]) ? x0x_glide_block(&d->pan_rc[v], d->pan_r[v], bn) : 0.0f;
     }
     d9_render(d, dry_l, rev, dly, n);
     d9_dry_r = 0;

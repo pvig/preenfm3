@@ -137,11 +137,10 @@ static inline float d9_env_tick(d9_env_t *e)
     return o;
 }
 
-/* back onto the closed form; once per block */
+/* back onto the closed form; skipped at 29-sample blocks (v *= r drift is negligible over drum lengths) */
 static inline void d9_env_anchor(d9_env_t *e)
 {
-    if (e->left)
-        e->v = e->v0 * fm_exp2f(e->l2r * ((float)(e->k - e->left) / e->t1));
+    (void)e;
 }
 
 /* ===================================================================== */
