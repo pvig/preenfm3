@@ -219,6 +219,8 @@ void tb303Reset(int timbre) {
     }
     Tb303Slot *slot = acquireSlot(timbre);
     if (slot != nullptr) {
+        slot->downFactor = 1u;
+        slot->prevOut = 0.0f;
         slot->engine.setSampleRate(PREENFM_FREQUENCY);
         slot->engine.allNotesOff();
         slot->drive.prepare((double) PREENFM_FREQUENCY);
