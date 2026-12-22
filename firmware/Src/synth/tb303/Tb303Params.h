@@ -62,7 +62,7 @@ struct Tb303Params {
     float drive;
     float driveMix;
 
-    float oversampling; // 0 = Off (1x), 1 = 2x, 2 = 4x
+    float oversampling; // -2 = /4 (12kHz), -1 = /2 (24kHz), 0 = Off (1x), 1 = 2x, 2 = 4x
 };
 
 // Named accessor used by the engine and editor (keeps the param-id <-> field mapping in one place).

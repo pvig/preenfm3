@@ -47,6 +47,7 @@ struct Biquad {
 };
 
 inline void set_lowpass(Biquad &bq, double fc, double fs) {
+    if (fc > fs * 0.45) fc = fs * 0.45;
     const double q  = 0.7071067811865476;
     const double w0 = 2.0 * M_PI * fc / fs;
     const double cs = std::cos(w0);

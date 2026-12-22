@@ -18,8 +18,10 @@ struct Tb303Slot {
     drive::Drive   drive;
     double         decayMin;
     double         decayMax;
+    float          prevOut;
     int8_t         ownerTimbre;
     uint8_t        active;
+    uint8_t        downFactor; // 1 = 48kHz, 2 = 24kHz (/2), 4 = 12kHz (/4)
 };
 
 static Tb303Slot   tb303Slots[kMaxTb303Slots] __attribute__((section(".ram_d2b_cached")));
@@ -128,9 +130,23 @@ static void applyParamToSlot(Tb303Slot &slot, const Tb303Params &p, int paramId)
     case TB303_DRIVE:
     case TB303_DRIVE_MIX:
         break;
-    case TB303_OVERSAMPLING:
-        slot.engine.setOversampling(p.oversampling < 0.5f ? 1 : (p.oversampling < 1.5f ? 2 : 4));
+    case TB303_OVERSAMPLING: {
+        uint8_t wantDown = (p.oversampling < -1.5f) ? 4u : ((p.oversampling < -0.5f) ? 2u : 1u);
+        if (wantDown > 1u) {
+            slot.engine.setOversampling(1);
+        }
+        if (slot.downFactor != wantDown) {
+            slot.downFactor = wantDown;
+            slot.prevOut = 0.0f;
+            double sr = (double) PREENFM_FREQUENCY / (double) wantDown;
+            slot.engine.setSampleRate((float) sr);
+            slot.drive.prepare(sr);
+        }
+        if (wantDown == 1u) {
+            slot.engine.setOversampling(p.oversampling < 0.5f ? 1 : (p.oversampling < 1.5f ? 2 : 4));
+        }
         break;
+    }
     default:
         break;
     }
@@ -171,6 +187,8 @@ static Tb303Slot *acquireSlot(int timbre) {
     Tb303Slot &slot = tb303Slots[pick];
     slot.ownerTimbre = (int8_t) timbre;
     slot.active = 0u;
+    slot.downFactor = 1u;
+    slot.prevOut = 0.0f;
     slot.engine.setSampleRate(PREENFM_FREQUENCY);
     slot.engine.allNotesOff();
     slot.drive.prepare((double) PREENFM_FREQUENCY);
@@ -246,9 +264,11 @@ uint8_t tb303RenderBlock(int timbre, float *outStereo, float volumeGain) {
     Tb303Slot &slot = tb303Slots[s];
     const Tb303Params &p = tb303Params[timbre];
 
+    const int df = (slot.downFactor == 4u) ? 4 : ((slot.downFactor == 2u) ? 2 : 1);
+    const int nSamp = BLOCK_SIZE / df;
     float buf[BLOCK_SIZE];
     float peak = 0.0f;
-    for (int i = 0; i < BLOCK_SIZE; ++i) {
+    for (int i = 0; i < nSamp; ++i) {
         float smp = (float) slot.engine.getSample();
         buf[i] = smp;
         float a = fabsf(smp);
@@ -256,7 +276,7 @@ uint8_t tb303RenderBlock(int timbre, float *outStereo, float volumeGain) {
     }
 
     if (p.drive > 0.0f && p.driveMix > 0.0f) {
-        slot.drive.process(buf, BLOCK_SIZE, p.drive, p.driveMix);
+        slot.drive.process(buf, nSamp, p.drive, p.driveMix);
     }
 
     // Post-drive audio-taper (quadratic) master volume so 0..100 feels progressive and
@@ -264,13 +284,41 @@ uint8_t tb303RenderBlock(int timbre, float *outStereo, float volumeGain) {
     const float v = clamp01(p.volume);
     const float volCurve = v * v;
     const float gain = volumeGain * 1.35f * volCurve;
-    for (int i = 0; i < BLOCK_SIZE; ++i) {
-        float sOut = buf[i] * gain;
-        *outStereo++ = sOut;
-        *outStereo++ = sOut;
+    if (df == 4) {
+        float prev = slot.prevOut;
+        for (int i = 0; i < nSamp; ++i) {
+            float cur = buf[i] * gain;
+            float d = (cur - prev) * 0.25f;
+            float s1 = prev + d;
+            float s2 = prev + d * 2.0f;
+            float s3 = prev + d * 3.0f;
+            *outStereo++ = s1;  *outStereo++ = s1;
+            *outStereo++ = s2;  *outStereo++ = s2;
+            *outStereo++ = s3;  *outStereo++ = s3;
+            *outStereo++ = cur; *outStereo++ = cur;
+            prev = cur;
+        }
+        slot.prevOut = prev;
+    } else if (df == 2) {
+        float prev = slot.prevOut;
+        for (int i = 0; i < nSamp; ++i) {
+            float cur = buf[i] * gain;
+            float mid = 0.5f * (prev + cur);
+            *outStereo++ = mid; *outStereo++ = mid;
+            *outStereo++ = cur; *outStereo++ = cur;
+            prev = cur;
+        }
+        slot.prevOut = prev;
+    } else {
+        for (int i = 0; i < BLOCK_SIZE; ++i) {
+            float sOut = buf[i] * gain;
+            *outStereo++ = sOut;
+            *outStereo++ = sOut;
+        }
     }
 
     if (slot.engine.isIdle() && peak <= 1e-5f) {
+        slot.prevOut = 0.0f;
         slot.active = 0u;
         return 0u;
     }

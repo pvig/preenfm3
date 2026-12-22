@@ -151,10 +151,11 @@ namespace rosic
   {
     if( newCutoff != cutoff )
     {
-      if( newCutoff < 200.0 )  // an absolute floor for the cutoff frequency - tweakable
-        cutoff = 200.0;  
-      else if( newCutoff > 20000.0 )
-        cutoff = 20000.0;
+      const float maxCut = (sampleRate * 0.45f < 20000.0f) ? (sampleRate * 0.45f) : 20000.0f;
+      if( newCutoff < 200.0f )  // an absolute floor for the cutoff frequency - tweakable
+        cutoff = 200.0f;  
+      else if( newCutoff > maxCut )
+        cutoff = maxCut;
       else
         cutoff = newCutoff;
 

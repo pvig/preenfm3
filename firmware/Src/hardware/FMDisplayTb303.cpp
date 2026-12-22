@@ -136,7 +136,7 @@ static void drawTb303Cell(FirmwareTftDisplay *tft, int timbre, int pageIdx, int 
             str = (val >= 0.5f) ? "RAT  " : "Soft ";
             break;
         case TB303_OVERSAMPLING:
-            str = (val < 0.5f) ? "Off  " : (val < 1.5f ? "2x   " : "4x   ");
+            str = (val < -1.5f) ? "/4   " : ((val < -0.5f) ? "/2   " : ((val < 0.5f) ? "Off  " : (val < 1.5f ? "2x   " : "4x   ")));
             break;
         default:
             break;
@@ -262,6 +262,7 @@ void tb303EditorEncoder(FirmwareTftDisplay *tft, SynthState *synthState, int tim
 
     float cur = tb303GetParam(timbre, paramId);
     float step = 0.02f;
+    float minVal = 0.0f;
     float maxVal = 1.0f;
     switch (paramId) {
     case TB303_WAVEFORM:
@@ -271,6 +272,7 @@ void tb303EditorEncoder(FirmwareTftDisplay *tft, SynthState *synthState, int tim
         break;
     case TB303_OVERSAMPLING:
         step = 1.0f;
+        minVal = -2.0f;
         maxVal = 2.0f;
         break;
     default:
@@ -278,7 +280,7 @@ void tb303EditorEncoder(FirmwareTftDisplay *tft, SynthState *synthState, int tim
     }
 
     float next = cur + (float) ticks * step;
-    if (next < 0.0f) next = 0.0f;
+    if (next < minVal) next = minVal;
     if (next > maxVal) next = maxVal;
     if (next != cur) {
         tb303SetParam(timbre, paramId, next);
