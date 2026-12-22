@@ -881,7 +881,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
     if (seq == 0 || track >= NUMBER_OF_TIMBRES) {
         return;
     }
-    if (seq->isTimbreDrum909(track) || seq->isTimbreDrum606(track)) {
+    if (seq->isTimbreDrum909(track) || seq->isTimbreDrum606(track) || seq->isTimbreEfm(track)) {
         generateDrum909Track(seq, track, density, spice);
         return;
     }
@@ -2235,7 +2235,7 @@ static void generateDrumRoleTrack(Sequencer *seq, uint8_t track, uint8_t drumRol
     StepSeqValue *buf = seq->stepGetSequence(track);
     clearTrackSteps(seq, track);
 
-    if (seq->isTimbreDrum909(track) || seq->isTimbreDrum606(track)) {
+    if (seq->isTimbreDrum909(track) || seq->isTimbreDrum606(track) || seq->isTimbreEfm(track)) {
         generateDrum909Track(seq, track, density, spice);
         return;
     }
@@ -2437,7 +2437,7 @@ void seqGenActionGen(Sequencer *seq) {
             ? (uint8_t) (1u + seqGenRandRange(3u)) : (uint8_t) CP_CLOSE;
         seqGen.activePolyMode = POLY_STANDARD;
         applyMusicalClockDiv(seq, t, seqGen.trackStyle, false);
-        if (!seq->isTimbreDrum909(t) && !seq->isTimbreDrum606(t) && seqGen.trackStyle != SEQ_GEN_STYLE_PERC && seq->getHarmonicGrid().valid == 0u) {
+        if (!seq->isTimbreDrum909(t) && !seq->isTimbreDrum606(t) && !seq->isTimbreEfm(t) && seqGen.trackStyle != SEQ_GEN_STYLE_PERC && seq->getHarmonicGrid().valid == 0u) {
             uint8_t genScale = (scaleType == 0u) ? (uint8_t) ((seqGen.trackStyle == SEQ_GEN_STYLE_AIRY) ? SC_PMAJ : SC_DOR) : scaleType;
             uint16_t cycleReal = (uint16_t) seq->getNoteSteps(t) * (uint16_t) seq->getNoteClockDiv(t);
             buildHarmonicGrid(seq, root, genScale, seqGen.activeHarmEngine, seqGen.spice, cycleReal);

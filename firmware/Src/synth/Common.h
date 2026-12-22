@@ -1304,7 +1304,8 @@ enum TimbreEngineType {
     TIMBRE_ENGINE_303 = 2,
     TIMBRE_ENGINE_FMINI = 3,
     TIMBRE_ENGINE_606 = 4,
-    TIMBRE_ENGINE_COUNT = 5
+    TIMBRE_ENGINE_EFM = 5,
+    TIMBRE_ENGINE_COUNT = 6
 };
 
 enum SeqValueType {

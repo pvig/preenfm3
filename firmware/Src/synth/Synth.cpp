@@ -26,6 +26,7 @@
 #include "Tb303Timbre.h"
 #include "FminiTimbre.h"
 #include "Drum606Timbre.h"
+#include "EfmTimbre.h"
 #include "Menu.h"
 #include "Sequencer.h"
 #include "MidiDecoder.h"
@@ -251,6 +252,11 @@ bool Synth::isTimbreTb303(uint8_t timbre) const {
 bool Synth::isTimbreDrum606(uint8_t timbre) const {
     return (timbre < NUMBER_OF_TIMBRES && synthState_ != 0
             && synthState_->mixerState.instrumentState_[timbre].engineType == TIMBRE_ENGINE_606);
+}
+
+bool Synth::isTimbreEfm(uint8_t timbre) const {
+    return (timbre < NUMBER_OF_TIMBRES && synthState_ != 0
+            && synthState_->mixerState.instrumentState_[timbre].engineType == TIMBRE_ENGINE_EFM);
 }
 
 uint8_t Synth::getTimbreMidiChannel(uint8_t timbre) const {
@@ -485,7 +491,7 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
         // timbres_[t].cleanNextBlock();
         if (likely(this->synthState_->mixerState.instrumentState_[t].numberOfVoices > 0)) {
             uint8_t eng = this->synthState_->mixerState.instrumentState_[t].engineType;
-            if (eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303 || eng == TIMBRE_ENGINE_FMINI || eng == TIMBRE_ENGINE_606) {
+            if (eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303 || eng == TIMBRE_ENGINE_FMINI || eng == TIMBRE_ENGINE_606 || eng == TIMBRE_ENGINE_EFM) {
                 timbres_[t].updateArpegiatorInternalClock();
                 continue;
             }
@@ -567,6 +573,8 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
             numberOfPlayingVoices_ += timbres_[timbre].renderFminiBlock(volGain);
         } else if (eng == TIMBRE_ENGINE_606) {
             numberOfPlayingVoices_ += timbres_[timbre].renderDrum606Block(volGain);
+        } else if (eng == TIMBRE_ENGINE_EFM) {
+            numberOfPlayingVoices_ += timbres_[timbre].renderEfmBlock(volGain);
         } else {
             timbres_[timbre].voicesToTimbre(volGain);
         }
@@ -797,6 +805,8 @@ void Synth::afterNewMixerLoad() {
             fminiReset(timbre);
         } else if (eng == TIMBRE_ENGINE_606) {
             drum606Reset(timbre);
+        } else if (eng == TIMBRE_ENGINE_EFM) {
+            efmReset(timbre);
         }
     }
 
@@ -991,6 +1001,8 @@ void Synth::newMixerValue(uint8_t valueType, uint8_t timbre, float oldValue, flo
                 fminiReset(timbre);
             } else if ((int) newValue == TIMBRE_ENGINE_606) {
                 drum606Reset(timbre);
+            } else if ((int) newValue == TIMBRE_ENGINE_EFM) {
+                efmReset(timbre);
             }
             break;
         case MIXER_VALUE_NUMBER_OF_VOICES:
