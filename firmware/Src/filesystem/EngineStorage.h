@@ -19,9 +19,13 @@ constexpr uint32_t TB303_PRESET_MAGIC   = 0x54333033u; // "T303"
 constexpr uint32_t FMINI_PRESET_MAGIC   = 0x464D4E31u; // "FMN1"
 constexpr uint32_t DRUM606_PRESET_MAGIC = 0x44363036u; // "D606"
 constexpr uint32_t EFM_PRESET_MAGIC     = 0x45464D31u; // "EFM1"
+constexpr uint32_t EFM2_LEGACY_MAGIC    = 0x45464D32u; // "EFM2" (accepted on load)
 
 // Returns byte offset of presetName inside a 1024-byte slot for non-FM magics, or -1 for FM.
 int engineStorageNameOffset(uint32_t magic);
+
+// Detects legacy (96 B / 128 B) vs current (136 B) EFM slot layout and returns the name offset.
+int engineStorageDetectEfmNameOffset(const char *slot1024);
 
 // Maps a 32-bit slot magic to TimbreEngineType (returns TIMBRE_ENGINE_FM for FM magics).
 uint8_t engineStorageMagicToEngine(uint32_t magic);

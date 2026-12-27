@@ -17,6 +17,7 @@
 
 #include "PatchBank.h"
 #include "EngineStorage.h"
+#include <string.h>
 
 __attribute__((section(".ram_d2b"))) struct PFM3File preenFMBankAlloc[NUMBEROFPREENFMBANKS];
 
@@ -136,6 +137,13 @@ const char* PatchBank::loadPatchName(const struct PFM3File *bank, int patchNumbe
     load(fullBankName, patchNumber * ALIGNED_PATCH_SIZE + ALIGNED_PATCH_SIZE - 5, (void*) &version, 4);
 
     int namePosition;
+    if (version == EFM_PRESET_MAGIC || version == EFM2_LEGACY_MAGIC) {
+        load(fullBankName, ALIGNED_PATCH_SIZE * patchNumber, (void*) storageBuffer, ALIGNED_PATCH_SIZE);
+        namePosition = engineStorageDetectEfmNameOffset(storageBuffer);
+        memcpy(presetName_, storageBuffer + namePosition, 12);
+        presetName_[12] = 0;
+        return presetName_;
+    }
     int engNameOff = engineStorageNameOffset(version);
     if (engNameOff >= 0) {
         namePosition = engNameOff;

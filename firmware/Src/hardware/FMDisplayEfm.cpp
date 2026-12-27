@@ -9,16 +9,18 @@
 #include "SynthState.h"
 #include "EfmTimbre.h"
 
-static const char *const kPlayModeNames[3] = { "Poly", "Tight", "Liqd" };
-static const char *const kLfoDestNames[5]  = { "Pitch", "Ratio", "FM", "Decay", "All" };
-static const char *const kLfoShapeNames[5] = { "Sin", "Tri", "Drift", "Saw", "S&H" };
+static const char *const kPlayModeNames[3]  = { "Poly", "Tight", "Liqd" };
+static const char *const kVoiceAlgoNames[4] = { "SinFM", "Holow", "Ring", "Fold" };
+static const char *const kLfoDestNames[5]   = { "Pitch", "Ratio", "FM", "Cut", "All" };
+static const char *const kLfoShapeNames[5]  = { "Sin", "Tri", "Drift", "Saw", "S&H" };
 
 static const char *const kVoiceParamLabels[EFM_VP_COUNT] = {
-    "Pitch", "Ratio", "FM", "Decay", "Sweep", "SwpTm", "Glide", "Color", "Level", "Pan"
+    "Pitch", "Ratio", "FM", "Decay", "FMDec", "Algo",
+    "Sweep", "SwpTm", "Glide", "Color", "Burst", "Tone", "Pan", "Level"
 };
 
-static const char *const kGlobalParamLabels[14] = {
-    "Glide", "Mode", "Fold", "Tone",
+static const char *const kGlobalParamLabels[17] = {
+    "Glide", "Mode", "Fold", "Decim", "Cut", "Reso", "BdAnc",
     "Rate", "Depth", "Dest", "Shape",
     "Drift", "Slew", "Level", "Kit",
     "NzMrp", "MtTun"
@@ -26,7 +28,7 @@ static const char *const kGlobalParamLabels[14] = {
 
 struct EfmPageDef {
     const char *title;
-    int8_t      params[6];
+    int16_t     params[6];
     uint8_t     auditionNote;
 };
 
@@ -37,42 +39,55 @@ struct EfmBtnDef {
 };
 
 #define EFM_CORE_PARAMS(v) \
-    { (int8_t)efmVoiceParamId(v, EFM_VP_PITCH), (int8_t)efmVoiceParamId(v, EFM_VP_RATIO), \
-      (int8_t)efmVoiceParamId(v, EFM_VP_FM_AMT), (int8_t)efmVoiceParamId(v, EFM_VP_DECAY), \
-      (int8_t)efmVoiceParamId(v, EFM_VP_LEVEL), (int8_t)efmVoiceParamId(v, EFM_VP_PAN) }
+    { (int16_t)efmVoiceParamId(v, EFM_VP_PITCH),  (int16_t)efmVoiceParamId(v, EFM_VP_RATIO), \
+      (int16_t)efmVoiceParamId(v, EFM_VP_FM_AMT), (int16_t)efmVoiceParamId(v, EFM_VP_FM_DECAY), \
+      (int16_t)efmVoiceParamId(v, EFM_VP_DECAY),  (int16_t)efmVoiceParamId(v, EFM_VP_ALGO) }
 
 #define EFM_SLIDE_PARAMS(v) \
-    { (int8_t)efmVoiceParamId(v, EFM_VP_SWEEP), (int8_t)efmVoiceParamId(v, EFM_VP_SWEEP_TM), \
-      (int8_t)efmVoiceParamId(v, EFM_VP_GLIDE), (int8_t)efmVoiceParamId(v, EFM_VP_COLOR), \
-      (int8_t)efmVoiceParamId(v, EFM_VP_LEVEL), (int8_t)efmVoiceParamId(v, EFM_VP_PAN) }
+    { (int16_t)efmVoiceParamId(v, EFM_VP_SWEEP),  (int16_t)efmVoiceParamId(v, EFM_VP_SWEEP_TM), \
+      (int16_t)efmVoiceParamId(v, EFM_VP_GLIDE),  (int16_t)efmVoiceParamId(v, EFM_VP_BURST), \
+      (int16_t)efmVoiceParamId(v, EFM_VP_COLOR),  (int16_t)efmVoiceParamId(v, EFM_VP_LEVEL) }
 
-static const EfmPageDef kPagesBd[2] = {
+#define EFM_MIX_PARAMS(v) \
+    { (int16_t)efmVoiceParamId(v, EFM_VP_TONE),   (int16_t)efmVoiceParamId(v, EFM_VP_PAN), \
+      (int16_t)efmVoiceParamId(v, EFM_VP_COLOR),  (int16_t)efmVoiceParamId(v, EFM_VP_FM_DECAY), \
+      (int16_t)efmVoiceParamId(v, EFM_VP_DECAY),  (int16_t)efmVoiceParamId(v, EFM_VP_LEVEL) }
+
+static const EfmPageDef kPagesBd[3] = {
     { "BD Core",  EFM_CORE_PARAMS(EFM_VOICE_BD),  36 },
-    { "BD Slide", EFM_SLIDE_PARAMS(EFM_VOICE_BD), 36 }
+    { "BD Slide", EFM_SLIDE_PARAMS(EFM_VOICE_BD), 36 },
+    { "BD Mix",   EFM_MIX_PARAMS(EFM_VOICE_BD),   36 }
 };
-static const EfmPageDef kPagesSd[2] = {
+static const EfmPageDef kPagesSd[3] = {
     { "SD Core",  EFM_CORE_PARAMS(EFM_VOICE_SD),  38 },
-    { "SD Slide", EFM_SLIDE_PARAMS(EFM_VOICE_SD), 38 }
+    { "SD Slide", EFM_SLIDE_PARAMS(EFM_VOICE_SD), 38 },
+    { "SD Mix",   EFM_MIX_PARAMS(EFM_VOICE_SD),   38 }
 };
-static const EfmPageDef kPagesRs[2] = {
+static const EfmPageDef kPagesRs[3] = {
     { "RS Core",  EFM_CORE_PARAMS(EFM_VOICE_RS),  37 },
-    { "RS Slide", EFM_SLIDE_PARAMS(EFM_VOICE_RS), 37 }
+    { "RS Slide", EFM_SLIDE_PARAMS(EFM_VOICE_RS), 37 },
+    { "RS Mix",   EFM_MIX_PARAMS(EFM_VOICE_RS),   37 }
 };
-static const EfmPageDef kPagesToms[4] = {
+static const EfmPageDef kPagesToms[6] = {
     { "LT Core",  EFM_CORE_PARAMS(EFM_VOICE_LT),  43 },
     { "LT Slide", EFM_SLIDE_PARAMS(EFM_VOICE_LT), 43 },
+    { "LT Mix",   EFM_MIX_PARAMS(EFM_VOICE_LT),   43 },
     { "HT Core",  EFM_CORE_PARAMS(EFM_VOICE_HT),  48 },
-    { "HT Slide", EFM_SLIDE_PARAMS(EFM_VOICE_HT), 48 }
+    { "HT Slide", EFM_SLIDE_PARAMS(EFM_VOICE_HT),  48 },
+    { "HT Mix",   EFM_MIX_PARAMS(EFM_VOICE_HT),   48 }
 };
-static const EfmPageDef kPagesHats[4] = {
+static const EfmPageDef kPagesHats[6] = {
     { "CH Core",  EFM_CORE_PARAMS(EFM_VOICE_CH),  42 },
     { "CH Slide", EFM_SLIDE_PARAMS(EFM_VOICE_CH), 42 },
+    { "CH Mix",   EFM_MIX_PARAMS(EFM_VOICE_CH),   42 },
     { "OH Core",  EFM_CORE_PARAMS(EFM_VOICE_OH),  46 },
-    { "OH Slide", EFM_SLIDE_PARAMS(EFM_VOICE_OH), 46 }
+    { "OH Slide", EFM_SLIDE_PARAMS(EFM_VOICE_OH), 46 },
+    { "OH Mix",   EFM_MIX_PARAMS(EFM_VOICE_OH),   46 }
 };
-static const EfmPageDef kPagesCy[2] = {
+static const EfmPageDef kPagesCy[3] = {
     { "CY Core",  EFM_CORE_PARAMS(EFM_VOICE_CY),  49 },
-    { "CY Slide", EFM_SLIDE_PARAMS(EFM_VOICE_CY), 49 }
+    { "CY Slide", EFM_SLIDE_PARAMS(EFM_VOICE_CY), 49 },
+    { "CY Mix",   EFM_MIX_PARAMS(EFM_VOICE_CY),   49 }
 };
 
 static const EfmPageDef kPageMod = {
@@ -84,26 +99,26 @@ static const EfmPageDef kPageMod = {
 
 static const EfmPageDef kPageKit[2] = {
     {
-        "Kit Liquid & Tone",
-        { EFM_GP_KIT_GLIDE, EFM_GP_PLAY_MODE, EFM_GP_FOLD,
-          EFM_GP_TONE, EFM_GP_KIT_LEVEL, EFM_GP_PRESET_ID },
+        "Kit Filter & Anchor",
+        { EFM_GP_KIT_GLIDE, EFM_GP_PLAY_MODE, EFM_GP_CUTOFF,
+          EFM_GP_RESO, EFM_GP_BD_PROT, EFM_GP_KIT_LEVEL },
         36
     },
     {
-        "Kit Noise Morph",
-        { EFM_GP_NOISE_MORPH, EFM_GP_METAL_TUNE, EFM_GP_FOLD,
-          EFM_GP_TONE, EFM_GP_KIT_LEVEL, EFM_GP_PRESET_ID },
+        "Kit Dirt & Metal",
+        { EFM_GP_FOLD, EFM_GP_DECIM, EFM_GP_NOISE_MORPH,
+          EFM_GP_METAL_TUNE, EFM_GP_KIT_LEVEL, EFM_GP_PRESET_ID },
         38
     }
 };
 
 static const EfmBtnDef kPartsBtns[6] = {
-    { "BD",   2, kPagesBd   },
-    { "SD",   2, kPagesSd   },
-    { "RS",   2, kPagesRs   },
-    { "Toms", 4, kPagesToms },
-    { "Hats", 4, kPagesHats },
-    { "CY",   2, kPagesCy   }
+    { "BD",   3, kPagesBd   },
+    { "SD",   3, kPagesSd   },
+    { "RS",   3, kPagesRs   },
+    { "Toms", 6, kPagesToms },
+    { "Hats", 6, kPagesHats },
+    { "CY",   3, kPagesCy   }
 };
 
 static const char *const kRootLabels[6] = {
@@ -138,6 +153,9 @@ static const char* getParamLabel(int paramId) {
 }
 
 static int getParamMax(int paramId) {
+    if (paramId >= 0 && paramId < EFM_GLOBAL_BASE && (paramId % EFM_VP_COUNT) == EFM_VP_ALGO) {
+        return EFM_ALGO_FOLDFM;
+    }
     switch (paramId) {
     case EFM_GP_PLAY_MODE:  return EFM_MODE_LIQUID;
     case EFM_GP_LFO1_DEST:  return EFM_LFO_ALL;
@@ -148,10 +166,10 @@ static int getParamMax(int paramId) {
 }
 
 static bool isBipolarParam(int paramId) {
-    if (paramId == EFM_GP_TONE || paramId == EFM_GP_METAL_TUNE) return true;
+    if (paramId == EFM_GP_CUTOFF || paramId == EFM_GP_METAL_TUNE) return true;
     if (paramId >= 0 && paramId < EFM_GLOBAL_BASE) {
         int vp = paramId % EFM_VP_COUNT;
-        return (vp == EFM_VP_SWEEP || vp == EFM_VP_PAN || vp == EFM_VP_PITCH);
+        return (vp == EFM_VP_SWEEP || vp == EFM_VP_PAN || vp == EFM_VP_PITCH || vp == EFM_VP_TONE);
     }
     return false;
 }
@@ -237,6 +255,41 @@ static void printPaddedStr(FirmwareTftDisplay *tft, const char *s, int width) {
     for (int i = len; i < width; ++i) tft->print(' ');
 }
 
+static void printRatioValue(FirmwareTftDisplay *tft, uint8_t rawVal, bool changed) {
+    float r = efmParamToRatio(rawVal);
+    bool harm = efmIsHarmonicRatio(rawVal);
+    if (!changed && harm) {
+        tft->setCharColor(COLOR_CYAN);
+    }
+    char buf[7];
+    int pos = 0;
+    if (r < 10.0f) {
+        int centi = (int)(r * 100.0f + 0.5f);
+        int whole = centi / 100;
+        int frac  = centi % 100;
+        buf[pos++] = (char)('0' + whole);
+        buf[pos++] = '.';
+        buf[pos++] = (char)('0' + (frac / 10));
+        buf[pos++] = (char)('0' + (frac % 10));
+    } else {
+        int deci = (int)(r * 10.0f + 0.5f);
+        int whole = deci / 10;
+        int frac  = deci % 10;
+        buf[pos++] = (char)('0' + (whole / 10));
+        buf[pos++] = (char)('0' + (whole % 10));
+        buf[pos++] = '.';
+        buf[pos++] = (char)('0' + frac);
+    }
+    if (harm) {
+        buf[pos++] = '*';
+    }
+    while (pos < 6) {
+        buf[pos++] = ' ';
+    }
+    buf[6] = '\0';
+    tft->print(buf);
+}
+
 static void drawEfmCell(FirmwareTftDisplay *tft, int timbre, const EfmPageDef &pg, int enc, bool changed) {
     static const uint8_t kColX[3] = { 2, 84, 168 };
     int col = enc % 3;
@@ -246,7 +299,7 @@ static void drawEfmCell(FirmwareTftDisplay *tft, int timbre, const EfmPageDef &p
     uint16_t valY  = (row == 0) ? 74 : 118;
     int width = 6;
 
-    int8_t paramId = pg.params[enc];
+    int paramId = pg.params[enc];
     tft->setCharBackgroundColor(COLOR_BLACK);
 
     tft->setCharColor(COLOR_CYAN);
@@ -261,7 +314,11 @@ static void drawEfmCell(FirmwareTftDisplay *tft, int timbre, const EfmPageDef &p
     }
 
     int val = (int) efmGetParam(timbre, paramId);
-    if (paramId == EFM_GP_PLAY_MODE) {
+    if (paramId < EFM_GLOBAL_BASE && (paramId % EFM_VP_COUNT) == EFM_VP_RATIO) {
+        printRatioValue(tft, (uint8_t)val, changed);
+    } else if (paramId < EFM_GLOBAL_BASE && (paramId % EFM_VP_COUNT) == EFM_VP_ALGO) {
+        printPaddedStr(tft, kVoiceAlgoNames[(val <= EFM_ALGO_FOLDFM) ? val : 0], width);
+    } else if (paramId == EFM_GP_PLAY_MODE) {
         printPaddedStr(tft, kPlayModeNames[(val <= EFM_MODE_LIQUID) ? val : 0], width);
     } else if (paramId == EFM_GP_LFO1_DEST) {
         printPaddedStr(tft, kLfoDestNames[(val <= EFM_LFO_ALL) ? val : 0], width);
@@ -406,16 +463,19 @@ void efmEditorRefresh(FirmwareTftDisplay *tft, SynthState *synthState, int timbr
 }
 
 void efmEditorEncoder(FirmwareTftDisplay *tft, SynthState *synthState, int timbre, int encoder6, int ticks) {
-    if (encoder6 < 0 || encoder6 >= 6) return;
+    if (encoder6 < 0 || encoder6 >= 6 || ticks == 0) return;
     int mainPage = synthState->fullState.mainPage;
     if (mainPage != 0 && mainPage != 1 && mainPage != 2) return;
 
     const EfmPageDef &pg = currentPage(mainPage);
-    int8_t paramId = pg.params[encoder6];
+    int paramId = pg.params[encoder6];
     if (paramId < 0 || paramId >= EFM_PARAM_COUNT) return;
 
     int maxVal = getParamMax(paramId);
-    int step = (maxVal <= 10) ? 1 : 2;
+    int absTicks = (ticks < 0) ? -ticks : ticks;
+    // Fine 1-unit resolution on single clicks (so harmonic Ratio plateaus & 0-center are easy to hit),
+    // accelerated 2x step on fast spins.
+    int step = (maxVal <= 10 || absTicks == 1) ? 1 : 2;
     int cur = (int) efmGetParam(timbre, paramId);
     int next = cur + ticks * step;
     if (next < 0) next = 0;
@@ -423,7 +483,6 @@ void efmEditorEncoder(FirmwareTftDisplay *tft, SynthState *synthState, int timbr
     if (next != cur) {
         efmSetParam(timbre, paramId, (uint8_t) next);
         if (paramId == EFM_GP_PRESET_ID) {
-            // Loading a factory preset changes all Kit params — refresh all 6 cells & badge
             for (int i = 0; i < 6; ++i) {
                 drawEfmCell(tft, timbre, pg, i, i == encoder6);
             }
@@ -475,7 +534,7 @@ void efmEditorButton(SynthState *synthState, int timbre, int button) {
     } else if ((mainPage == 1 || mainPage == 2) && button >= BUTTON_PFM3_1 && button <= BUTTON_PFM3_3) {
         int target = button - BUTTON_PFM3_1;
         if (target == 2 && mainPage == 2) {
-            efmKitSub ^= 1u; // Toggle Kit Tone <-> Kit Noise Morph
+            efmKitSub ^= 1u;
         } else {
             synthState->fullState.mainPage = target;
         }
@@ -494,8 +553,7 @@ void efmEditorButtonLong(SynthState *synthState, int timbre, int button) {
             efmNoteOn(timbre, note, 115u);
         }
     } else if (mainPage == 1 || mainPage == 2) {
-        // Audition BD / LT / HT with B1 / B2 / B3 long press to hear liquid glide live!
-        static const uint8_t kAudNotes[3] = { 36, 43, 48 };
+        static const uint8_t kAudNotes[3] = { 36, 38, 42 };
         int idx = button - BUTTON_PFM3_1;
         if (idx >= 0 && idx < 3) {
             efmNoteOn(timbre, kAudNotes[idx], 115u);

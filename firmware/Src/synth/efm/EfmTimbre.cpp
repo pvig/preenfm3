@@ -13,7 +13,7 @@ static constexpr float kInvSynthSr = 1.0f / kSynthSr;
 static constexpr int   kBlockSize  = 32;
 static constexpr int   kHalfBlock  = 16;       // 16 frames @ 24 kHz -> 32 frames @ 48 kHz
 static constexpr float kBlockRate  = kSr / (float) kBlockSize; // ~1497.375 Hz
-static constexpr int   kMaxEfmKits = 2;
+static constexpr int   kMaxEfmKits = NUMBER_OF_TIMBRES;
 
 extern float sinTable[]; // 2048-entry sine LUT in zero-wait-state DTCMRAM
 
@@ -22,14 +22,14 @@ static const char* const kVoiceNames[EFM_NUM_VOICES] = {
 };
 
 static const char* const kPresetNames[EFM_NUM_PRESETS] = {
-    "Liquid", "Morph1", "Metal", "Glitch"
+    "Liquid", "Morph1", "Buchla", "Glitch"
 };
 
 static const uint8_t kDefaultVoiceNotes[EFM_NUM_VOICES] = {
     36, 38, 37, 43, 48, 42, 46, 49
 };
 
-// Base carrier frequencies (Hz) when voice pitch == 64
+// Base carrier frequencies (Hz) when voice pitch == 64 (range +-30 semitones)
 static const float kBaseFreqHz[EFM_NUM_VOICES] = {
     55.0f,   // BD
     185.0f,  // SD
@@ -41,15 +41,56 @@ static const float kBaseFreqHz[EFM_NUM_VOICES] = {
     890.0f   // CY
 };
 
+// 128-entry exponential Ratio LUT (0.25 .. 14.00) with magnetic harmonic plateaus
+// at 0.25, 0.50, 0.75, 1.00, 1.50, 2.00, 3.00, 4.00, 5.00, 6.00, 8.00, 10.0, 12.0, 14.0
+// (+22 steps ~= 1 octave of Ratio, with smooth inharmonic values between plateaus).
+static const float kRatioLut[128] = {
+     0.2500f,  0.2584f,  0.2671f,  0.2760f,  0.2853f,  0.2949f,  0.3048f,  0.3150f, //   0..  7
+     0.3256f,  0.3365f,  0.3478f,  0.3594f,  0.3715f,  0.3840f,  0.3969f,  0.4102f, //   8.. 15
+     0.4239f,  0.4382f,  0.4529f,  0.4681f,  0.4838f,  0.5000f,  0.5000f,  0.5000f, //  16.. 23
+     0.5188f,  0.5383f,  0.5585f,  0.5794f,  0.6012f,  0.6238f,  0.6472f,  0.6715f, //  24.. 31
+     0.6967f,  0.7229f,  0.7500f,  0.7500f,  0.7775f,  0.8059f,  0.8354f,  0.8660f, //  32.. 39
+     0.8977f,  0.9306f,  0.9647f,  1.0000f,  1.0000f,  1.0000f,  1.0375f,  1.0765f, //  40.. 47
+     1.1169f,  1.1589f,  1.2024f,  1.2475f,  1.2944f,  1.3430f,  1.3934f,  1.4457f, //  48.. 55
+     1.5000f,  1.5000f,  1.5000f,  1.5629f,  1.6285f,  1.6968f,  1.7680f,  1.8422f, //  56.. 63
+     1.9195f,  2.0000f,  2.0000f,  2.0000f,  2.0751f,  2.1530f,  2.2339f,  2.3177f, //  64.. 71
+     2.4048f,  2.4951f,  2.5887f,  2.6859f,  2.7868f,  2.8914f,  3.0000f,  3.0000f, //  72.. 79
+     3.0000f,  3.1259f,  3.2570f,  3.3936f,  3.5360f,  3.6844f,  3.8389f,  4.0000f, //  80.. 87
+     4.0000f,  4.0000f,  4.1826f,  4.3734f,  4.5731f,  4.7818f,  5.0000f,  5.0000f, //  88.. 95
+     5.0000f,  5.2332f,  5.4772f,  5.7327f,  6.0000f,  6.0000f,  6.0000f,  6.2517f, //  96..103
+     6.5140f,  6.7873f,  7.0720f,  7.3687f,  7.6779f,  8.0000f,  8.0000f,  8.0000f, // 104..111
+     8.3651f,  8.7469f,  9.1461f,  9.5635f, 10.0000f, 10.0000f, 10.3714f, 10.7565f, // 112..119
+    11.1560f, 11.5703f, 12.0000f, 12.0000f, 12.4715f, 12.9615f, 13.4707f, 14.0000f  // 120..127
+};
+
+float efmParamToRatio(uint8_t v) {
+    return kRatioLut[v & 0x7Fu];
+}
+
+bool efmIsHarmonicRatio(uint8_t v) {
+    float r4 = kRatioLut[v & 0x7Fu] * 4.0f;
+    return fabsf(r4 - floorf(r4 + 0.5f)) < 0.002f;
+}
+
 // Zero-branch DTCMRAM sine lookup for phase in [0, 1) (handles negative FM offsets via 2's complement)
 static inline float fastSin01(float p) {
     return sinTable[((int)(p * 2048.0f)) & 0x7FF];
 }
 
-// Fast 2^x on [-6, +6] using IEEE-754 exponent + cubic minimax (<0.015% error)
-static inline float fastExp2(float x) {
-    if (x < -6.0f) x = -6.0f;
-    if (x > 6.0f)  x = 6.0f;
+// Fast odd-harmonic hollow/square wave from phase (band-softened via cubic saturation of sine)
+static inline float fastHollow01(float p) {
+    float s = sinTable[((int)(p * 2048.0f)) & 0x7FF];
+    float s3 = s * 2.4f;
+    if (s3 > 1.5f) s3 = 1.5f;
+    if (s3 < -1.5f) s3 = -1.5f;
+    return s3 * (1.0f - 0.14814815f * s3 * s3);
+}
+
+// Fast 2^x on [-8, +8] using IEEE-754 exponent + cubic minimax (<0.015% error)
+__attribute__((noinline))
+static float fastExp2(float x) {
+    if (x < -8.0f) x = -8.0f;
+    if (x > 8.0f)  x = 8.0f;
     float xi = floorf(x);
     float f = x - xi;
     float p = 1.0f + f * (0.6931472f + f * (0.2402265f + f * 0.0666263f));
@@ -72,89 +113,114 @@ static inline float clampf(float x, float lo, float hi) {
 // Per-voice DSP state
 struct EfmVoiceState {
     uint8_t  active;
-    uint8_t  voiceType;     // 0..7 (in Liquid mode, slot 0 morphs between voiceTypes!)
+    uint8_t  voiceType;     // 0..7
+    uint8_t  algo;          // Target/current algo (0..3)
+    uint8_t  prevAlgo;      // Previous algo during smooth Liquid crossfade
+    uint8_t  burstCount;    // Remaining bounce retrigs
+    uint8_t  burstBuzz;
     uint32_t triggerOrder;  // For Tight mode oldest-voice stealing
 
     // Oscillators (phase in [0, 1))
     float carPhase;
     float modPhase;
     float op3Phase;
-    float lastCarOut;       // Self-feedback memory
+    float lastCarOut;
 
-    // Liquid glided parameters (exponentially slewed toward targets)
-    float curPitchHz;
-    float targetPitchHz;
-    float curRatio;
-    float targetRatio;
-    float curFmAmt;
-    float targetFmAmt;
-    float curColor;
-    float targetColor;
-    float curPan;
-    float targetPan;
-    float curLevel;
-    float targetLevel;
-    float glideCoeff;       // Per-sample exponential slew coeff
+    // Liquid glided parameters (including continuous topology & spectral tone!)
+    float curPitchHz,   targetPitchHz;
+    float curRatio,     targetRatio;
+    float curFmAmt,     targetFmAmt;
+    float curColor,     targetColor;
+    float curOp3Amt,    targetOp3Amt;
+    float curNoiseMix,  targetNoiseMix;
+    float curNoiseSust, targetNoiseSust;
+    float curTone,      targetTone;
+    float curPan,       targetPan;
+    float curLevel,     targetLevel;
+    float glideCoeff;
+    float algoMix;          // 0..1 crossfade from prevAlgo -> algo
+    float algoInc;          // Per-sample crossfade increment
 
     // Envelopes
     float ampEnv;
     float ampDecayMul;
-    float attackEnv;        // Anti-click micro-attack (0 -> 1 in ~0.8 ms)
+    float attackEnv;
     float attackInc;
     float fmEnv;
     float fmDecayMul;
     float sweepEnv;
     float sweepDecayMul;
-    float sweepSemis;       // Bipolar semitones (+down, -up)
-    float chokeFade;        // 1.0 = normal, <1.0 = fading out (CH->OH or Tight steal)
+    float sweepSemis;
+    float chokeFade;
     float chokeMul;
 
-    // Velocity & RS micro-burst
+    // Burst / Retrig state
+    float burstPhase;
+    float burstInc;
+
+    // Per-hit & 1-pole voice filter state
     float velocity;
-    float hitDriftPitch;    // Per-hit LFO2/organic pitch offset (semitones)
-    float hitDriftRatio;    // Per-hit LFO2/organic ratio offset
-    float noiseLp;          // 1-pole filter state for SD/RS noise
-    float noiseHp;
-    float burstPhase;       // Micro-retrig burst for RS/clap
+    float hitDriftPitch;
+    float hitDriftRatio;
+    float noiseLp;
+    float bodyLp;
+
+    // Per-block precomputed coefficients (computed once in control-rate prep)
+    float blkCarInc;
+    float blkModInc;
+    float blkOp3Inc;
+    float blkFmScale;
+    float blkFbAmt;
+    float blkDryMix;
+    float blkNzMix;
+    float blkNzSust;
+    float blkNzLpC;
+    float blkNzHpMix;
+    float blkBodyLpC;
+    float blkBodyTilt;
+    float blkPanL;
+    float blkPanR;
+    float blkBurstInc;
+};
+
+struct EfmBlockPlan {
+    uint8_t  activeMask;
+    uint8_t  activeCount;
+    uint8_t  fltMode;       // 0=off, 1=LP, 2=HP
+    uint8_t  hasFold;
+    uint8_t  hasDecim;
+    uint8_t  hasMetal;
+    float    wGain;
+    float    mGain;
+    uint32_t metalInc[4];
+    float    foldNorm;
+    float    foldDrive;
+    float    decimStep;
+    float    bitLevels;
+    float    invBitLvl;
+    float    svfA1, svfA2, svfA3, svfK;
+    float    bdBusBypass;   // 0..1 fraction of BD bypassing HP / heavy Decim
+    float    masterGain;
 };
 
 struct EfmKitSlot {
     int8_t   ownerTimbre;
     uint32_t rng;
     uint32_t triggerSeq;
-
-    // Shared liquid pitch memory across all voices in this kit
     float    lastKitPitchHz;
+    float    lastKitRatio;
+    float    lastKitFmAmt;
 
-    // LFO1 (Sin / Tri / Drift / Saw / S&H, up to audio-rate 40 Hz)
-    float    lfo1Phase;
-    float    lfo1Val;
-    float    lfo1ShTarget;
-    float    lfo1DriftTarget;
-    float    lfo1DriftState;
-
-    // LFO2 (slow organic Brownian liquid drift)
-    float    lfo2Phase;
-    float    lfo2Val;
-    float    lfo2Target;
+    // LFO1 & LFO2
+    float    lfo1Phase, lfo1Val, lfo1ShTarget, lfo1DriftTarget, lfo1DriftState;
+    float    lfo2Phase, lfo2Val, lfo2Target;
 
     // Raw & smoothed MIDI/Sequencer modulation sources
-    float    rawModWheel;
-    float    rawPitchBend;
-    float    rawCcPitch;     // CC1 / UserCC1
-    float    rawCcGlide;     // CC2 / UserCC2
-    float    rawCcFm;        // CC3 / UserCC3
-    float    rawCcRatioDec;  // CC4 / UserCC4
+    float    rawModWheel, rawPitchBend, rawCcPitch, rawCcGlide, rawCcFmCut, rawCcRatioDec;
+    float    smModWheel,  smPitchBend,  smCcPitch,  smCcGlide,  smCcFmCut,  smCcRatioDec;
 
-    float    smModWheel;
-    float    smPitchBend;
-    float    smCcPitch;
-    float    smCcGlide;
-    float    smCcFm;
-    float    smCcRatioDec;
-
-    // Global tone filter, decimator, 4-osc metallic cluster & 2x upsampler state
-    float    toneLpL, toneLpR;
+    // Global 12 dB SVF filter, decimator, 4-osc metallic cluster & 2x upsampler state
+    float    svfIc1L, svfIc2L, svfIc1R, svfIc2R;
     float    holdL, holdR;
     float    prevOutL, prevOutR;
     float    decimPhase;
@@ -163,9 +229,8 @@ struct EfmKitSlot {
     EfmVoiceState voices[EFM_NUM_VOICES];
 };
 
-static EfmKitSlot efmPool[kMaxEfmKits]             __attribute__((section(".ram_d2b_cached")));
-static EfmParams  efmParams[NUMBER_OF_TIMBRES]     __attribute__((section(".ram_d2b_cached")));
-static int8_t     efmSlotForTimbre[NUMBER_OF_TIMBRES];
+static EfmKitSlot efmPool[kMaxEfmKits]             __attribute__((section(".ram_d2")));
+static EfmParams  efmParams[NUMBER_OF_TIMBRES]     __attribute__((section(".ram_d2")));
 static bool       efmInitialized = false;
 
 static inline float nextRandBipolar(uint32_t &s) {
@@ -173,31 +238,26 @@ static inline float nextRandBipolar(uint32_t &s) {
     return (float)((int32_t)s >> 8) * (1.0f / 8388608.0f);
 }
 
-static inline float paramToRatio(uint8_t v) {
-    // Continuous 0.25 .. 12.00 exponential
-    return 0.25f * fastExp2((float)v * (5.58496f / 127.0f));
+static inline float paramToDecayMs(uint8_t v) {
+    return 12.0f * fastExp2((float)v * (7.70275f / 127.0f));
 }
 
-static inline float paramToDecayMs(uint8_t v) {
-    // 15 ms .. 2500 ms exponential
-    return 15.0f * fastExp2((float)v * (7.3808f / 127.0f));
+static inline float paramToFmDecayMs(uint8_t v) {
+    return 2.0f * fastExp2((float)v * (10.10329f / 127.0f));
 }
 
 static inline float paramToSweepTimeMs(uint8_t v) {
-    // 5 ms .. 420 ms exponential
-    return 5.0f * fastExp2((float)v * (6.3923f / 127.0f));
+    return 4.0f * fastExp2((float)v * (6.81378f / 127.0f));
 }
 
 static inline float paramToGlideMs(float norm01) {
     if (norm01 <= 0.005f) return 0.0f;
-    // 1.5 ms .. 360 ms quadratic-exponential feel
     float q = norm01 * norm01;
     return 1.5f + q * 358.5f;
 }
 
 static inline float msToDecayMul(float ms, float rateHz) {
-    if (ms < 1.0f) ms = 1.0f;
-    // -60 dB (0.001) in ms => 2^(-9.965784 / (ms * rateHz / 1000)) — zero expf()
+    if (ms < 0.8f) ms = 0.8f;
     return fastExp2(-9.965784f / (ms * (rateHz * 0.001f)));
 }
 
@@ -212,110 +272,76 @@ static void fillFactoryPreset(EfmParams &p, uint8_t presetId) {
     if (presetId >= EFM_NUM_PRESETS) presetId = 0;
     p.presetId = presetId;
 
-    // Helper lambda for voice init
     auto setV = [&](int idx, uint8_t pitch, uint8_t ratio, uint8_t fm, uint8_t dec,
-                    uint8_t swp, uint8_t swpTm, uint8_t gl, uint8_t col, uint8_t lvl, uint8_t pan) {
+                    uint8_t fmDec, uint8_t algo, uint8_t swp, uint8_t swpTm,
+                    uint8_t gl, uint8_t col, uint8_t brst, uint8_t tone,
+                    uint8_t pan, uint8_t lvl) {
         EfmVoiceParams &v = p.voice[idx];
         v.pitch = pitch; v.ratio = ratio; v.fmAmt = fm; v.decay = dec;
-        v.sweep = swp; v.sweepTime = swpTm; v.glide = gl; v.color = col;
-        v.level = lvl; v.pan = pan;
+        v.fmDecay = fmDec; v.algo = algo; v.sweep = swp; v.sweepTime = swpTm;
+        v.glide = gl; v.color = col; v.burst = brst; v.tone = tone;
+        v.pan = pan; v.level = lvl;
     };
 
     switch (presetId) {
-    case 0: // "Liquid" — Autechre fluid poly kit
-        setV(EFM_VOICE_BD, 60, 45, 58, 68, 98, 42, 42, 34, 118, 64);
-        setV(EFM_VOICE_SD, 66, 63, 74, 52, 82, 32, 56, 76, 108, 60);
-        setV(EFM_VOICE_RS, 70, 77, 82, 36, 42, 28, 72, 68, 100, 78); // upward liquid rim!
-        setV(EFM_VOICE_LT, 62, 54, 66, 66, 86, 56, 88, 40, 112, 46); // rubbery gliding tom
-        setV(EFM_VOICE_HT, 68, 61, 72, 56, 34, 48, 92, 44, 108, 82); // upward liquid zap/tom
-        setV(EFM_VOICE_CH, 66, 86, 88, 22, 64, 18, 30, 84,  92, 52);
-        setV(EFM_VOICE_OH, 64, 88, 92, 64, 58, 44, 42, 90,  94, 74);
-        setV(EFM_VOICE_CY, 60, 95, 98, 86, 48, 66, 64, 96,  90, 64);
-        p.kitGlide  = 58;
-        p.playMode  = EFM_MODE_POLY;
-        p.fold      = 24;
-        p.tone      = 64;
-        p.lfo1Rate  = 34;
-        p.lfo1Depth = 42;
-        p.lfo1Dest  = EFM_LFO_RATIO;
-        p.lfo1Shape = EFM_SHAPE_DRIFT;
-        p.driftAmt  = 40;
-        p.slew       = 48;
-        p.kitLevel   = 108;
-        p.noiseMorph = 54;
-        p.metalTune  = 64;
+    case 0: // "Liquid" — Autechre fluid poly kit with anchored harmonic BD
+        setV(EFM_VOICE_BD, 58, 44, 74, 70, 24, EFM_ALGO_SINFM,  102, 40, 32, 30,  0, 50, 64, 122);
+        setV(EFM_VOICE_SD, 66, 63, 80, 52, 34, EFM_ALGO_HOLLOW,  82, 30, 58, 78,  0, 74, 60, 110);
+        setV(EFM_VOICE_RS, 72, 77, 86, 38, 22, EFM_ALGO_RING,    38, 28, 74, 62, 38, 86, 78, 104);
+        setV(EFM_VOICE_LT, 60, 57, 76, 68, 30, EFM_ALGO_FOLDFM,  88, 56, 90, 36,  0, 46, 46, 114);
+        setV(EFM_VOICE_HT, 70, 66, 78, 56, 28, EFM_ALGO_FOLDFM,  32, 48, 94, 40,  0, 68, 82, 110);
+        setV(EFM_VOICE_CH, 68, 88, 90, 22, 48, EFM_ALGO_RING,    64, 18, 30, 86,  0, 96, 52,  94);
+        setV(EFM_VOICE_OH, 64, 91, 94, 64, 70, EFM_ALGO_RING,    56, 44, 44, 92,  0, 90, 74,  96);
+        setV(EFM_VOICE_CY, 60, 99,102, 88, 92, EFM_ALGO_RING,    46, 66, 66, 98,  0, 84, 64,  92);
+        p.kitGlide = 58; p.playMode = EFM_MODE_POLY; p.fold = 22; p.decim = 0;
+        p.cutoff = 64; p.reso = 28; p.bdProt = 96; p.lfo1Rate = 34; p.lfo1Depth = 42;
+        p.lfo1Dest = EFM_LFO_RATIO; p.lfo1Shape = EFM_SHAPE_DRIFT;
+        p.driftAmt = 40; p.slew = 48; p.kitLevel = 108; p.noiseMorph = 58; p.metalTune = 64;
         break;
 
-    case 1: // "Morph1" — Pure Mono-Legato Liquid Organism
-        setV(EFM_VOICE_BD, 56, 44, 68, 78, 96, 54, 84, 48, 120, 64);
-        setV(EFM_VOICE_SD, 64, 58, 82, 64, 86, 44, 92, 64, 112, 58);
-        setV(EFM_VOICE_RS, 74, 72, 86, 48, 30, 38, 96, 58, 106, 72);
-        setV(EFM_VOICE_LT, 58, 49, 76, 80, 90, 64, 104, 52, 114, 48);
-        setV(EFM_VOICE_HT, 72, 64, 84, 70, 26, 58, 108, 56, 110, 80);
-        setV(EFM_VOICE_CH, 76, 82, 92, 34, 50, 26, 78, 76,  96, 56);
-        setV(EFM_VOICE_OH, 72, 86, 96, 72, 42, 54, 86, 84,  98, 72);
-        setV(EFM_VOICE_CY, 66, 92, 102, 92, 36, 74, 96, 92, 96, 64);
-        p.kitGlide  = 82;
-        p.playMode  = EFM_MODE_LIQUID;
-        p.fold      = 38;
-        p.tone      = 60;
-        p.lfo1Rate  = 28;
-        p.lfo1Depth = 56;
-        p.lfo1Dest  = EFM_LFO_ALL;
-        p.lfo1Shape = EFM_SHAPE_SIN;
-        p.driftAmt  = 54;
-        p.slew       = 62;
-        p.kitLevel   = 110;
-        p.noiseMorph = 72;
-        p.metalTune  = 58;
+    case 1: // "Morph1" — Seamless Mono-Legato Liquid Organism + Resonant LP
+        setV(EFM_VOICE_BD, 52, 44, 82, 80, 30, EFM_ALGO_FOLDFM,  98, 52, 86, 44,  0, 52, 64, 122);
+        setV(EFM_VOICE_SD, 64, 57, 86, 64, 42, EFM_ALGO_HOLLOW,  86, 44, 94, 62,  0, 70, 58, 112);
+        setV(EFM_VOICE_RS, 76, 74, 90, 50, 26, EFM_ALGO_RING,    28, 38, 98, 54, 84, 88, 72, 108);
+        setV(EFM_VOICE_LT, 56, 44, 80, 82, 36, EFM_ALGO_FOLDFM,  92, 64,106, 48,  0, 44, 48, 116);
+        setV(EFM_VOICE_HT, 74, 66, 88, 72, 34, EFM_ALGO_HOLLOW,  24, 58,110, 52,  0, 72, 80, 112);
+        setV(EFM_VOICE_CH, 78, 84, 94, 34, 52, EFM_ALGO_RING,    50, 26, 80, 78, 96, 98, 56,  98);
+        setV(EFM_VOICE_OH, 72, 90, 98, 74, 78, EFM_ALGO_RING,    42, 54, 88, 86,  0, 92, 72, 100);
+        setV(EFM_VOICE_CY, 66, 98,106, 94, 98, EFM_ALGO_RING,    34, 74, 98, 94,  0, 86, 64,  98);
+        p.kitGlide = 84; p.playMode = EFM_MODE_LIQUID; p.fold = 36; p.decim = 14;
+        p.cutoff = 46; p.reso = 68; p.bdProt = 82; p.lfo1Rate = 28; p.lfo1Depth = 58;
+        p.lfo1Dest = EFM_LFO_ALL; p.lfo1Shape = EFM_SHAPE_SIN;
+        p.driftAmt = 54; p.slew = 62; p.kitLevel = 110; p.noiseMorph = 76; p.metalTune = 58;
         break;
 
-    case 2: // "Metal" — Crisp Machinedrum EFM Metallic
-        setV(EFM_VOICE_BD, 62, 46, 52, 62, 104, 34, 16, 28, 120, 64);
-        setV(EFM_VOICE_SD, 68, 71, 84, 48, 78, 24, 24, 86, 112, 64);
-        setV(EFM_VOICE_RS, 74, 85, 92, 32, 68, 18, 28, 78, 106, 76);
-        setV(EFM_VOICE_LT, 64, 62, 74, 56, 82, 40, 36, 46, 108, 44);
-        setV(EFM_VOICE_HT, 70, 69, 80, 48, 76, 34, 38, 52, 106, 84);
-        setV(EFM_VOICE_CH, 70, 94, 98, 18, 64, 14, 10, 96,  98, 50);
-        setV(EFM_VOICE_OH, 68, 96, 102, 58, 64, 30, 16, 102, 98, 78);
-        setV(EFM_VOICE_CY, 64, 104, 108, 84, 60, 50, 22, 108, 94, 64);
-        p.kitGlide  = 20;
-        p.playMode  = EFM_MODE_POLY;
-        p.fold      = 18;
-        p.tone      = 76;
-        p.lfo1Rate  = 46;
-        p.lfo1Depth = 26;
-        p.lfo1Dest  = EFM_LFO_FM;
-        p.lfo1Shape = EFM_SHAPE_TRI;
-        p.driftAmt  = 22;
-        p.slew       = 28;
-        p.kitLevel   = 108;
-        p.noiseMorph = 108;
-        p.metalTune  = 80;
+    case 2: // "Buchla" — West-Coast Woody Hollow & Snappy Plucks (Harmonic + Inharmonic contrast)
+        setV(EFM_VOICE_BD, 54, 44, 96, 66, 14, EFM_ALGO_FOLDFM, 100, 28, 22, 18,  0, 42, 64, 122);
+        setV(EFM_VOICE_SD, 68, 72,102, 42, 12, EFM_ALGO_HOLLOW,  76, 20, 32, 34, 24, 76, 62, 114);
+        setV(EFM_VOICE_RS, 82, 84,108, 28,  8, EFM_ALGO_HOLLOW,  64, 14, 38, 22, 44, 92, 78, 110);
+        setV(EFM_VOICE_LT, 58, 66, 98, 64, 16, EFM_ALGO_FOLDFM,  82, 36, 64, 24,  0, 48, 42, 116);
+        setV(EFM_VOICE_HT, 74, 79,100, 52, 14, EFM_ALGO_FOLDFM,  44, 32, 68, 26,  0, 66, 86, 114);
+        setV(EFM_VOICE_CH, 78, 95, 88, 18, 10, EFM_ALGO_RING,    64, 12, 18, 56,  0,104, 50,  96);
+        setV(EFM_VOICE_OH, 74,101, 92, 54, 26, EFM_ALGO_RING,    60, 28, 28, 64,  0, 96, 78,  98);
+        setV(EFM_VOICE_CY, 68,108,104, 84, 76, EFM_ALGO_RING,    54, 48, 36, 82,  0, 88, 64,  94);
+        p.kitGlide = 32; p.playMode = EFM_MODE_POLY; p.fold = 42; p.decim = 0;
+        p.cutoff = 56; p.reso = 42; p.bdProt = 104; p.lfo1Rate = 24; p.lfo1Depth = 26;
+        p.lfo1Dest = EFM_LFO_CUTOFF; p.lfo1Shape = EFM_SHAPE_DRIFT;
+        p.driftAmt = 30; p.slew = 40; p.kitLevel = 112; p.noiseMorph = 92; p.metalTune = 78;
         break;
 
-    case 3: // "Glitch" — Tight 3-voice Audio-Rate FM Glitch
-        setV(EFM_VOICE_BD, 58, 52, 78, 56, 108, 46, 68, 58, 118, 64);
-        setV(EFM_VOICE_SD, 66, 74, 94, 44, 32, 36, 76, 82, 110, 54);
-        setV(EFM_VOICE_RS, 78, 88, 104, 28, 22, 24, 86, 88, 108, 82);
-        setV(EFM_VOICE_LT, 60, 59, 86, 62, 100, 52, 92, 62, 112, 40);
-        setV(EFM_VOICE_HT, 74, 79, 96, 46, 20, 42, 96, 68, 110, 88);
-        setV(EFM_VOICE_CH, 72, 96, 106, 20, 40, 16, 58, 94, 100, 48);
-        setV(EFM_VOICE_OH, 68, 100, 110, 54, 88, 38, 68, 98, 100, 80);
-        setV(EFM_VOICE_CY, 62, 108, 116, 78, 28, 60, 82, 104, 96, 64);
-        p.kitGlide  = 66;
-        p.playMode  = EFM_MODE_TIGHT;
-        p.fold      = 68;
-        p.tone      = 68;
-        p.lfo1Rate  = 98; // audio-rate FM wobble!
-        p.lfo1Depth = 64;
-        p.lfo1Dest  = EFM_LFO_ALL;
-        p.lfo1Shape = EFM_SHAPE_SH;
-        p.driftAmt  = 66;
-        p.slew       = 36;
-        p.kitLevel   = 106;
-        p.noiseMorph = 94;
-        p.metalTune  = 74;
+    case 3: // "Glitch" — HP-filtered Decimated IDM with Anchored Sub Kick (BdAnc = 116!)
+        setV(EFM_VOICE_BD, 48, 44, 88, 62, 20, EFM_ALGO_SINFM,  112, 42, 40, 54,  0, 46, 64, 124);
+        setV(EFM_VOICE_SD, 70, 76,102, 46, 38, EFM_ALGO_RING,    28, 36, 76, 88, 78, 86, 54, 112);
+        setV(EFM_VOICE_RS, 86, 93,112, 34, 30, EFM_ALGO_RING,    18, 24, 86, 92,106,102, 84, 110);
+        setV(EFM_VOICE_LT, 56, 61, 92, 62, 28, EFM_ALGO_HOLLOW, 104, 50, 92, 60, 68, 54, 38, 114);
+        setV(EFM_VOICE_HT, 80, 84,104, 48, 36, EFM_ALGO_RING,    16, 40, 96, 68, 94, 80, 90, 112);
+        setV(EFM_VOICE_CH, 76,103,110, 20, 44, EFM_ALGO_RING,    38, 16, 58,104,  0,112, 46, 100);
+        setV(EFM_VOICE_OH, 70,107,114, 56, 68, EFM_ALGO_RING,    90, 38, 68,108, 86,104, 82, 100);
+        setV(EFM_VOICE_CY, 62,115,120, 82, 96, EFM_ALGO_RING,    24, 60, 82,114, 72, 96, 64,  98);
+        p.kitGlide = 66; p.playMode = EFM_MODE_TIGHT; p.fold = 54; p.decim = 58;
+        p.cutoff = 82; p.reso = 62; p.bdProt = 116; p.lfo1Rate = 98; p.lfo1Depth = 66;
+        p.lfo1Dest = EFM_LFO_ALL; p.lfo1Shape = EFM_SHAPE_SH;
+        p.driftAmt = 66; p.slew = 34; p.kitLevel = 108; p.noiseMorph = 112; p.metalTune = 84;
         break;
     }
 }
@@ -325,52 +351,29 @@ static void clearKitSlot(EfmKitSlot &k, int8_t owner) {
     k.ownerTimbre = owner;
     k.rng = 0x5A3C91E7u ^ ((uint32_t)(owner + 1) * 0x9E3779B9u);
     k.lastKitPitchHz = 110.0f;
+    k.lastKitRatio   = 1.0f;
+    k.lastKitFmAmt   = 2.0f;
 }
 
-static int acquireSlot(int timbre) {
-    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES) return -1;
-    if (!efmInitialized) efmInit();
-    int s = efmSlotForTimbre[timbre];
-    if (s >= 0 && s < kMaxEfmKits && efmPool[s].ownerTimbre == timbre) {
-        return s;
-    }
-    int pick = -1;
-    for (int i = 0; i < kMaxEfmKits; ++i) {
-        if (efmPool[i].ownerTimbre < 0) {
-            pick = i;
-            break;
-        }
-    }
-    if (pick < 0) {
-        pick = timbre % kMaxEfmKits;
-        int8_t prevOwner = efmPool[pick].ownerTimbre;
-        if (prevOwner >= 0 && prevOwner < NUMBER_OF_TIMBRES) {
-            efmSlotForTimbre[prevOwner] = -1;
-        }
-    }
-    clearKitSlot(efmPool[pick], (int8_t)timbre);
-    efmSlotForTimbre[timbre] = (int8_t)pick;
-    return pick;
-}
-
+__attribute__((noinline))
 void efmInit() {
     efmInitialized = true;
-    for (int i = 0; i < kMaxEfmKits; ++i) {
-        clearKitSlot(efmPool[i], -1);
-    }
     for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
-        efmSlotForTimbre[t] = -1;
+        clearKitSlot(efmPool[t], (int8_t)t);
         fillFactoryPreset(efmParams[t], 0);
     }
+}
+
+static inline int acquireSlot(int timbre) {
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES) return -1;
+    if (!efmInitialized) efmInit();
+    return timbre;
 }
 
 void efmReset(int timbre) {
     if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES) return;
     if (!efmInitialized) efmInit();
-    int s = efmSlotForTimbre[timbre];
-    if (s >= 0 && s < kMaxEfmKits && efmPool[s].ownerTimbre == timbre) {
-        clearKitSlot(efmPool[s], (int8_t)timbre);
-    }
+    clearKitSlot(efmPool[timbre], (int8_t)timbre);
 }
 
 void efmLoadPreset(int timbre, uint8_t presetId) {
@@ -390,7 +393,6 @@ static int mapNoteToVoice(uint8_t note) {
     case 46: return EFM_VOICE_OH;
     case 49: case 51: case 52: case 53: case 55: case 57: case 59: return EFM_VOICE_CY;
     default:
-        // Map arbitrary MIDI notes across the 8 drums cleanly
         return (int)(note % EFM_NUM_VOICES);
     }
 }
@@ -407,18 +409,17 @@ void efmNoteOn(int timbre, uint8_t note, uint8_t velocity) {
 
     float velNorm = (float)velocity * (1.0f / 127.0f);
     float velGain = 0.25f + 0.75f * velNorm * velNorm;
+    float bdProtNorm = (float)p.bdProt * (1.0f / 127.0f);
+    float voiceChaosScale = (vType == EFM_VOICE_BD) ? (1.0f - 0.85f * bdProtNorm) : 1.0f;
 
-    // Slight note-based pitch variation for multi-note GM groups (e.g. LT 41/43/45, HT 47/48/50)
     float noteOffsetSemis = 0.0f;
     if (vType == EFM_VOICE_LT) noteOffsetSemis = (float)((int)note - 43) * 1.5f;
     else if (vType == EFM_VOICE_HT) noteOffsetSemis = (float)((int)note - 48) * 1.5f;
     else if (vType == EFM_VOICE_CY && note > 49) noteOffsetSemis = (float)((int)note - 49) * 0.8f;
 
-    // Base target pitch from voice pitch param (64 = 0 st, +-24 st)
-    float pitchSemis = ((float)vp.pitch - 64.0f) * (24.0f / 63.0f) + noteOffsetSemis;
+    float pitchSemis = ((float)vp.pitch - 64.0f) * (30.0f / 63.0f) + noteOffsetSemis;
     float targetHz = kBaseFreqHz[vType] * fastExp2(pitchSemis * (1.0f / 12.0f));
 
-    // Combined liquid glide time (kitGlide + per-voice glide + CC2 + ModWheel)
     float glideNorm = clampf(
         ((float)p.kitGlide * (1.0f / 127.0f)) * 0.70f +
         ((float)vp.glide   * (1.0f / 127.0f)) * 0.45f +
@@ -426,25 +427,21 @@ void efmNoteOn(int timbre, uint8_t note, uint8_t velocity) {
         k.smModWheel * 0.50f,
         0.0f, 1.0f);
     float glideMs = paramToGlideMs(glideNorm);
-    // Slew coeff at 1.5 kHz block rate
     float glideCoeff = msToSlewCoeff(glideMs, kBlockRate);
 
-    // Bipolar sweep (-42 .. +42 semitones), scaled slightly by velocity
-    float sweepSemis = ((float)vp.sweep - 64.0f) * (42.0f / 63.0f) * (0.65f + 0.45f * velNorm);
+    float sweepSemis = ((float)vp.sweep - 64.0f) * (48.0f / 63.0f) * (0.65f + 0.45f * velNorm);
     float sweepMs = paramToSweepTimeMs(vp.sweepTime);
     float decayMs = paramToDecayMs(vp.decay) * (0.75f + 0.40f * velNorm);
+    float fmDecMs = paramToFmDecayMs(vp.fmDecay) * (0.80f + 0.35f * velNorm);
 
-    // Per-hit organic liquid drift (from LFO2 + micro random)
-    float driftNorm = (float)p.driftAmt * (1.0f / 127.0f);
+    float driftNorm = (float)p.driftAmt * (1.0f / 127.0f) * voiceChaosScale;
     float hitDriftPitch = (k.lfo2Val * 3.0f + nextRandBipolar(k.rng) * 1.2f) * driftNorm;
     float hitDriftRatio = (k.lfo2Val * 0.45f + nextRandBipolar(k.rng) * 0.25f) * driftNorm;
 
-    // Determine target voice slot based on playMode
     int slotIdx = vType;
     bool liquidMorph = (p.playMode == EFM_MODE_LIQUID);
     if (liquidMorph) {
         slotIdx = 0;
-        // Silence any stray other slots if mode was just switched
         for (int i = 1; i < EFM_NUM_VOICES; ++i) {
             if (k.voices[i].active) {
                 k.voices[i].chokeMul = msToDecayMul(5.0f, kSynthSr);
@@ -452,14 +449,10 @@ void efmNoteOn(int timbre, uint8_t note, uint8_t velocity) {
             }
         }
     } else {
-        // CH chokes OH smoothly (4 ms)
         if (vType == EFM_VOICE_CH && k.voices[EFM_VOICE_OH].active) {
             k.voices[EFM_VOICE_OH].chokeMul = msToDecayMul(4.0f, kSynthSr);
-            if (k.voices[EFM_VOICE_OH].chokeFade >= 1.0f) {
-                k.voices[EFM_VOICE_OH].chokeFade = 0.999f;
-            }
+            if (k.voices[EFM_VOICE_OH].chokeFade >= 1.0f) k.voices[EFM_VOICE_OH].chokeFade = 0.999f;
         }
-        // Tight mode: limit to 3 simultaneous voices (soft-steal oldest)
         if (p.playMode == EFM_MODE_TIGHT) {
             int activeCount = 0;
             int oldestIdx = -1;
@@ -482,60 +475,100 @@ void efmNoteOn(int timbre, uint8_t note, uint8_t velocity) {
 
     EfmVoiceState &v = k.voices[slotIdx];
     bool wasActiveLiquid = (liquidMorph && v.active != 0);
+    bool wasRingingPoly  = (!liquidMorph && v.active != 0 && v.ampEnv > 0.12f);
 
-    v.active = 1;
-    v.voiceType = (uint8_t)vType;
-    v.triggerOrder = ++k.triggerSeq;
+    uint8_t newAlgo = (vp.algo > EFM_ALGO_FOLDFM) ? 0 : vp.algo;
+    const bool hasOp3   = (vType >= EFM_VOICE_CH);
+    const bool hasNoise = (vType == EFM_VOICE_SD || vType == EFM_VOICE_RS || hasOp3);
+    float targetColor = (float)vp.color * (1.0f / 127.0f);
 
-    v.targetPitchHz = targetHz;
-    v.targetRatio   = paramToRatio(vp.ratio);
-    float fmNorm    = (float)vp.fmAmt * (1.0f / 127.0f);
-    v.targetFmAmt   = fmNorm * fmNorm * 10.5f * (0.55f + 0.60f * velNorm);
-    v.targetColor   = (float)vp.color * (1.0f / 127.0f);
-    v.targetPan     = ((float)vp.pan - 64.0f) * (1.0f / 63.0f);
-    v.targetLevel   = (float)vp.level * (1.0f / 127.0f);
-    v.glideCoeff    = glideCoeff;
+    v.targetPitchHz   = targetHz;
+    v.targetRatio     = efmParamToRatio(vp.ratio);
+    float fmNorm      = (float)vp.fmAmt * (1.0f / 127.0f);
+    v.targetFmAmt     = fmNorm * fmNorm * 12.0f * (0.55f + 0.60f * velNorm);
+    v.targetColor     = targetColor;
+    v.targetOp3Amt    = hasOp3   ? (0.4f + targetColor * 1.8f) : 0.0f;
+    v.targetNoiseMix  = hasNoise ? (targetColor * 1.25f)       : 0.0f;
+    v.targetNoiseSust = hasOp3   ? 1.0f                        : 0.0f;
+    v.targetTone      = ((float)vp.tone - 64.0f) * (1.0f / 63.0f);
+    v.targetPan       = ((float)vp.pan  - 64.0f) * (1.0f / 63.0f);
+    v.targetLevel     = (float)vp.level * (1.0f / 127.0f);
+    v.glideCoeff      = glideCoeff;
 
     if (wasActiveLiquid) {
-        // True Mono-Legato Liquid Morph: keep oscillator phases & current pitch/ratio/timbre
-        // and glide seamlessly into the new drum!
-        if (glideMs <= 0.5f) {
-            v.curPitchHz = targetHz;
-            v.curRatio   = v.targetRatio;
-            v.curFmAmt   = v.targetFmAmt;
-            v.curColor   = v.targetColor;
-            v.curPan     = v.targetPan;
-            v.curLevel   = v.targetLevel;
+        // Continuous Liquid topology & Algo morph (zero discontinuity!)
+        if (newAlgo != v.algo) {
+            v.prevAlgo = v.algo;
+            v.algo = newAlgo;
+            v.algoMix = 0.0f;
+            float morphMs = (glideMs > 5.0f) ? (glideMs * 0.55f) : 5.0f;
+            v.algoInc = 1000.0f / (morphMs * kSynthSr);
         }
-        // Smoothly re-excite amplitude without zeroing (zero click!)
-        v.attackEnv = (v.ampEnv > 0.15f) ? 1.0f : 0.2f;
+        if (glideMs <= 0.5f) {
+            v.curPitchHz   = targetHz;
+            v.curRatio     = v.targetRatio;
+            v.curFmAmt     = v.targetFmAmt;
+            v.curColor     = v.targetColor;
+            v.curOp3Amt    = v.targetOp3Amt;
+            v.curNoiseMix  = v.targetNoiseMix;
+            v.curNoiseSust = v.targetNoiseSust;
+            v.curTone      = v.targetTone;
+            v.curPan       = v.targetPan;
+            v.curLevel     = v.targetLevel;
+        }
+        v.attackEnv = (v.ampEnv > 0.15f) ? 1.0f : 0.25f;
         v.attackInc = 1.0f / (0.0012f * kSynthSr);
         v.ampEnv    = (v.ampEnv > 0.85f) ? v.ampEnv : 1.0f;
     } else {
-        // Poly / Tight / fresh Liquid start
-        if (glideMs > 0.5f && k.lastKitPitchHz > 18.0f) {
-            v.curPitchHz = k.lastKitPitchHz;
+        // Poly / Tight: cross-voice Pitch + Ratio + FM glide!
+        // On BD, BdAnc scales down cross-voice slur so the kick keeps its punchy fundamental.
+        float polySlur = (glideMs > 0.5f) ? voiceChaosScale : 0.0f;
+        if (polySlur > 0.02f && k.lastKitPitchHz > 18.0f) {
+            v.curPitchHz = targetHz        + (k.lastKitPitchHz - targetHz)        * polySlur;
+            v.curRatio   = v.targetRatio   + (k.lastKitRatio   - v.targetRatio)   * polySlur;
+            v.curFmAmt   = v.targetFmAmt   + (k.lastKitFmAmt   - v.targetFmAmt)   * polySlur;
         } else {
             v.curPitchHz = targetHz;
+            v.curRatio   = v.targetRatio;
+            v.curFmAmt   = v.targetFmAmt;
         }
-        v.curRatio   = v.targetRatio;
-        v.curFmAmt   = v.targetFmAmt;
-        v.curColor   = v.targetColor;
-        v.curPan     = v.targetPan;
-        v.curLevel   = v.targetLevel;
+        if (!wasRingingPoly) {
+            v.curColor     = v.targetColor;
+            v.curOp3Amt    = v.targetOp3Amt;
+            v.curNoiseMix  = v.targetNoiseMix;
+            v.curNoiseSust = v.targetNoiseSust;
+            v.curTone      = v.targetTone;
+            v.curPan       = v.targetPan;
+            v.curLevel     = v.targetLevel;
+            v.noiseLp      = 0.0f;
+            v.bodyLp       = 0.0f;
+        }
+        v.algo     = newAlgo;
+        v.prevAlgo = newAlgo;
+        v.algoMix  = 1.0f;
+        v.algoInc  = 0.0f;
 
-        v.carPhase   = 0.0f;
-        v.modPhase   = 0.0f;
-        v.op3Phase   = 0.0f;
-        v.lastCarOut = 0.0f;
-        v.attackEnv  = 0.0f;
-        v.attackInc  = 1.0f / (0.0006f * kSynthSr); // crisp 0.6 ms anti-click attack
-        v.ampEnv     = 1.0f;
+        // Keep oscillator phase continuous on rapid Poly rolls (SD..CY) to avoid mid-ring clicks;
+        // reset BD phase for consistent sub-kick punch.
+        if (!wasRingingPoly || vType == EFM_VOICE_BD) {
+            v.carPhase   = 0.0f;
+            v.modPhase   = 0.0f;
+            v.op3Phase   = 0.0f;
+            v.lastCarOut = 0.0f;
+            v.attackEnv  = 0.0f;
+        } else {
+            v.attackEnv  = 0.35f;
+        }
+        v.attackInc = 1.0f / (0.0007f * kSynthSr);
+        v.ampEnv    = 1.0f;
     }
 
+    v.active        = 1;
+    v.voiceType     = (uint8_t)vType;
+    v.triggerOrder  = ++k.triggerSeq;
     v.ampDecayMul   = msToDecayMul(decayMs, kSynthSr);
     v.fmEnv         = 1.0f;
-    v.fmDecayMul    = msToDecayMul(decayMs * 0.55f + 8.0f, kSynthSr);
+    v.fmDecayMul    = msToDecayMul(fmDecMs, kSynthSr);
     v.sweepEnv      = 1.0f;
     v.sweepDecayMul = msToDecayMul(sweepMs, kBlockRate);
     v.sweepSemis    = sweepSemis;
@@ -544,11 +577,36 @@ void efmNoteOn(int timbre, uint8_t note, uint8_t velocity) {
     v.velocity      = velGain;
     v.hitDriftPitch = hitDriftPitch;
     v.hitDriftRatio = hitDriftRatio;
-    v.burstPhase    = 0.0f;
 
-    // Update shared kit pitch memory immediately if glide == 0 (otherwise updated during render)
+    // Burst / Retrig (boosted dynamically on non-BD voices by CC2 / UserCC2!)
+    int effBurst = (int)vp.burst;
+    if (vType != EFM_VOICE_BD && k.smCcGlide > 0.25f && effBurst == 0) {
+        effBurst = (int)((k.smCcGlide - 0.25f) * 84.0f);
+    }
+    v.burstPhase = 0.0f;
+    if (effBurst <= 0) {
+        v.burstInc = 0.0f;
+        v.burstCount = 0;
+        v.burstBuzz = 0;
+    } else if (effBurst < 64) {
+        float tNorm = (float)effBurst * (1.0f / 63.0f);
+        float periodMs = 68.0f - tNorm * 56.0f; // 68 ms .. 12 ms
+        v.burstInc = 1000.0f / (periodMs * kSynthSr);
+        v.burstCount = (uint8_t)(2 + (effBurst >> 4));
+        v.burstBuzz = 0;
+    } else {
+        if (effBurst > 127) effBurst = 127;
+        float zNorm = (float)(effBurst - 64) * (1.0f / 63.0f);
+        float freqHz = 14.0f * fastExp2(zNorm * 3.7f); // 14 Hz .. 182 Hz granular buzz
+        v.burstInc = freqHz * kInvSynthSr;
+        v.burstCount = 0;
+        v.burstBuzz = 1;
+    }
+
     if (glideMs <= 0.5f) {
         k.lastKitPitchHz = targetHz;
+        k.lastKitRatio   = v.targetRatio;
+        k.lastKitFmAmt   = v.targetFmAmt;
     }
 }
 
@@ -558,60 +616,34 @@ void efmSetModSource(int timbre, int source, float value) {
     EfmKitSlot &k = efmPool[s];
 
     switch (source) {
-    case MATRIX_SOURCE_MODWHEEL:
-        k.rawModWheel = clampf(value, 0.0f, 1.0f);
-        break;
-    case MATRIX_SOURCE_PITCHBEND:
-        k.rawPitchBend = clampf(value, -1.0f, 1.0f);
-        break;
+    case MATRIX_SOURCE_MODWHEEL:  k.rawModWheel   = clampf(value, 0.0f, 1.0f);  break;
+    case MATRIX_SOURCE_PITCHBEND: k.rawPitchBend  = clampf(value, -1.0f, 1.0f); break;
     case MATRIX_SOURCE_CC1:
-    case MATRIX_SOURCE_USER_CC1:
-        k.rawCcPitch = clampf(value, -1.0f, 1.0f);
-        break;
+    case MATRIX_SOURCE_USER_CC1:  k.rawCcPitch    = clampf(value, -1.0f, 1.0f); break;
     case MATRIX_SOURCE_CC2:
-    case MATRIX_SOURCE_USER_CC2:
-        k.rawCcGlide = clampf(value, 0.0f, 1.0f);
-        break;
+    case MATRIX_SOURCE_USER_CC2:  k.rawCcGlide    = clampf(value, 0.0f, 1.0f);  break;
     case MATRIX_SOURCE_CC3:
-    case MATRIX_SOURCE_USER_CC3:
-        k.rawCcFm = clampf(value, -1.0f, 1.0f);
-        break;
+    case MATRIX_SOURCE_USER_CC3:  k.rawCcFmCut    = clampf(value, -1.0f, 1.0f); break;
     case MATRIX_SOURCE_CC4:
-    case MATRIX_SOURCE_USER_CC4:
-        k.rawCcRatioDec = clampf(value, -1.0f, 1.0f);
-        break;
-    default:
-        break;
+    case MATRIX_SOURCE_USER_CC4:  k.rawCcRatioDec = clampf(value, -1.0f, 1.0f); break;
+    default: break;
     }
 }
 
-__attribute__((section(".itcm_text")))
-uint8_t efmRenderBlock(int timbre, float *outStereo, float volumeGain) {
-    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES) {
-        memset(outStereo, 0, sizeof(float) * kBlockSize * 2);
-        return 0;
-    }
-    if (!efmInitialized) efmInit();
-    int s = efmSlotForTimbre[timbre];
-    if (s < 0 || s >= kMaxEfmKits || efmPool[s].ownerTimbre != timbre) {
-        memset(outStereo, 0, sizeof(float) * kBlockSize * 2);
-        return 0;
-    }
-
-    EfmKitSlot &k = efmPool[s];
-    const EfmParams &p = efmParams[timbre];
-
-    // 1. Control-rate modulation smoothing (1.5 kHz) — fast rational 1-pole (no expf)
+// Control-rate once-per-block preparation (runs in cached Flash once every 32 samples, keeping ITCMRAM lean!)
+__attribute__((noinline))
+static void efmPrepareBlock(EfmKitSlot &k, const EfmParams &p, float volumeGain, EfmBlockPlan &plan) {
+    // 1. Control-rate modulation smoothing (1.5 kHz)
     float slewMs = 2.0f + ((float)p.slew * (1.0f / 127.0f)) * 178.0f;
     float smC = 2.5f / (2.5f + slewMs * (kBlockRate * 0.001f));
     k.smModWheel   += (k.rawModWheel   - k.smModWheel)   * smC;
     k.smPitchBend  += (k.rawPitchBend  - k.smPitchBend)  * smC;
     k.smCcPitch    += (k.rawCcPitch    - k.smCcPitch)    * smC;
     k.smCcGlide    += (k.rawCcGlide    - k.smCcGlide)    * smC;
-    k.smCcFm       += (k.rawCcFm       - k.smCcFm)       * smC;
+    k.smCcFmCut    += (k.rawCcFmCut    - k.smCcFmCut)    * smC;
     k.smCcRatioDec += (k.rawCcRatioDec - k.smCcRatioDec) * smC;
 
-    // 2. Advance LFO1 (0.05 Hz .. 40 Hz exponential)
+    // 2. Advance LFO1 (0.05 Hz .. 40 Hz) & LFO2 (0.35 Hz Brownian drift)
     float lfo1Hz = 0.05f * fastExp2((float)p.lfo1Rate * (9.64385f / 127.0f));
     float lfo1Inc = lfo1Hz * (1.0f / kBlockRate);
     k.lfo1Phase += lfo1Inc;
@@ -622,28 +654,20 @@ uint8_t efmRenderBlock(int timbre, float *outStereo, float volumeGain) {
         lfo1Wrapped = true;
     }
     switch (p.lfo1Shape) {
-    case EFM_SHAPE_SIN:
-        k.lfo1Val = fastSin01(k.lfo1Phase);
-        break;
-    case EFM_SHAPE_TRI:
-        k.lfo1Val = 1.0f - 4.0f * fabsf(k.lfo1Phase - 0.5f);
-        break;
+    case EFM_SHAPE_SIN: k.lfo1Val = fastSin01(k.lfo1Phase); break;
+    case EFM_SHAPE_TRI: k.lfo1Val = 1.0f - 4.0f * fabsf(k.lfo1Phase - 0.5f); break;
     case EFM_SHAPE_DRIFT:
         if (lfo1Wrapped) k.lfo1DriftTarget = nextRandBipolar(k.rng);
         k.lfo1DriftState += (k.lfo1DriftTarget - k.lfo1DriftState) * clampf(lfo1Inc * 4.0f, 0.002f, 0.5f);
         k.lfo1Val = k.lfo1DriftState;
         break;
-    case EFM_SHAPE_SAW:
-        k.lfo1Val = k.lfo1Phase * 2.0f - 1.0f;
-        break;
-    case EFM_SHAPE_SH:
+    case EFM_SHAPE_SAW: k.lfo1Val = k.lfo1Phase * 2.0f - 1.0f; break;
     default:
         if (lfo1Wrapped) k.lfo1ShTarget = nextRandBipolar(k.rng);
         k.lfo1Val += (k.lfo1ShTarget - k.lfo1Val) * 0.35f;
         break;
     }
 
-    // 3. Advance LFO2 (slow organic Brownian drift ~0.35 Hz)
     k.lfo2Phase += 0.35f * (1.0f / kBlockRate);
     if (k.lfo2Phase >= 1.0f) {
         k.lfo2Phase -= 1.0f;
@@ -651,57 +675,241 @@ uint8_t efmRenderBlock(int timbre, float *outStereo, float volumeGain) {
     }
     k.lfo2Val += (k.lfo2Target - k.lfo2Val) * 0.004f;
 
-    // Quick idle check before allocating/clearing accumulators
     uint8_t activeMask = 0;
+    uint8_t activeCount = 0;
     for (int i = 0; i < EFM_NUM_VOICES; ++i) {
-        if (k.voices[i].active) activeMask |= (uint8_t)(1u << i);
+        if (k.voices[i].active) {
+            activeMask |= (uint8_t)(1u << i);
+            ++activeCount;
+        }
     }
+    plan.activeMask  = activeMask;
+    plan.activeCount = activeCount;
     if (activeMask == 0) {
+        return;
+    }
+
+    const float bdProtNorm = (float)p.bdProt * (1.0f / 127.0f);
+    const float bdModScale = 1.0f - 0.85f * bdProtNorm;
+
+    float lfoDepth = clampf((float)p.lfo1Depth * (1.0f / 127.0f) + k.smModWheel * 0.45f, 0.0f, 1.35f);
+    float lfoSig = k.lfo1Val * lfoDepth;
+
+    // CC1: Percussion Pitch + MetalTune | CC2: Glide + Burst | CC3: Filter Cutoff + FM | CC4: Ratio + Decim
+    float modPitchSemis = k.smCcPitch * 16.0f;
+    float modRatioOcts  = k.smCcRatioDec * 1.25f;
+    float globFmMul     = clampf(1.0f + k.smCcFmCut * 0.85f + k.smModWheel * 0.35f, 0.10f, 2.8f);
+    float globCutOffset = k.smCcFmCut * 44.0f;
+
+    if (p.lfo1Dest == EFM_LFO_PITCH  || p.lfo1Dest == EFM_LFO_ALL) modPitchSemis += lfoSig * 7.0f;
+    if (p.lfo1Dest == EFM_LFO_RATIO  || p.lfo1Dest == EFM_LFO_ALL) modRatioOcts  += lfoSig * 0.9f;
+    if (p.lfo1Dest == EFM_LFO_FM     || p.lfo1Dest == EFM_LFO_ALL) globFmMul      = clampf(globFmMul * (1.0f + lfoSig * 0.85f), 0.05f, 3.0f);
+    if (p.lfo1Dest == EFM_LFO_CUTOFF || p.lfo1Dest == EFM_LFO_ALL) globCutOffset += lfoSig * 32.0f;
+
+    const float pitchMulPerc = fastExp2((k.smPitchBend * 12.0f + modPitchSemis) * (1.0f / 12.0f));
+    const float pitchMulBd   = fastExp2((k.smPitchBend * 12.0f + modPitchSemis * bdModScale) * (1.0f / 12.0f));
+    const float ratioMulPerc = fastExp2(modRatioOcts);
+    const float ratioMulBd   = fastExp2(modRatioOcts * bdModScale);
+
+    // 3. Morphed White <-> 4-osc Metallic XOR Cluster plan
+    const float nm = (float)p.noiseMorph * (1.0f / 127.0f);
+    plan.wGain = 1.0f - nm;
+    plan.mGain = nm;
+    plan.hasMetal = (nm > 0.005f) ? 1u : 0u;
+    if (plan.hasMetal) {
+        float mtShift = ((float)p.metalTune - 64.0f) * (18.0f / 63.0f) + k.smCcPitch * 9.0f;
+        float mtMul = fastExp2(mtShift * (1.0f / 12.0f));
+        const float hzToU32 = 4294967296.0f * kInvSynthSr;
+        plan.metalInc[0] = (uint32_t)(clampf(541.0f  * mtMul, 80.0f, 11000.0f) * hzToU32);
+        plan.metalInc[1] = (uint32_t)(clampf(809.0f  * mtMul, 80.0f, 11000.0f) * hzToU32);
+        plan.metalInc[2] = (uint32_t)(clampf(1223.0f * mtMul, 80.0f, 11000.0f) * hzToU32);
+        plan.metalInc[3] = (uint32_t)(clampf(1933.0f * mtMul, 80.0f, 11000.0f) * hzToU32);
+    }
+
+    // 4. Per-voice glide & block coefficient precomputation
+    uint32_t latestOrder = 0;
+    float latestPitchHz = k.lastKitPitchHz;
+    float latestRatio   = k.lastKitRatio;
+    float latestFmAmt   = k.lastKitFmAmt;
+
+    for (int i = 0; i < EFM_NUM_VOICES; ++i) {
+        if ((activeMask & (1u << i)) == 0) continue;
+        EfmVoiceState &vs = k.voices[i];
+        const float gc = vs.glideCoeff;
+
+        vs.curPitchHz   += (vs.targetPitchHz   - vs.curPitchHz)   * gc;
+        vs.curRatio     += (vs.targetRatio     - vs.curRatio)     * gc;
+        vs.curFmAmt     += (vs.targetFmAmt     - vs.curFmAmt)     * gc;
+        vs.curColor     += (vs.targetColor     - vs.curColor)     * gc;
+        vs.curOp3Amt    += (vs.targetOp3Amt    - vs.curOp3Amt)    * gc;
+        vs.curNoiseMix  += (vs.targetNoiseMix  - vs.curNoiseMix)  * gc;
+        vs.curNoiseSust += (vs.targetNoiseSust - vs.curNoiseSust) * gc;
+        vs.curTone      += (vs.targetTone      - vs.curTone)      * gc;
+        vs.curPan       += (vs.targetPan       - vs.curPan)       * gc;
+        vs.curLevel     += (vs.targetLevel     - vs.curLevel)     * gc;
+
+        const bool isBd = (vs.voiceType == EFM_VOICE_BD);
+        const float pMul = isBd ? pitchMulBd : pitchMulPerc;
+        const float rMul = isBd ? ratioMulBd : ratioMulPerc;
+
+        float instHz = vs.curPitchHz * pMul * fastExp2(vs.hitDriftPitch * (1.0f / 12.0f));
+        if (vs.sweepEnv > 0.0005f && fabsf(vs.sweepSemis) > 0.05f) {
+            instHz *= fastExp2(vs.sweepSemis * vs.sweepEnv * (1.0f / 12.0f));
+            vs.sweepEnv *= vs.sweepDecayMul;
+        }
+        instHz = clampf(instHz, 16.0f, 11000.0f);
+        float effRatio = clampf((vs.curRatio + vs.hitDriftRatio) * rMul, 0.12f, 14.5f);
+        float modHz = clampf(instHz * effRatio, 10.0f, 11500.0f);
+
+        vs.blkCarInc  = instHz * kInvSynthSr;
+        vs.blkModInc  = modHz  * kInvSynthSr;
+        vs.blkOp3Inc  = (vs.curOp3Amt > 0.003f)
+                      ? (clampf(instHz * (1.41421f + vs.curColor * 2.31f), 20.0f, 11500.0f) * kInvSynthSr)
+                      : 0.0f;
+        vs.blkFmScale = vs.curFmAmt * globFmMul * 0.25f;
+
+        // Smooth feedback blend based on continuous noise/op3 topology state
+        float pureFmWeight = clampf(1.0f - vs.curNoiseMix * 0.8f, 0.0f, 1.0f);
+        float hatFbWeight  = clampf(vs.curOp3Amt * 0.45f, 0.0f, 1.0f);
+        vs.blkFbAmt  = vs.curColor * (0.26f * pureFmWeight + 0.16f * hatFbWeight);
+        vs.blkDryMix = 1.0f - clampf(vs.curNoiseMix * 0.44f, 0.0f, 0.55f);
+        vs.blkNzMix  = vs.curNoiseMix;
+        vs.blkNzSust = clampf(vs.curNoiseSust, 0.0f, 1.0f);
+
+        // Per-voice bipolar Tone (-1..+1): shapes both Noise LP/HP color and FM body damping/bite!
+        float tone = clampf(vs.curTone, -1.0f, 1.0f);
+        if (tone >= 0.0f) {
+            vs.blkNzLpC    = 0.26f + tone * 0.56f; // Higher HP cutoff as Tone -> +1
+            vs.blkNzHpMix  = 1.0f;                 // Pure HP sizzle
+            vs.blkBodyLpC  = 0.35f;
+            vs.blkBodyTilt = tone * 0.38f;         // Extra transient presence
+        } else {
+            vs.blkNzLpC    = 0.26f + tone * 0.20f; // Warm LP down to 0.06 (~240 Hz)
+            vs.blkNzHpMix  = 1.0f + tone;          // Crossfades HP -> warm dark LP noise!
+            vs.blkBodyLpC  = 0.42f + tone * 0.34f; // Warm sub/wood low-pass body damping!
+            vs.blkBodyTilt = tone * 0.82f;         // Negative = blend toward bodyLp
+        }
+
+        const float panFrac = 0.5f + 0.45f * vs.curPan;
+        vs.blkPanR = panFrac * vs.velocity * vs.curLevel;
+        vs.blkPanL = (1.0f - panFrac) * vs.velocity * vs.curLevel;
+        vs.blkBurstInc = vs.burstInc;
+
+        if (vs.triggerOrder >= latestOrder) {
+            latestOrder   = vs.triggerOrder;
+            latestPitchHz = vs.curPitchHz;
+            latestRatio   = vs.curRatio;
+            latestFmAmt   = vs.curFmAmt;
+        }
+    }
+    k.lastKitPitchHz = latestPitchHz;
+    k.lastKitRatio   = latestRatio;
+    k.lastKitFmAmt   = latestFmAmt;
+
+    // 5. Global Wavefolder, Decimator (with CC4 boost), Bipolar Resonant SVF & BD Sub-Anchor
+    plan.foldNorm  = (float)p.fold * (1.0f / 127.0f);
+    plan.foldDrive = 0.25f + plan.foldNorm * 0.90f;
+    plan.hasFold   = (plan.foldNorm > 0.01f) ? 1u : 0u;
+
+    float ccDecimBoost = (k.smCcRatioDec > 0.15f) ? ((k.smCcRatioDec - 0.15f) * 0.55f) : 0.0f;
+    float decNorm  = clampf((float)p.decim * (1.0f / 127.0f) + ccDecimBoost, 0.0f, 1.0f);
+    plan.hasDecim  = (decNorm > 0.01f) ? 1u : 0u;
+    plan.decimStep = plan.hasDecim ? fastExp2(-decNorm * 5.0f) : 1.0f;
+    plan.bitLevels = (decNorm > 0.25f) ? (64.0f * fastExp2(-(decNorm - 0.25f) * 5.2f)) : 0.0f;
+    plan.invBitLvl = (plan.bitLevels > 1.5f) ? (1.0f / plan.bitLevels) : 0.0f;
+
+    float cutParam = clampf((float)p.cutoff + globCutOffset, 0.0f, 127.0f);
+    uint8_t fltMode = 0;
+    float fc = 4000.0f;
+    if (cutParam < 62.0f) {
+        fltMode = 1; // LP
+        fc = 85.0f * fastExp2((cutParam * (1.0f / 62.0f)) * 6.85f);
+    } else if (cutParam > 66.0f) {
+        fltMode = 2; // HP
+        fc = 75.0f * fastExp2(((cutParam - 66.0f) * (1.0f / 61.0f)) * 6.45f);
+    } else if (p.reso > 24) {
+        fltMode = 1;
+        fc = 7500.0f;
+    }
+    plan.fltMode = fltMode;
+
+    if (fltMode != 0) {
+        if (fc > kSynthSr * 0.43f) fc = kSynthSr * 0.43f;
+        float x = 3.14159265f * fc * kInvSynthSr;
+        float x2 = x * x;
+        float g = x * (1.0f + x2 * (0.3333333f + x2 * 0.1333333f));
+        plan.svfK  = 1.65f - ((float)p.reso * (1.0f / 127.0f)) * 1.52f;
+        plan.svfA1 = 1.0f / (1.0f + g * (g + plan.svfK));
+        plan.svfA2 = g * plan.svfA1;
+        plan.svfA3 = g * plan.svfA2;
+    } else {
+        plan.svfA1 = plan.svfA2 = plan.svfA3 = 0.0f;
+        plan.svfK = 1.4f;
+    }
+
+    // BD Sub-Anchor: when Kit Filter is in High-Pass (fltMode == 2) or heavy Decim/Fold is active,
+    // route up to 90% of BD cleanly around the HP/Decim bus so the sub kick stays deep & solid!
+    if (fltMode == 2) {
+        plan.bdBusBypass = bdProtNorm * 0.92f;
+    } else if (plan.hasDecim || plan.foldNorm > 0.35f) {
+        plan.bdBusBypass = bdProtNorm * clampf(decNorm * 0.75f + (plan.foldNorm - 0.35f) * 0.5f, 0.0f, 0.75f);
+    } else {
+        plan.bdBusBypass = 0.0f;
+    }
+
+    plan.masterGain = ((float)p.kitLevel * (1.0f / 127.0f)) * volumeGain * 1.35f;
+}
+
+static inline float evalVoiceAlgo(uint8_t algo, float carPhase, float modArg,
+                                  float fmIdx, float fbAmt, float lastCarOut) {
+    float mod = (algo == EFM_ALGO_HOLLOW) ? fastHollow01(modArg) : fastSin01(modArg);
+    if (algo == EFM_ALGO_RING) {
+        float car = fastSin01(carPhase + mod * (fmIdx * 0.45f));
+        return car * (0.35f + 0.65f * mod);
+    }
+    if (algo == EFM_ALGO_FOLDFM) {
+        float rawCar = fastSin01(carPhase);
+        return fastSin01(rawCar * (0.25f + fmIdx * 0.55f) + mod * (fmIdx * 0.30f));
+    }
+    return fastSin01(carPhase + mod * fmIdx + lastCarOut * (fbAmt * 0.65f));
+}
+
+// Hot 24 kHz audio synthesis + SVF + 2x upsampler loop in zero-wait-state ITCMRAM!
+__attribute__((section(".itcm_text")))
+uint8_t efmRenderBlock(int timbre, float *outStereo, float volumeGain) {
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || !efmInitialized) {
+        memset(outStereo, 0, sizeof(float) * kBlockSize * 2);
+        return 0;
+    }
+    EfmKitSlot &k = efmPool[timbre];
+    EfmBlockPlan plan;
+    efmPrepareBlock(k, efmParams[timbre], volumeGain, plan);
+
+    if (plan.activeMask == 0) {
         k.prevOutL = 0.0f;
         k.prevOutR = 0.0f;
         memset(outStereo, 0, sizeof(float) * kBlockSize * 2);
         return 0;
     }
 
-    // Effective LFO1 depth (boosted by ModWheel)
-    float lfoDepth = clampf((float)p.lfo1Depth * (1.0f / 127.0f) + k.smModWheel * 0.45f, 0.0f, 1.35f);
-    float lfoSig = k.lfo1Val * lfoDepth;
-
-    // Global modulation offsets
-    float globPitchSemis = k.smPitchBend * 12.0f + k.smCcPitch * 12.0f;
-    float globRatioMul   = fastExp2(k.smCcRatioDec * 1.2f);
-    float globFmMul      = clampf(1.0f + k.smCcFm * 1.2f, 0.05f, 2.8f);
-    float globDecayRate  = clampf(1.0f - k.smCcRatioDec * 0.35f, 0.45f, 1.8f);
-
-    if (p.lfo1Dest == EFM_LFO_PITCH || p.lfo1Dest == EFM_LFO_ALL) globPitchSemis += lfoSig * 7.0f;
-    if (p.lfo1Dest == EFM_LFO_RATIO || p.lfo1Dest == EFM_LFO_ALL) globRatioMul   *= fastExp2(lfoSig * 0.9f);
-    if (p.lfo1Dest == EFM_LFO_FM    || p.lfo1Dest == EFM_LFO_ALL) globFmMul       = clampf(globFmMul * (1.0f + lfoSig * 0.85f), 0.05f, 3.0f);
-    if (p.lfo1Dest == EFM_LFO_DECAY || p.lfo1Dest == EFM_LFO_ALL) globDecayRate   = clampf(globDecayRate * (1.0f - lfoSig * 0.35f), 0.45f, 1.8f);
-
-    float globPitchMul = fastExp2(globPitchSemis * (1.0f / 12.0f));
-
-    // 24 kHz half-block stereo accumulators + shared White<->Metallic noise source (16 frames)
     float accL[kHalfBlock];
     float accR[kHalfBlock];
+    float bdSubL[kHalfBlock];
+    float bdSubR[kHalfBlock];
     float noiseBuf[kHalfBlock];
     for (int n = 0; n < kHalfBlock; ++n) {
         accL[n] = 0.0f;
         accR[n] = 0.0f;
+        bdSubL[n] = 0.0f;
+        bdSubR[n] = 0.0f;
     }
 
-    // Generate kit-shared morphed noise buffer (0 = White .. 127 = 4-osc Metallic XOR cluster)
-    // Only ~8 integer ops/sample x 16 = ~128 cycles total (<0.05% CPU)!
     uint32_t rng = k.rng;
-    const float nm = (float)p.noiseMorph * (1.0f / 127.0f);
-    const float wGain = 1.0f - nm;
-    const float mGain = nm;
-    if (mGain > 0.005f) {
-        const float mtMul = fastExp2(((float)p.metalTune - 64.0f) * (18.0f / 63.0f) * (1.0f / 12.0f)) * globPitchMul;
-        const float hzToU32 = 4294967296.0f * kInvSynthSr;
-        const uint32_t inc0 = (uint32_t)(clampf(317.0f * mtMul, 40.0f, 11000.0f) * hzToU32);
-        const uint32_t inc1 = (uint32_t)(clampf(523.0f * mtMul, 40.0f, 11000.0f) * hzToU32);
-        const uint32_t inc2 = (uint32_t)(clampf(863.0f * mtMul, 40.0f, 11000.0f) * hzToU32);
-        const uint32_t inc3 = (uint32_t)(clampf(1399.0f * mtMul, 40.0f, 11000.0f) * hzToU32);
+    if (plan.hasMetal) {
+        const float wGain = plan.wGain;
+        const float mGain = plan.mGain;
+        const uint32_t inc0 = plan.metalInc[0], inc1 = plan.metalInc[1];
+        const uint32_t inc2 = plan.metalInc[2], inc3 = plan.metalInc[3];
         uint32_t mp0 = k.metalPh[0], mp1 = k.metalPh[1], mp2 = k.metalPh[2], mp3 = k.metalPh[3];
         for (int n = 0; n < kHalfBlock; ++n) {
             mp0 += inc0; mp1 += inc1; mp2 += inc2; mp3 += inc3;
@@ -719,240 +927,214 @@ uint8_t efmRenderBlock(int timbre, float *outStereo, float volumeGain) {
         }
     }
 
-    uint8_t activeCount = 0;
-    uint32_t latestOrder = 0;
-    float latestPitchHz = k.lastKitPitchHz;
+    const float bdByp = plan.bdBusBypass;
+    const float bdBus = 1.0f - bdByp;
 
-    // 4. Render active voices at 24 kHz (16 samples/block, register-only inner loop, 1.5 kHz glides)
     for (int i = 0; i < EFM_NUM_VOICES; ++i) {
-        if ((activeMask & (1u << i)) == 0) continue;
-        ++activeCount;
-
+        if ((plan.activeMask & (1u << i)) == 0) continue;
         EfmVoiceState &vs = k.voices[i];
-        const float gc = vs.glideCoeff;
 
-        // Block-rate (1.5 kHz) liquid exponential glides
-        float curPitchHz = vs.curPitchHz + (vs.targetPitchHz - vs.curPitchHz) * gc;
-        float curRatio   = vs.curRatio   + (vs.targetRatio   - vs.curRatio)   * gc;
-        float curFmAmt   = vs.curFmAmt   + (vs.targetFmAmt   - vs.curFmAmt)   * gc;
-        float curColor   = vs.curColor   + (vs.targetColor   - vs.curColor)   * gc;
-        float curPan     = vs.curPan     + (vs.targetPan     - vs.curPan)     * gc;
-        float curLevel   = vs.curLevel   + (vs.targetLevel   - vs.curLevel)   * gc;
-        vs.curPitchHz = curPitchHz;
-        vs.curRatio   = curRatio;
-        vs.curFmAmt   = curFmAmt;
-        vs.curColor   = curColor;
-        vs.curPan     = curPan;
-        vs.curLevel   = curLevel;
+        const uint8_t algo     = vs.algo;
+        const uint8_t prevAlgo = vs.prevAlgo;
+        const bool isBdVoice   = (vs.voiceType == EFM_VOICE_BD && bdByp > 0.005f);
 
-        // Block-rate bipolar pitch sweep
-        float instHz = curPitchHz * globPitchMul * fastExp2(vs.hitDriftPitch * (1.0f / 12.0f));
-        if (vs.sweepEnv > 0.0005f && fabsf(vs.sweepSemis) > 0.05f) {
-            instHz *= fastExp2(vs.sweepSemis * vs.sweepEnv * (1.0f / 12.0f));
-            vs.sweepEnv *= vs.sweepDecayMul;
-        }
-        if (instHz < 18.0f)    instHz = 18.0f;
-        if (instHz > 11000.0f) instHz = 11000.0f;
-
-        float effRatio = clampf((curRatio + vs.hitDriftRatio) * globRatioMul, 0.12f, 12.0f);
-        float modHz = instHz * effRatio;
-        if (modHz > 11500.0f) modHz = 11500.0f;
-
-        const float carInc = instHz * kInvSynthSr;
-        const float modInc = modHz * kInvSynthSr;
-        const float fmBase = curFmAmt * globFmMul;
-        const float panFrac = 0.5f + 0.45f * curPan;
-        const float panR = panFrac * vs.velocity * curLevel;
-        const float panL = (1.0f - panFrac) * vs.velocity * curLevel;
-        const float ampDecayAdj = 1.0f - (1.0f - vs.ampDecayMul) * globDecayRate;
+        const float carInc      = vs.blkCarInc;
+        const float modInc      = vs.blkModInc;
+        const float op3Inc      = vs.blkOp3Inc;
+        const float op3Amt      = vs.curOp3Amt;
+        const float fmScale     = vs.blkFmScale;
+        const float fbAmt       = vs.blkFbAmt;
+        const float dryMix      = vs.blkDryMix;
+        const float nzMix       = vs.blkNzMix;
+        const float nzSust      = vs.blkNzSust;
+        const float nzLpC       = vs.blkNzLpC;
+        const float nzHpMix     = vs.blkNzHpMix;
+        const float bodyLpC     = vs.blkBodyLpC;
+        const float bodyTilt    = vs.blkBodyTilt;
+        const float panL        = vs.blkPanL;
+        const float panR        = vs.blkPanR;
+        const float ampDecayMul = vs.ampDecayMul;
         const float fmDecayMul  = vs.fmDecayMul;
         const float attackInc   = vs.attackInc;
         const float chokeMul    = vs.chokeMul;
-        const uint8_t vType     = vs.voiceType;
+        const float burstInc    = vs.blkBurstInc;
+        const bool  burstBuzz   = (vs.burstBuzz != 0);
+        const float algoInc     = vs.algoInc;
 
-        // Load hot state into FPU registers
         float carPhase   = vs.carPhase;
         float modPhase   = vs.modPhase;
+        float op3Phase   = vs.op3Phase;
         float lastCarOut = vs.lastCarOut;
         float ampEnv     = vs.ampEnv;
         float attackEnv  = vs.attackEnv;
         float fmEnv      = vs.fmEnv;
         float chokeFade  = vs.chokeFade;
         float noiseLp    = vs.noiseLp;
+        float bodyLp     = vs.bodyLp;
+        float burstPhase = vs.burstPhase;
+        float algoMix    = vs.algoMix;
+        uint8_t burstCnt = vs.burstCount;
 
-        if (vType >= EFM_VOICE_CH) {
-            // 3-op cross-FM metallic shimmer (CH / OH / CY)
-            float op3Phase = vs.op3Phase;
-            const float op3Inc = clampf(instHz * (1.41421f + curColor * 2.31f), 20.0f, 11500.0f) * kInvSynthSr;
-            const float op3Amt = 0.4f + curColor * 1.8f;
-            const float fbAmt  = curColor * 0.22f;
-            const float dryMix = 1.0f - curColor * 0.55f;
-            const float hpMix  = curColor * 0.85f;
-            const float fmScale = fmBase * 0.25f;
+        for (int n = 0; n < kHalfBlock; ++n) {
+            carPhase += carInc; if (carPhase >= 1.0f) carPhase -= 1.0f;
+            modPhase += modInc; if (modPhase >= 1.0f) modPhase -= 1.0f;
 
-            for (int n = 0; n < kHalfBlock; ++n) {
-                carPhase += carInc; if (carPhase >= 1.0f) carPhase -= 1.0f;
-                modPhase += modInc; if (modPhase >= 1.0f) modPhase -= 1.0f;
+            float modArg = modPhase + lastCarOut * fbAmt;
+            if (op3Amt > 0.003f) {
                 op3Phase += op3Inc; if (op3Phase >= 1.0f) op3Phase -= 1.0f;
-
-                float op3 = fastSin01(op3Phase);
-                float mod = fastSin01(modPhase + op3 * op3Amt);
-                float car = fastSin01(carPhase + mod * (fmScale * (0.25f + 0.75f * fmEnv)) + lastCarOut * fbAmt);
-                lastCarOut = car;
-                // Blend 3-op FM metal with morphed White<->Metallic noise source
-                float src = car * (1.0f - curColor * 0.45f) + noiseBuf[n] * (curColor * 0.65f);
-                float hp = src - noiseLp;
-                noiseLp += hp * 0.38f;
-                float sample = (src * dryMix + hp * hpMix) * (ampEnv * attackEnv * chokeFade);
-                accL[n] += sample * panL;
-                accR[n] += sample * panR;
-
-                if (attackEnv < 1.0f) { attackEnv += attackInc; if (attackEnv > 1.0f) attackEnv = 1.0f; }
-                ampEnv    *= ampDecayAdj;
-                fmEnv     *= fmDecayMul;
-                chokeFade *= chokeMul;
+                modArg += fastSin01(op3Phase) * op3Amt;
             }
-            vs.op3Phase = op3Phase;
-        } else if (vType == EFM_VOICE_SD || vType == EFM_VOICE_RS) {
-            // 2-op FM body + FM-modulated noise burst (SD / RS)
-            float noiseHp    = vs.noiseHp;
-            float burstPhase = vs.burstPhase;
-            const float dryMix  = 1.0f - curColor * 0.55f;
-            const float nzMix   = curColor * 1.15f;
-            const float fmScale = fmBase * 0.22f;
-            const bool isRs     = (vType == EFM_VOICE_RS);
 
-            for (int n = 0; n < kHalfBlock; ++n) {
-                carPhase += carInc; if (carPhase >= 1.0f) carPhase -= 1.0f;
-                modPhase += modInc; if (modPhase >= 1.0f) modPhase -= 1.0f;
+            float fmIdx = fmScale * fmEnv;
+            float body = evalVoiceAlgo(algo, carPhase, modArg, fmIdx, fbAmt, lastCarOut);
+            if (algoMix < 0.999f) {
+                float bodyPrev = evalVoiceAlgo(prevAlgo, carPhase, modArg, fmIdx, fbAmt, lastCarOut);
+                body = bodyPrev + (body - bodyPrev) * algoMix;
+                algoMix += algoInc;
+                if (algoMix >= 1.0f) algoMix = 1.0f;
+            }
+            lastCarOut = body;
 
-                float mod  = fastSin01(modPhase);
-                float body = fastSin01(carPhase + mod * (fmScale * (0.25f + 0.75f * fmEnv)));
-                float nz   = noiseBuf[n];
-                noiseLp += (nz - noiseLp) * 0.45f;
-                noiseHp += (noiseLp - noiseHp) * 0.18f;
-                float bpNz = (noiseLp - noiseHp) * (1.2f + 0.8f * mod);
+            // Per-voice FM body spectral tilt / warm damping
+            bodyLp += (body - bodyLp) * bodyLpC;
+            if (bodyTilt < 0.0f) {
+                body += (bodyLp - body) * (-bodyTilt);
+            } else {
+                body += (body - bodyLp) * bodyTilt;
+            }
 
-                float noiseEnv = fmEnv;
-                if (isRs && burstPhase < 0.022f) {
-                    burstPhase += kInvSynthSr;
-                    noiseEnv *= (0.45f + 0.55f * fabsf(fastSin01(burstPhase * 135.0f)));
+            float sig = body * dryMix;
+            if (nzMix > 0.003f) {
+                float nz = noiseBuf[n];
+                noiseLp += (nz - noiseLp) * nzLpC;
+                float hp = nz - noiseLp;
+                float shapedNz = noiseLp + (hp - noiseLp) * nzHpMix;
+                float nzEnv = fmEnv + (1.0f - fmEnv) * nzSust;
+                sig += shapedNz * (nzMix * nzEnv);
+            }
+
+            float bMul = 1.0f;
+            if (burstInc > 0.0f) {
+                burstPhase += burstInc;
+                if (burstBuzz) {
+                    if (burstPhase >= 1.0f) burstPhase -= 1.0f;
+                    bMul = 0.20f + 0.80f * (1.0f - burstPhase);
+                } else if (burstCnt > 0 && burstPhase >= 1.0f) {
+                    burstPhase -= 1.0f;
+                    --burstCnt;
+                    ampEnv = (ampEnv < 0.78f) ? 0.78f : ampEnv;
+                    fmEnv  = (fmEnv  < 0.85f) ? 0.85f : fmEnv;
+                    attackEnv = 0.25f;
                 }
-                float sample = (body * dryMix + bpNz * (nzMix * noiseEnv)) * (ampEnv * attackEnv * chokeFade);
-                lastCarOut = body;
-                accL[n] += sample * panL;
-                accR[n] += sample * panR;
-
-                if (attackEnv < 1.0f) { attackEnv += attackInc; if (attackEnv > 1.0f) attackEnv = 1.0f; }
-                ampEnv    *= ampDecayAdj;
-                fmEnv     *= fmDecayMul;
-                chokeFade *= chokeMul;
             }
-            vs.noiseHp    = noiseHp;
-            vs.burstPhase = burstPhase;
-        } else {
-            // 2-op FM + carrier self-feedback (BD / LT / HT)
-            const float fbMod   = curColor * 0.28f;
-            const float fbCar   = curColor * 0.18f;
-            const float fmScale = fmBase * 0.24f;
 
-            for (int n = 0; n < kHalfBlock; ++n) {
-                carPhase += carInc; if (carPhase >= 1.0f) carPhase -= 1.0f;
-                modPhase += modInc; if (modPhase >= 1.0f) modPhase -= 1.0f;
-
-                float mod = fastSin01(modPhase + lastCarOut * fbMod);
-                float car = fastSin01(carPhase + mod * (fmScale * (0.25f + 0.75f * fmEnv)) + lastCarOut * fbCar);
-                lastCarOut = car;
-                float sample = car * (ampEnv * attackEnv * chokeFade);
-                accL[n] += sample * panL;
-                accR[n] += sample * panR;
-
-                if (attackEnv < 1.0f) { attackEnv += attackInc; if (attackEnv > 1.0f) attackEnv = 1.0f; }
-                ampEnv    *= ampDecayAdj;
-                fmEnv     *= fmDecayMul;
-                chokeFade *= chokeMul;
+            float sample = sig * (ampEnv * attackEnv * chokeFade * bMul);
+            float outL = sample * panL;
+            float outR = sample * panR;
+            if (isBdVoice) {
+                accL[n]   += outL * bdBus;
+                accR[n]   += outR * bdBus;
+                bdSubL[n] += outL * bdByp;
+                bdSubR[n] += outR * bdByp;
+            } else {
+                accL[n] += outL;
+                accR[n] += outR;
             }
+
+            if (attackEnv < 1.0f) { attackEnv += attackInc; if (attackEnv > 1.0f) attackEnv = 1.0f; }
+            ampEnv    *= ampDecayMul;
+            fmEnv     *= fmDecayMul;
+            chokeFade *= chokeMul;
         }
 
-        // Store back only the hot registers
         vs.carPhase   = carPhase;
         vs.modPhase   = modPhase;
+        vs.op3Phase   = op3Phase;
         vs.lastCarOut = lastCarOut;
         vs.ampEnv     = ampEnv;
         vs.attackEnv  = attackEnv;
         vs.fmEnv      = fmEnv;
         vs.chokeFade  = chokeFade;
         vs.noiseLp    = noiseLp;
+        vs.bodyLp     = bodyLp;
+        vs.burstPhase = burstPhase;
+        vs.algoMix    = algoMix;
+        vs.burstCount = burstCnt;
 
-        if (vs.triggerOrder >= latestOrder) {
-            latestOrder = vs.triggerOrder;
-            latestPitchHz = curPitchHz;
-        }
         if (ampEnv < 0.0004f || chokeFade < 0.0005f) {
             vs.active = 0;
             vs.ampEnv = 0.0f;
         }
     }
     k.rng = rng;
-    k.lastKitPitchHz = latestPitchHz;
 
-    // 5. Global Sin-Wavefolder / Decimator + Tilt Tone + 2x Linear Upsample (24 kHz -> 48 kHz), ZERO divides!
-    const float foldNorm   = (float)p.fold * (1.0f / 127.0f);
-    const float foldDrive  = (0.25f + foldNorm * 0.85f);
-    const bool  hasFold    = (foldNorm > 0.01f);
-    const bool  hasDecim   = (foldNorm > 0.35f);
-    const float decimStep  = hasDecim ? (1.0f / (1.0f + (foldNorm - 0.35f) * 10.0f)) : 1.0f;
-    const float decimMix   = hasDecim ? clampf((foldNorm - 0.35f) * 1.1f, 0.0f, 0.7f) : 0.0f;
-    const float toneNorm   = ((float)p.tone - 64.0f) * (1.0f / 63.0f);
-    const bool  hasTone    = (fabsf(toneNorm) > 0.02f);
-    const float lpAlpha    = 0.14f + (1.0f - fabsf(toneNorm)) * 0.22f;
-    const float masterGain = ((float)p.kitLevel * (1.0f / 127.0f)) * volumeGain * 1.35f;
+    // Bus FX (Fold + Decim + 12 dB Resonant SVF) + Protected BD Sub Anchor + 2x Upsample
+    const bool  hasFold    = (plan.hasFold != 0);
+    const float foldNorm   = plan.foldNorm;
+    const float foldDrive  = plan.foldDrive;
+    const bool  hasDecim   = (plan.hasDecim != 0);
+    const float decimStep  = plan.decimStep;
+    const float bitLevels  = plan.bitLevels;
+    const float invBitLvl  = plan.invBitLvl;
+    const uint8_t fltMode  = plan.fltMode;
+    const float svfA1 = plan.svfA1, svfA2 = plan.svfA2, svfA3 = plan.svfA3, svfK = plan.svfK;
+    const float masterGain = plan.masterGain;
 
-    float toneLpL = k.toneLpL, toneLpR = k.toneLpR;
-    float holdL   = k.holdL,   holdR   = k.holdR;
-    float prevL   = k.prevOutL, prevR  = k.prevOutR;
-    float dPhase  = k.decimPhase;
+    float ic1L = k.svfIc1L, ic2L = k.svfIc2L;
+    float ic1R = k.svfIc1R, ic2R = k.svfIc2R;
+    float holdL = k.holdL,  holdR = k.holdR;
+    float prevL = k.prevOutL, prevR = k.prevOutR;
+    float dPhase = k.decimPhase;
 
     for (int n = 0; n < kHalfBlock; ++n) {
         float l = accL[n];
         float r = accR[n];
 
         if (hasFold) {
-            // True trigonometric sin-wavefolder via DTCMRAM sinTable (0 divides!)
             float fl = fastSin01(l * foldDrive);
             float fr = fastSin01(r * foldDrive);
             l = l * (1.0f - foldNorm) + fl * foldNorm;
             r = r * (1.0f - foldNorm) + fr * foldNorm;
+        }
 
-            if (hasDecim) {
-                dPhase += decimStep;
-                if (dPhase >= 1.0f) {
-                    dPhase -= 1.0f;
-                    holdL = l;
-                    holdR = r;
+        if (hasDecim) {
+            dPhase += decimStep;
+            if (dPhase >= 1.0f) {
+                dPhase -= 1.0f;
+                if (invBitLvl > 0.0f) {
+                    l = floorf(l * bitLevels + 0.5f) * invBitLvl;
+                    r = floorf(r * bitLevels + 0.5f) * invBitLvl;
                 }
-                l = l * (1.0f - decimMix) + holdL * decimMix;
-                r = r * (1.0f - decimMix) + holdR * decimMix;
+                holdL = l;
+                holdR = r;
             }
+            l = holdL;
+            r = holdR;
         }
 
-        if (hasTone) {
-            toneLpL += (l - toneLpL) * lpAlpha;
-            toneLpR += (r - toneLpR) * lpAlpha;
-            if (toneNorm < 0.0f) {
-                float w = -toneNorm;
-                l = l * (1.0f - w) + toneLpL * (w * 1.25f);
-                r = r * (1.0f - w) + toneLpR * (w * 1.25f);
-            } else {
-                l += (l - toneLpL) * (toneNorm * 0.9f);
-                r += (r - toneLpR) * (toneNorm * 0.9f);
-            }
+        if (fltMode != 0) {
+            float v3L = l - ic2L;
+            float v1L = svfA1 * ic1L + svfA2 * v3L;
+            float v2L = ic2L + svfA2 * ic1L + svfA3 * v3L;
+            ic1L = 2.0f * v1L - ic1L;
+            ic2L = 2.0f * v2L - ic2L;
+            l = (fltMode == 1) ? v2L : (l - svfK * v1L - v2L);
+
+            float v3R = r - ic2R;
+            float v1R = svfA1 * ic1R + svfA2 * v3R;
+            float v2R = ic2R + svfA2 * ic1R + svfA3 * v3R;
+            ic1R = 2.0f * v1R - ic1R;
+            ic2R = 2.0f * v2R - ic2R;
+            r = (fltMode == 1) ? v2R : (r - svfK * v1R - v2R);
         }
+
+        // Re-inject protected sub-kick anchor cleanly before master soft-clipper
+        l += bdSubL[n];
+        r += bdSubR[n];
 
         float curL = softClip(l * masterGain);
         float curR = softClip(r * masterGain);
 
-        // 2x linear upsample to 48 kHz stereo interleaved output
         int idx = n * 4;
         outStereo[idx + 0] = 0.5f * (prevL + curL);
         outStereo[idx + 1] = 0.5f * (prevR + curR);
@@ -962,15 +1144,13 @@ uint8_t efmRenderBlock(int timbre, float *outStereo, float volumeGain) {
         prevR = curR;
     }
 
-    k.toneLpL    = toneLpL;
-    k.toneLpR    = toneLpR;
-    k.holdL      = holdL;
-    k.holdR      = holdR;
-    k.prevOutL   = prevL;
-    k.prevOutR   = prevR;
+    k.svfIc1L = ic1L; k.svfIc2L = ic2L;
+    k.svfIc1R = ic1R; k.svfIc2R = ic2R;
+    k.holdL = holdL;  k.holdR = holdR;
+    k.prevOutL = prevL; k.prevOutR = prevR;
     k.decimPhase = dPhase;
 
-    return activeCount;
+    return plan.activeCount;
 }
 
 uint8_t efmGetParam(int timbre, int paramId) {
@@ -988,26 +1168,33 @@ uint8_t efmGetParam(int timbre, int paramId) {
         case EFM_VP_RATIO:    return vv.ratio;
         case EFM_VP_FM_AMT:   return vv.fmAmt;
         case EFM_VP_DECAY:    return vv.decay;
+        case EFM_VP_FM_DECAY: return vv.fmDecay;
+        case EFM_VP_ALGO:     return vv.algo;
         case EFM_VP_SWEEP:    return vv.sweep;
         case EFM_VP_SWEEP_TM: return vv.sweepTime;
         case EFM_VP_GLIDE:    return vv.glide;
         case EFM_VP_COLOR:    return vv.color;
-        case EFM_VP_LEVEL:    return vv.level;
+        case EFM_VP_BURST:    return vv.burst;
+        case EFM_VP_TONE:     return vv.tone;
         case EFM_VP_PAN:      return vv.pan;
+        case EFM_VP_LEVEL:    return vv.level;
         default: return 0;
         }
     }
     switch (paramId) {
-    case EFM_GP_KIT_GLIDE:  return p.kitGlide;
-    case EFM_GP_PLAY_MODE:  return p.playMode;
-    case EFM_GP_FOLD:       return p.fold;
-    case EFM_GP_TONE:       return p.tone;
-    case EFM_GP_LFO1_RATE:  return p.lfo1Rate;
-    case EFM_GP_LFO1_DEPTH: return p.lfo1Depth;
-    case EFM_GP_LFO1_DEST:  return p.lfo1Dest;
-    case EFM_GP_LFO1_SHAPE: return p.lfo1Shape;
-    case EFM_GP_DRIFT_AMT:  return p.driftAmt;
-    case EFM_GP_SLEW:       return p.slew;
+    case EFM_GP_KIT_GLIDE:   return p.kitGlide;
+    case EFM_GP_PLAY_MODE:   return p.playMode;
+    case EFM_GP_FOLD:        return p.fold;
+    case EFM_GP_DECIM:       return p.decim;
+    case EFM_GP_CUTOFF:      return p.cutoff;
+    case EFM_GP_RESO:        return p.reso;
+    case EFM_GP_BD_PROT:     return p.bdProt;
+    case EFM_GP_LFO1_RATE:   return p.lfo1Rate;
+    case EFM_GP_LFO1_DEPTH:  return p.lfo1Depth;
+    case EFM_GP_LFO1_DEST:   return p.lfo1Dest;
+    case EFM_GP_LFO1_SHAPE:  return p.lfo1Shape;
+    case EFM_GP_DRIFT_AMT:   return p.driftAmt;
+    case EFM_GP_SLEW:        return p.slew;
     case EFM_GP_KIT_LEVEL:   return p.kitLevel;
     case EFM_GP_PRESET_ID:   return p.presetId;
     case EFM_GP_NOISE_MORPH: return p.noiseMorph;
@@ -1032,28 +1219,35 @@ void efmSetParam(int timbre, int paramId, uint8_t value) {
         case EFM_VP_RATIO:    vv.ratio     = value; break;
         case EFM_VP_FM_AMT:   vv.fmAmt     = value; break;
         case EFM_VP_DECAY:    vv.decay     = value; break;
+        case EFM_VP_FM_DECAY: vv.fmDecay   = value; break;
+        case EFM_VP_ALGO:     vv.algo      = (value > EFM_ALGO_FOLDFM) ? EFM_ALGO_FOLDFM : value; break;
         case EFM_VP_SWEEP:    vv.sweep     = value; break;
         case EFM_VP_SWEEP_TM: vv.sweepTime = value; break;
         case EFM_VP_GLIDE:    vv.glide     = value; break;
         case EFM_VP_COLOR:    vv.color     = value; break;
-        case EFM_VP_LEVEL:    vv.level     = value; break;
+        case EFM_VP_BURST:    vv.burst     = value; break;
+        case EFM_VP_TONE:     vv.tone      = value; break;
         case EFM_VP_PAN:      vv.pan       = value; break;
+        case EFM_VP_LEVEL:    vv.level     = value; break;
         default: break;
         }
         return;
     }
     switch (paramId) {
-    case EFM_GP_KIT_GLIDE:  p.kitGlide  = (value > 127) ? 127 : value; break;
-    case EFM_GP_PLAY_MODE:  p.playMode  = (value > EFM_MODE_LIQUID) ? EFM_MODE_LIQUID : value; break;
-    case EFM_GP_FOLD:       p.fold      = (value > 127) ? 127 : value; break;
-    case EFM_GP_TONE:       p.tone      = (value > 127) ? 127 : value; break;
-    case EFM_GP_LFO1_RATE:  p.lfo1Rate  = (value > 127) ? 127 : value; break;
-    case EFM_GP_LFO1_DEPTH: p.lfo1Depth = (value > 127) ? 127 : value; break;
-    case EFM_GP_LFO1_DEST:  p.lfo1Dest  = (value > EFM_LFO_ALL) ? EFM_LFO_ALL : value; break;
-    case EFM_GP_LFO1_SHAPE: p.lfo1Shape = (value > EFM_SHAPE_SH) ? EFM_SHAPE_SH : value; break;
-    case EFM_GP_DRIFT_AMT:  p.driftAmt  = (value > 127) ? 127 : value; break;
-    case EFM_GP_SLEW:       p.slew      = (value > 127) ? 127 : value; break;
-    case EFM_GP_KIT_LEVEL:  p.kitLevel  = (value > 127) ? 127 : value; break;
+    case EFM_GP_KIT_GLIDE:   p.kitGlide   = (value > 127) ? 127 : value; break;
+    case EFM_GP_PLAY_MODE:   p.playMode   = (value > EFM_MODE_LIQUID) ? EFM_MODE_LIQUID : value; break;
+    case EFM_GP_FOLD:        p.fold       = (value > 127) ? 127 : value; break;
+    case EFM_GP_DECIM:       p.decim      = (value > 127) ? 127 : value; break;
+    case EFM_GP_CUTOFF:      p.cutoff     = (value > 127) ? 127 : value; break;
+    case EFM_GP_RESO:        p.reso       = (value > 127) ? 127 : value; break;
+    case EFM_GP_BD_PROT:     p.bdProt     = (value > 127) ? 127 : value; break;
+    case EFM_GP_LFO1_RATE:   p.lfo1Rate   = (value > 127) ? 127 : value; break;
+    case EFM_GP_LFO1_DEPTH:  p.lfo1Depth  = (value > 127) ? 127 : value; break;
+    case EFM_GP_LFO1_DEST:   p.lfo1Dest   = (value > EFM_LFO_ALL) ? EFM_LFO_ALL : value; break;
+    case EFM_GP_LFO1_SHAPE:  p.lfo1Shape  = (value > EFM_SHAPE_SH) ? EFM_SHAPE_SH : value; break;
+    case EFM_GP_DRIFT_AMT:   p.driftAmt   = (value > 127) ? 127 : value; break;
+    case EFM_GP_SLEW:        p.slew       = (value > 127) ? 127 : value; break;
+    case EFM_GP_KIT_LEVEL:   p.kitLevel   = (value > 127) ? 127 : value; break;
     case EFM_GP_PRESET_ID:
         if (value >= EFM_NUM_PRESETS) value = EFM_NUM_PRESETS - 1;
         fillFactoryPreset(p, value);

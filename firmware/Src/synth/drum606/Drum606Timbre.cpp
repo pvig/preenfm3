@@ -66,6 +66,7 @@ struct D606Svf {
 struct D606KitSlot {
     // Bass Drum
     float bdPhase, bdAmpEnv, bdAmpMul, bdPitchEnv, bdPitchMul, bdClickEnv, bdBaseFreq, bdGain;
+    float bdAtk, bdAtkInc, bdPitchDepth, bdClickPhase;
     // Snare Drum
     float sdPhase1, sdPhase2, sdBodyEnv, sdBodyMul, sdNoiseEnv, sdNoiseMul, sdFreq1, sdFreq2, sdGain, sdSnappy;
     D606Svf sdHpf;
@@ -211,13 +212,25 @@ void drum606NoteOn(int timbre, uint8_t note, uint8_t velocity) {
     switch (note & 0x7Fu) {
     case 35:
     case 36: { // Bass Drum
-        slot->bdPhase = 0.0f;
+        const float clickN = (float) p.val[D606_BD_CLICK] * (1.0f / 127.0f);
+        // Keep phase continuous on retrigger while still ringing (avoids a hard step)
+        if (slot->bdAmpEnv < 0.02f) {
+            slot->bdPhase = 0.0f;
+            slot->bdAtk = 0.0f;
+        } else {
+            slot->bdAtk *= 0.5f;
+        }
+        // Click=0 -> ~3 ms soft attack, Click=127 -> instant attack
+        slot->bdAtkInc = 1.0f / (1.0f + (1.0f - clickN) * 0.003f * 47916.0f);
+        // Click also controls pitch-envelope punch depth (soft thump .. sharp knock)
+        slot->bdPitchDepth = 0.8f + 2.2f * clickN;
+        slot->bdClickPhase = 0.0f;
         slot->bdBaseFreq = 38.0f + (float) p.val[D606_BD_TUNE] * (48.0f / 127.0f);
         slot->bdAmpEnv = 1.0f;
         slot->bdAmpMul = envDecayMul(80.0f + (float) p.val[D606_BD_DECAY] * (460.0f / 127.0f));
         slot->bdPitchEnv = 1.0f;
         slot->bdPitchMul = envDecayMul(22.0f);
-        slot->bdClickEnv = (float) p.val[D606_BD_CLICK] * (1.0f / 127.0f);
+        slot->bdClickEnv = clickN;
         slot->bdGain = ((float) p.val[D606_BD_LEVEL] * (1.0f / 127.0f)) * vGain * 1.15f;
         break;
     }
@@ -368,17 +381,27 @@ uint8_t drum606RenderBlock(int timbre, float *outStereo, float volumeGain) {
 
         // 1. Bass Drum (center)
         if (slot.bdAmpEnv > 1e-4f) {
-            float freq = slot.bdBaseFreq * (1.0f + 2.4f * slot.bdPitchEnv);
+            float freq = slot.bdBaseFreq * (1.0f + slot.bdPitchDepth * slot.bdPitchEnv);
             slot.bdPhase += freq * kInvSr;
             if (slot.bdPhase >= 1.0f) slot.bdPhase -= 1.0f;
             float body = fastSin01(slot.bdPhase);
             // Subtle bridged-T warm saturation + attack click
-            float smp = (softClip(body * 1.35f) + slot.bdClickEnv * 0.65f * body) * slot.bdAmpEnv * slot.bdGain;
+            float clickSig = 0.0f;
+            if (slot.bdClickEnv > 1e-3f) {
+                slot.bdClickPhase += 1850.0f * kInvSr;
+                if (slot.bdClickPhase >= 1.0f) slot.bdClickPhase -= 1.0f;
+                clickSig = slot.bdClickEnv * 0.55f * fastSin01(slot.bdClickPhase);
+            }
+            if (slot.bdAtk < 1.0f) {
+                slot.bdAtk += slot.bdAtkInc;
+                if (slot.bdAtk > 1.0f) slot.bdAtk = 1.0f;
+            }
+            float smp = (softClip(body * 1.35f) * slot.bdAtk + clickSig) * slot.bdAmpEnv * slot.bdGain;
             mixL += smp;
             mixR += smp;
             slot.bdAmpEnv *= slot.bdAmpMul;
             slot.bdPitchEnv *= slot.bdPitchMul;
-            slot.bdClickEnv *= 0.965f;
+            slot.bdClickEnv *= 0.975f;
         } else {
             slot.bdAmpEnv = 0.0f;
         }
