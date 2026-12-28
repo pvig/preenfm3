@@ -15,6 +15,7 @@
 #include "FminiTimbre.h"
 #include "Drum606Timbre.h"
 #include "EfmTimbre.h"
+#include "OrgTimbre.h"
 
 // Matches the leading fields of preenfm3 V2 TimbreSharedParams so V2 .bnk files
 // (such as FMINI.BNK) load cleanly on preenfm3-Evo and vice versa.
@@ -231,6 +232,7 @@ int engineStorageNameOffset(uint32_t magic) {
     case DRUM606_PRESET_MAGIC: return (int) sizeof(Drum606Params);
     case EFM_PRESET_MAGIC:
     case EFM2_LEGACY_MAGIC:    return (int) sizeof(EfmParams);
+    case ORG_PRESET_MAGIC:     return (int) sizeof(OrgParams);
     default:                   return -1;
     }
 }
@@ -243,6 +245,7 @@ uint8_t engineStorageMagicToEngine(uint32_t magic) {
     case DRUM606_PRESET_MAGIC: return TIMBRE_ENGINE_606;
     case EFM_PRESET_MAGIC:
     case EFM2_LEGACY_MAGIC:    return TIMBRE_ENGINE_EFM;
+    case ORG_PRESET_MAGIC:     return TIMBRE_ENGINE_ORG;
     default:                   return TIMBRE_ENGINE_FM;
     }
 }
@@ -286,6 +289,11 @@ bool engineStoragePackSlot(uint8_t engineType, int timbre, const struct OneSynth
         paramSize = sizeof(EfmParams);
         magic = EFM_PRESET_MAGIC;
         efmCopyParamsOut(timbre, slot1024);
+        break;
+    case TIMBRE_ENGINE_ORG:
+        paramSize = sizeof(OrgParams);
+        magic = ORG_PRESET_MAGIC;
+        orgCopyParamsOut(timbre, slot1024);
         break;
     default:
         return false;
@@ -359,6 +367,10 @@ bool engineStorageUnpackSlot(const char *slot1024, int timbre, struct OneSynthPa
     case TIMBRE_ENGINE_EFM:
         paramSize = (uint32_t) engineStorageDetectEfmNameOffset(slot1024);
         unpackEfmParamsWithMigration(timbre, slot1024, paramSize);
+        break;
+    case TIMBRE_ENGINE_ORG:
+        paramSize = sizeof(OrgParams);
+        orgCopyParamsIn(timbre, slot1024);
         break;
     default:
         return false;

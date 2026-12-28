@@ -223,6 +223,7 @@ target_include_directories(preenfm3_firmware PRIVATE
     "${DRUM909_GEN_DIR}"
     "${FW_DIR}/Src/synth/drum606"
     "${FW_DIR}/Src/synth/efm"
+    "${FW_DIR}/Src/synth/org"
     "${FW_DIR}/Src/synth/tb303"
     "${FW_DIR}/Src/synth/tb303/open303"
     "${TB303_GEN_DIR}"

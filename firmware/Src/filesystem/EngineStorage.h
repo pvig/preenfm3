@@ -20,6 +20,7 @@ constexpr uint32_t FMINI_PRESET_MAGIC   = 0x464D4E31u; // "FMN1"
 constexpr uint32_t DRUM606_PRESET_MAGIC = 0x44363036u; // "D606"
 constexpr uint32_t EFM_PRESET_MAGIC     = 0x45464D31u; // "EFM1"
 constexpr uint32_t EFM2_LEGACY_MAGIC    = 0x45464D32u; // "EFM2" (accepted on load)
+constexpr uint32_t ORG_PRESET_MAGIC     = 0x4F524731u; // "ORG1" (120-byte OrgParams)
 
 // Returns byte offset of presetName inside a 1024-byte slot for non-FM magics, or -1 for FM.
 int engineStorageNameOffset(uint32_t magic);

@@ -23,6 +23,7 @@
 #include "FMDisplayFmini.h"
 #include "FMDisplayDrum606.h"
 #include "FMDisplayEfm.h"
+#include "FMDisplayOrg.h"
 #include "FMDisplay.h"
 #include "SynthState.h"
 #include "preenfm3.h"
@@ -3751,6 +3752,10 @@ void FMDisplayEditor::refreshEditorByStep(int &refreshStatus, int &endRefreshSta
         efmEditorRefresh(tft_, synthState_, currentTimbre_, refreshStatus, endRefreshStatus);
         return;
     }
+    if (eng == TIMBRE_ENGINE_ORG && synthState_->fullState.mainPage != 4) {
+        orgEditorRefresh(tft_, synthState_, currentTimbre_, refreshStatus, endRefreshStatus);
+        return;
+    }
 
     if (synthState_->fullState.mainPage == -1) {
         switch (refreshStatus) {
@@ -4481,6 +4486,10 @@ void FMDisplayEditor::encoderTurnedPfm3(int encoder6, int ticks) {
         efmEditorEncoder(tft_, synthState_, currentTimbre_, encoder6, ticks);
         return;
     }
+    if (eng == TIMBRE_ENGINE_ORG && synthState_->fullState.mainPage != 4) {
+        orgEditorEncoder(tft_, synthState_, currentTimbre_, encoder6, ticks);
+        return;
+    }
     struct FullState *fullState = &(synthState_->fullState);
 
     if (unlikely(fullState->mainPage == -1)) {
@@ -4925,6 +4934,10 @@ void FMDisplayEditor::buttonPressed(int button) {
         efmEditorButton(synthState_, currentTimbre_, button);
         return;
     }
+    if (eng == TIMBRE_ENGINE_ORG && synthState_->fullState.mainPage != 4) {
+        orgEditorButton(synthState_, currentTimbre_, button);
+        return;
+    }
     if (synthState_->fullState.mainPage == -1) {
         if (button >= BUTTON_PFM3_1 && button <= BUTTON_PFM3_6) {
             synthState_->fullState.mainPage = button;
@@ -5018,6 +5031,10 @@ void FMDisplayEditor::buttonLongPressed(int instrument, int button) {
     }
     if (eng == TIMBRE_ENGINE_EFM && synthState_->fullState.mainPage != 4) {
         efmEditorButtonLong(synthState_, currentTimbre_, button);
+        return;
+    }
+    if (eng == TIMBRE_ENGINE_ORG && synthState_->fullState.mainPage != 4) {
+        orgEditorButtonLong(synthState_, currentTimbre_, button);
         return;
     }
     if (button == BUTTON_PREVIOUS_INSTRUMENT) {

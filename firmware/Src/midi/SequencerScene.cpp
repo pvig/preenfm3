@@ -436,6 +436,10 @@ bool Sequencer::isTimbreEfm(uint8_t timbre) const {
     return (synth_ != 0 && synth_->isTimbreEfm(timbre));
 }
 
+bool Sequencer::isTimbreOrg(uint8_t timbre) const {
+    return (synth_ != 0 && synth_->isTimbreOrg(timbre));
+}
+
 uint8_t Sequencer::getTimbreMidiChannel(uint8_t timbre) const {
     return (synth_ != 0) ? synth_->getTimbreMidiChannel(timbre) : 0u;
 }

@@ -243,6 +243,7 @@ public:
     bool isTimbreTb303(uint8_t timbre) const;
     bool isTimbreDrum606(uint8_t timbre) const;
     bool isTimbreEfm(uint8_t timbre) const;
+    bool isTimbreOrg(uint8_t timbre) const;
     uint8_t getTimbreMidiChannel(uint8_t timbre) const;
     uint8_t getTimbreVoiceRole(uint8_t timbre) const;
     void setTimbreVoiceRole(uint8_t timbre, uint8_t role);
