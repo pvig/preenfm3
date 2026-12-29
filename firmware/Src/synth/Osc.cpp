@@ -42,12 +42,12 @@ int Osc::oscValuesCpt = 1;
 // User waveforms
 float userWaveform[6][1024] __attribute__((section(".instruction_ram")));
 
+#include "OscMipmapsConst.h"
+
 // Band-limited mipmap sub-tables for rich built-in waveforms (orders 10, 5, 2/3, 1)
 float sawMipmaps[4][2048] __attribute__((section(".ram_d1")));
 float squareMipmapsL1L2[2][2048] __attribute__((section(".ram_d1")));
-float squareMipmapsL3L4[2][2048] __attribute__((section(".ram_d2b_cached")));
 float sq4MipmapsL1L2[2][1024] __attribute__((section(".ram_d1")));
-float sq4MipmapsL3L4[2][1024] __attribute__((section(".ram_d2b_cached")));
 float sinZeroMipmaps[4][1024] __attribute__((section(".ram_d3")));
 float sinPosMipmaps[4][1024] __attribute__((section(".instruction_ram")));
 
@@ -95,12 +95,12 @@ static void buildShapeMipmaps(
             phase += phaseStep;
         }
 
-        if (h == 1) {
+        if (h == 1 && level4 != nullptr) {
             for (int n = 0; n < size; n++) {
                 level4[n] = level1[n];
             }
         }
-        if (h == hLevel3) {
+        if (h == hLevel3 && level3 != nullptr) {
             for (int n = 0; n < size; n++) {
                 level3[n] = level1[n];
             }
@@ -260,7 +260,7 @@ void Osc::init(SynthState* synthState, struct OscillatorParams *oscParams, struc
             waveMipmapTables[OSC_SHAPE_SAW][m + 1] = sawMipmaps[m];
         }
 
-        buildShapeMipmaps(squareTable, 2048, 3, squareMipmapsL1L2[0], squareMipmapsL1L2[1], squareMipmapsL3L4[0], squareMipmapsL3L4[1]);
+        buildShapeMipmaps(squareTable, 2048, 3, squareMipmapsL1L2[0], squareMipmapsL1L2[1], nullptr, nullptr);
         waveMipmapTables[OSC_SHAPE_SQUARE][1] = squareMipmapsL1L2[0];
         waveMipmapTables[OSC_SHAPE_SQUARE][2] = squareMipmapsL1L2[1];
         waveMipmapTables[OSC_SHAPE_SQUARE][3] = squareMipmapsL3L4[0];
@@ -276,7 +276,7 @@ void Osc::init(SynthState* synthState, struct OscillatorParams *oscParams, struc
             waveMipmapTables[OSC_SHAPE_SIN_POS][m + 1] = sinPosMipmaps[m];
         }
 
-        buildShapeMipmaps(sinSquareTable, 1024, 2, sq4MipmapsL1L2[0], sq4MipmapsL1L2[1], sq4MipmapsL3L4[0], sq4MipmapsL3L4[1]);
+        buildShapeMipmaps(sinSquareTable, 1024, 2, sq4MipmapsL1L2[0], sq4MipmapsL1L2[1], nullptr, nullptr);
         waveMipmapTables[OSC_SHAPE_SIN_SQUARE][1] = sq4MipmapsL1L2[0];
         waveMipmapTables[OSC_SHAPE_SIN_SQUARE][2] = sq4MipmapsL1L2[1];
         waveMipmapTables[OSC_SHAPE_SIN_SQUARE][3] = sq4MipmapsL3L4[0];
