@@ -61,6 +61,7 @@ struct Drum606Params {
 void drum606Init();
 void drum606Reset(int timbre);
 void drum606NoteOn(int timbre, uint8_t note, uint8_t velocity);
+void drum606NoteOnFreq(int timbre, uint8_t note, uint8_t velocity, float scalaFreqHz);
 
 // Renders BLOCK_SIZE (32) stereo interleaved samples into outStereo (64 floats),
 // scaled by volumeGain. Returns 1 if active, 0 if silent.

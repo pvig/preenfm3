@@ -374,13 +374,18 @@ static int mapNoteToVoice(uint8_t note) {
 }
 
 void orgNoteOn(int timbre, uint8_t note, uint8_t velocity) {
+    orgNoteOnFreq(timbre, note, velocity, 0.0f);
+}
+
+void orgNoteOnFreq(int timbre, uint8_t note, uint8_t velocity, float scalaFreqHz) {
     if (velocity == 0) return;
     int s = acquireSlot(timbre);
     if (s < 0) return;
 
     OrgKitSlot &k = orgPool[s];
     const OrgParams &p = orgParams[timbre];
-    int vIdx = mapNoteToVoice(note & 0x7Fu);
+    const uint8_t n7 = note & 0x7Fu;
+    int vIdx = mapNoteToVoice(n7);
     const OrgVoiceParams &vp = p.voice[vIdx];
     OrgVoiceState &vs = k.voices[vIdx];
 
@@ -399,6 +404,10 @@ void orgNoteOn(int timbre, uint8_t note, uint8_t velocity) {
 
     float humanNorm = clampf(((float)vp.human + (float)p.swarm * 0.35f) * (1.0f / 127.0f), 0.0f, 1.0f);
     vs.hitPitchMul  = fastExp2(nextRandBipolar(k.rng) * humanNorm * 0.045f); // +-0.5 semitone subtle organic drift
+    if (scalaFreqHz > 0.0f) {
+        float equalHz = 440.0f * fastExp2(((float)n7 - 69.0f) * (1.0f / 12.0f));
+        vs.hitPitchMul *= clampf(scalaFreqHz / equalHz, 0.25f, 4.0f);
+    }
 
     // Initialize clean modal partials for struck drums / wood / bars
     float dampNorm = (float)vp.damp * (1.0f / 127.0f);

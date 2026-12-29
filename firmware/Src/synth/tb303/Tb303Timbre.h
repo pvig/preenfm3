@@ -11,6 +11,7 @@ void tb303Init();
 void tb303Reset(int timbre);
 void tb303AllNotesOff(int timbre);
 void tb303NoteOn(int timbre, uint8_t note, uint8_t velocity);
+void tb303NoteOnScale(int timbre, uint8_t note, uint8_t velocity, const float *scaleFreqs);
 void tb303NoteOff(int timbre, uint8_t note);
 
 // Renders BLOCK_SIZE (32) stereo interleaved samples into outStereo (64 floats),

@@ -222,7 +222,7 @@ void Open303::triggerNote(int noteNumber, bool hasAccent) {
         ampEnv.setRelease(normalAmpRelease);
     }
 
-    oscFreq = pitchToFreq(noteNumber, tuning);
+    oscFreq = noteToFreq(noteNumber);
     pitchSlewLimiter.setState(oscFreq);
     mainEnv.trigger();
     ampEnv.noteOn(true, noteNumber, 64);
@@ -231,7 +231,7 @@ void Open303::triggerNote(int noteNumber, bool hasAccent) {
 }
 
 void Open303::slideToNote(int noteNumber, bool hasAccent) {
-    oscFreq = pitchToFreq(noteNumber, tuning);
+    oscFreq = noteToFreq(noteNumber);
 
     if (hasAccent) {
         accentGain = accent;
@@ -255,7 +255,7 @@ void Open303::releaseNote(int noteNumber) {
         ampEnv.noteOff();
     } else {
         // initiate slide back:
-        oscFreq = pitchToFreq(currentNote);
+        oscFreq = noteToFreq(currentNote);
     }
 }
 

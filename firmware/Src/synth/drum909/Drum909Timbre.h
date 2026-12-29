@@ -17,6 +17,7 @@ struct Drum909Params {
 void drum909InitAll();
 void drum909Reset(int timbre);
 void drum909NoteOn(int timbre, uint8_t note, uint8_t velocity);
+void drum909NoteOnFreq(int timbre, uint8_t note, uint8_t velocity, float scalaFreqHz);
 // Renders BLOCK_SIZE stereo frames into outStereo scaled by gain. Returns 1 if sounding, 0 if silent.
 uint8_t drum909RenderBlock(int timbre, float *outStereo, float gain);
 bool    drum909HasRevBlock(int timbre);

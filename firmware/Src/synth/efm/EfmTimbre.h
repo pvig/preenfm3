@@ -140,6 +140,7 @@ void    efmInit();
 void    efmReset(int timbre);
 void    efmLoadPreset(int timbre, uint8_t presetId);
 void    efmNoteOn(int timbre, uint8_t note, uint8_t velocity);
+void    efmNoteOnFreq(int timbre, uint8_t note, uint8_t velocity, float scalaFreqHz);
 void    efmSetModSource(int timbre, int source, float value);
 
 // Renders 32 stereo interleaved frames (64 floats) into outStereo.

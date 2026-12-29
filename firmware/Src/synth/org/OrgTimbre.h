@@ -119,6 +119,7 @@ void    orgInit();
 void    orgReset(int timbre);
 void    orgLoadPreset(int timbre, uint8_t presetId);
 void    orgNoteOn(int timbre, uint8_t note, uint8_t velocity);
+void    orgNoteOnFreq(int timbre, uint8_t note, uint8_t velocity, float scalaFreqHz);
 void    orgSetModSource(int timbre, int source, float value);
 
 // Renders 32 stereo interleaved frames (64 floats) into outStereo.

@@ -401,6 +401,10 @@ static int mapNoteToVoice(uint8_t note) {
 }
 
 void efmNoteOn(int timbre, uint8_t note, uint8_t velocity) {
+    efmNoteOnFreq(timbre, note, velocity, 0.0f);
+}
+
+void efmNoteOnFreq(int timbre, uint8_t note, uint8_t velocity, float scalaFreqHz) {
     if (velocity == 0) return;
     int s = acquireSlot(timbre);
     if (s < 0) return;
@@ -422,6 +426,10 @@ void efmNoteOn(int timbre, uint8_t note, uint8_t velocity) {
 
     float pitchSemis = ((float)vp.pitch - 64.0f) * (30.0f / 63.0f) + noteOffsetSemis;
     float targetHz = kBaseFreqHz[vType] * fastExp2(pitchSemis * (1.0f / 12.0f));
+    if (scalaFreqHz > 0.0f) {
+        float equalHz = 440.0f * fastExp2(((float)note - 69.0f) * (1.0f / 12.0f));
+        targetHz = clampf(targetHz * (scalaFreqHz / equalHz), 16.0f, 11000.0f);
+    }
 
     float glideNorm = clampf(
         ((float)p.kitGlide * (1.0f / 127.0f)) * 0.70f +

@@ -288,6 +288,9 @@ public:
     /** Accepts note-on events (note offs are also handled here as note ons with velocity zero). */
     void noteOn(int noteNumber, int velocity, float detune);
 
+    /** Sets an optional 128-entry Scala frequency table (Hz per MIDI note, 0 = unmapped). */
+    void setScaleFrequencies(const float* freqs) { scaleFreqs = freqs; }
+
     /** Turns all possibly running notes off. */
     void allNotesOff();
 
@@ -311,6 +314,16 @@ public:
     EllipticQuarterBandFilter antiAliasFilter;
 
 protected:
+    /** Returns note frequency in Hz using scaleFreqs if mapped, else 12-TET with tuning. */
+    float noteToFreq(int noteNumber) const {
+        if (scaleFreqs != nullptr && noteNumber >= 0 && noteNumber < 128 && scaleFreqs[noteNumber] > 0.0f) {
+            return scaleFreqs[noteNumber];
+        }
+        return (float)pitchToFreq(noteNumber, tuning);
+    }
+
+    const float* scaleFreqs = nullptr;
+
     /** Triggers a note (called either directly in noteOn or in getSample when the sequencer is
     used). */
     void triggerNote(int noteNumber, bool hasAccent);

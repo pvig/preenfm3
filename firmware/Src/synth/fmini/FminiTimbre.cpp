@@ -4,6 +4,7 @@
  */
 #include "FminiTimbre.h"
 
+#include <math.h>
 #include <string.h>
 #include "Common.h"
 #include "FminiDsp.h"
@@ -85,15 +86,11 @@ void fminiAllNotesOff(int timbre) {
     }
 }
 
-void fminiNoteOn(int timbre, uint8_t note, uint8_t velocity, uint8_t maxVoices) {
-    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || velocity == 0u || maxVoices == 0u) return;
-    if (!fminiInitialized) fminiInit();
-
+static int fminiPickAndAllocateVoice(int timbre, int8_t key, uint8_t maxVoices) {
     int limit = (int) maxVoices;
     if (limit > kFminiPoolVoices) limit = kFminiPoolVoices;
 
     FminiTimbreState &st = fminiState[timbre];
-    int8_t key = (int8_t) (note & 0x7Fu);
 
     // 1. Reuse voice already playing this exact note
     int pick = -1;
@@ -137,8 +134,32 @@ void fminiNoteOn(int timbre, uint8_t note, uint8_t velocity, uint8_t maxVoices) 
     st.voices[pick].playing = 1u;
     st.voices[pick].released = 0u;
     st.voices[pick].age = ++st.ageCounter;
+    return pick;
+}
 
+void fminiNoteOn(int timbre, uint8_t note, uint8_t velocity, uint8_t maxVoices) {
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || velocity == 0u || maxVoices == 0u) return;
+    if (!fminiInitialized) fminiInit();
+
+    int8_t key = (int8_t) (note & 0x7Fu);
+    int pick = fminiPickAndAllocateVoice(timbre, key, maxVoices);
     fminiNoteOn(fminiTrack(timbre), pick, (int) key, (int) (velocity & 0x7Fu));
+}
+
+void fminiNoteOnFreq(int timbre, uint8_t note, uint8_t velocity, uint8_t maxVoices, float freqHz) {
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || velocity == 0u || maxVoices == 0u) return;
+    if (!fminiInitialized) fminiInit();
+
+    int8_t key = (int8_t) (note & 0x7Fu);
+    int pick = fminiPickAndAllocateVoice(timbre, key, maxVoices);
+    int pitch16 = (int) key * 16;
+    if (freqHz > 0.0f) {
+        float p16f = (69.0f + 12.0f * log2f(freqHz * (1.0f / 440.0f))) * 16.0f;
+        pitch16 = (int) lroundf(p16f);
+        if (pitch16 < 0) pitch16 = 0;
+        else if (pitch16 > 2047) pitch16 = 2047;
+    }
+    fminiNoteOnPitch16(fminiTrack(timbre), pick, (int) key, (int) (velocity & 0x7Fu), pitch16);
 }
 
 void fminiNoteOff(int timbre, uint8_t note) {

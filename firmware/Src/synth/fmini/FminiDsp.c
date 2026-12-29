@@ -135,7 +135,7 @@ static int32_t envTick(struct track* track, voice_t* v) {
     return v->env >> 9;
 }
 
-void fminiNoteOn(struct track* track, int voice, int note, int velocity) {
+void fminiNoteOnPitch16(struct track* track, int voice, int note, int velocity, int pitch16) {
     if (voice < 0 || voice >= NVOICE) {
         return;
     }
@@ -151,6 +151,11 @@ void fminiNoteOn(struct track* track, int voice, int note, int velocity) {
     } else if (note > 127) {
         note = 127;
     }
+    if (pitch16 < 0) {
+        pitch16 = 0;
+    } else if (pitch16 > 2047) {
+        pitch16 = 2047;
+    }
     if (velocity < 1) {
         velocity = 1;
     } else if (velocity > 127) {
@@ -163,7 +168,7 @@ void fminiNoteOn(struct track* track, int voice, int note, int velocity) {
     v->active = 1;
     v->stage = 1;
     v->age = ++track->vage;
-    v->pitch16 = v->pitch_cur = note * 16;
+    v->pitch16 = v->pitch_cur = pitch16;
     v->fine = 0;
     if (!sounding) {
         v->env = v->env_out = 0;
@@ -182,6 +187,10 @@ void fminiNoteOn(struct track* track, int voice, int note, int velocity) {
             }
         }
     }
+}
+
+void fminiNoteOn(struct track* track, int voice, int note, int velocity) {
+    fminiNoteOnPitch16(track, voice, note, velocity, note * 16);
 }
 
 void fminiNoteOff(struct track* track, int voice) {

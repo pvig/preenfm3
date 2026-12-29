@@ -4,6 +4,7 @@
  */
 #include "Drum909Timbre.h"
 
+#include <math.h>
 #include <string.h>
 #include "Common.h"
 
@@ -157,8 +158,13 @@ void drum909InitAll() {
 }
 
 void drum909NoteOn(int timbre, uint8_t note, uint8_t velocity) {
+    drum909NoteOnFreq(timbre, note, velocity, 0.0f);
+}
+
+void drum909NoteOnFreq(int timbre, uint8_t note, uint8_t velocity, float scalaFreqHz) {
     if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || velocity == 0u) return;
-    const int drum = gmNoteToDrum((int) (note & 0x7Fu));
+    const uint8_t n7 = (uint8_t) (note & 0x7Fu);
+    const int drum = gmNoteToDrum((int) n7);
     if (drum < 0) return;
     if ((drum909MuteMask[timbre] & (uint16_t) (1u << drum)) != 0u) return;
     Drum909KitSlot *slot = findKitForTimbre(timbre);
@@ -168,7 +174,12 @@ void drum909NoteOn(int timbre, uint8_t note, uint8_t velocity) {
         if (slot == nullptr) return;
     }
     float vel = (float) velocity * (1.0f / 127.0f);
-    drum909_trigger(&slot->kit, drum, vel);
+    if (scalaFreqHz > 0.0f) {
+        float equalHz = 440.0f * exp2f(((float) n7 - 69.0f) * (1.0f / 12.0f));
+        drum909_trigger_tuned(&slot->kit, drum, vel, scalaFreqHz / equalHz);
+    } else {
+        drum909_trigger(&slot->kit, drum, vel);
+    }
 }
 
 uint8_t drum909RenderBlock(int timbre, float *outStereo, float gain) {

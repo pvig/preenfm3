@@ -221,9 +221,22 @@ void drum606SetAllPartsEnabled(int timbre) {
 }
 
 void drum606NoteOn(int timbre, uint8_t note, uint8_t velocity) {
+    drum606NoteOnFreq(timbre, note, velocity, 0.0f);
+}
+
+void drum606NoteOnFreq(int timbre, uint8_t note, uint8_t velocity, float scalaFreqHz) {
     if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || velocity == 0u) return;
     D606KitSlot *slot = acquireSlot(timbre);
     if (slot == nullptr) return;
+
+    const uint8_t n7 = (uint8_t) (note & 0x7Fu);
+    float scalaMul = 1.0f;
+    if (scalaFreqHz > 0.0f) {
+        float equalHz = 440.0f * exp2f(((float) n7 - 69.0f) * (1.0f / 12.0f));
+        scalaMul = scalaFreqHz / equalHz;
+        if (scalaMul < 0.25f) scalaMul = 0.25f;
+        else if (scalaMul > 4.0f) scalaMul = 4.0f;
+    }
 
     const Drum606Params &p = d606Params[timbre];
     const float accentAmt = (float) p.val[D606_KIT_ACCENT] * (1.0f / 127.0f);
@@ -232,7 +245,7 @@ void drum606NoteOn(int timbre, uint8_t note, uint8_t velocity) {
 
     const uint8_t muteMask = d606MuteMask[timbre];
 
-    switch (note & 0x7Fu) {
+    switch (n7) {
     case 35:
     case 36: { // Bass Drum
         if (muteMask & (1u << D606_PART_BD)) return;
@@ -249,7 +262,7 @@ void drum606NoteOn(int timbre, uint8_t note, uint8_t velocity) {
         // Click also controls pitch-envelope punch depth (soft thump .. sharp knock)
         slot->bdPitchDepth = 0.8f + 2.2f * clickN;
         slot->bdClickPhase = 0.0f;
-        slot->bdBaseFreq = 38.0f + (float) p.val[D606_BD_TUNE] * (48.0f / 127.0f);
+        slot->bdBaseFreq = (38.0f + (float) p.val[D606_BD_TUNE] * (48.0f / 127.0f)) * scalaMul;
         slot->bdAmpEnv = 1.0f;
         slot->bdAmpMul = envDecayMul(80.0f + (float) p.val[D606_BD_DECAY] * (460.0f / 127.0f));
         slot->bdPitchEnv = 1.0f;
@@ -264,7 +277,7 @@ void drum606NoteOn(int timbre, uint8_t note, uint8_t velocity) {
         if (muteMask & (1u << D606_PART_SD)) return;
         slot->sdPhase1 = 0.0f;
         slot->sdPhase2 = 0.0f;
-        float tuneMul = 0.72f + (float) p.val[D606_SD_TUNE] * (0.65f / 127.0f);
+        float tuneMul = (0.72f + (float) p.val[D606_SD_TUNE] * (0.65f / 127.0f)) * scalaMul;
         slot->sdFreq1 = 185.0f * tuneMul;
         slot->sdFreq2 = 335.0f * tuneMul;
         slot->sdBodyEnv = 1.0f;
@@ -280,7 +293,7 @@ void drum606NoteOn(int timbre, uint8_t note, uint8_t velocity) {
     case 45: { // Low Tom
         if (muteMask & (1u << D606_PART_LT)) return;
         slot->tomPhase[0] = 0.0f;
-        slot->tomBaseFreq[0] = 75.0f + (float) p.val[D606_LT_TUNE] * (55.0f / 127.0f);
+        slot->tomBaseFreq[0] = (75.0f + (float) p.val[D606_LT_TUNE] * (55.0f / 127.0f)) * scalaMul;
         slot->tomAmpEnv[0] = 1.0f;
         slot->tomAmpMul[0] = envDecayMul(95.0f + (float) p.val[D606_LT_DECAY] * (360.0f / 127.0f));
         slot->tomPitchEnv[0] = 1.0f;
@@ -293,7 +306,7 @@ void drum606NoteOn(int timbre, uint8_t note, uint8_t velocity) {
     case 50: { // High Tom
         if (muteMask & (1u << D606_PART_HT)) return;
         slot->tomPhase[1] = 0.0f;
-        slot->tomBaseFreq[1] = 125.0f + (float) p.val[D606_HT_TUNE] * (95.0f / 127.0f);
+        slot->tomBaseFreq[1] = (125.0f + (float) p.val[D606_HT_TUNE] * (95.0f / 127.0f)) * scalaMul;
         slot->tomAmpEnv[1] = 1.0f;
         slot->tomAmpMul[1] = envDecayMul(85.0f + (float) p.val[D606_HT_DECAY] * (300.0f / 127.0f));
         slot->tomPitchEnv[1] = 1.0f;

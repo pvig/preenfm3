@@ -440,37 +440,61 @@ void Timbre::preenNoteOn(char note, char velocity, bool restored) {
     uint8_t eng = mixerState_->instrumentState_[timbreNumber_].engineType;
     if (unlikely(eng == TIMBRE_ENGINE_909)) {
         if (numberOfVoices_ > 0) {
-            drum909NoteOn(timbreNumber_, (uint8_t) (note & 0x7f), (uint8_t) velocity);
+            uint8_t n7 = (uint8_t) (note & 0x7f);
+            float f = mixerState_->instrumentState_[timbreNumber_].scaleFrequencies[n7];
+            if (f > 0.0f) {
+                drum909NoteOnFreq(timbreNumber_, n7, (uint8_t) velocity, f);
+            }
         }
         return;
     }
     if (unlikely(eng == TIMBRE_ENGINE_303)) {
         if (numberOfVoices_ > 0) {
-            tb303NoteOn(timbreNumber_, (uint8_t) (note & 0x7f), (uint8_t) velocity);
+            uint8_t n7 = (uint8_t) (note & 0x7f);
+            const float *scaleFreqs = mixerState_->instrumentState_[timbreNumber_].scaleFrequencies;
+            if (scaleFreqs[n7] > 0.0f) {
+                tb303NoteOnScale(timbreNumber_, n7, (uint8_t) velocity, scaleFreqs);
+            }
         }
         return;
     }
     if (unlikely(eng == TIMBRE_ENGINE_FMINI)) {
         if (numberOfVoices_ > 0) {
-            fminiNoteOn(timbreNumber_, (uint8_t) (note & 0x7f), (uint8_t) velocity, (uint8_t) numberOfVoices_);
+            uint8_t n7 = (uint8_t) (note & 0x7f);
+            float f = mixerState_->instrumentState_[timbreNumber_].scaleFrequencies[n7];
+            if (f > 0.0f) {
+                fminiNoteOnFreq(timbreNumber_, n7, (uint8_t) velocity, (uint8_t) numberOfVoices_, f);
+            }
         }
         return;
     }
     if (unlikely(eng == TIMBRE_ENGINE_606)) {
         if (numberOfVoices_ > 0) {
-            drum606NoteOn(timbreNumber_, (uint8_t) (note & 0x7f), (uint8_t) velocity);
+            uint8_t n7 = (uint8_t) (note & 0x7f);
+            float f = mixerState_->instrumentState_[timbreNumber_].scaleFrequencies[n7];
+            if (f > 0.0f) {
+                drum606NoteOnFreq(timbreNumber_, n7, (uint8_t) velocity, f);
+            }
         }
         return;
     }
     if (unlikely(eng == TIMBRE_ENGINE_EFM)) {
         if (numberOfVoices_ > 0) {
-            efmNoteOn(timbreNumber_, (uint8_t) (note & 0x7f), (uint8_t) velocity);
+            uint8_t n7 = (uint8_t) (note & 0x7f);
+            float f = mixerState_->instrumentState_[timbreNumber_].scaleFrequencies[n7];
+            if (f > 0.0f) {
+                efmNoteOnFreq(timbreNumber_, n7, (uint8_t) velocity, f);
+            }
         }
         return;
     }
     if (unlikely(eng == TIMBRE_ENGINE_ORG)) {
         if (numberOfVoices_ > 0) {
-            orgNoteOn(timbreNumber_, (uint8_t) (note & 0x7f), (uint8_t) velocity);
+            uint8_t n7 = (uint8_t) (note & 0x7f);
+            float f = mixerState_->instrumentState_[timbreNumber_].scaleFrequencies[n7];
+            if (f > 0.0f) {
+                orgNoteOnFreq(timbreNumber_, n7, (uint8_t) velocity, f);
+            }
         }
         return;
     }

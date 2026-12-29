@@ -240,6 +240,15 @@ void tb303AllNotesOff(int timbre) {
 void tb303NoteOn(int timbre, uint8_t note, uint8_t velocity) {
     Tb303Slot *slot = acquireSlot(timbre);
     if (slot == nullptr) return;
+    slot->engine.setScaleFrequencies(nullptr);
+    slot->engine.noteOn((int)(note & 0x7Fu), (int)(velocity & 0x7Fu), 0.0);
+    slot->active = 1u;
+}
+
+void tb303NoteOnScale(int timbre, uint8_t note, uint8_t velocity, const float *scaleFreqs) {
+    Tb303Slot *slot = acquireSlot(timbre);
+    if (slot == nullptr) return;
+    slot->engine.setScaleFrequencies(scaleFreqs);
     slot->engine.noteOn((int)(note & 0x7Fu), (int)(velocity & 0x7Fu), 0.0);
     slot->active = 1u;
 }

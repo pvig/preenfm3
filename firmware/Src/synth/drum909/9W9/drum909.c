@@ -500,6 +500,57 @@ void drum909_trigger(drum909_t *d, int voice, float vel)
     }
 }
 
+void drum909_trigger_tuned(drum909_t *d, int voice, float vel, float pitch_mul)
+{
+    if (voice < 0 || voice >= DR_NUM)
+        return;
+    if (pitch_mul <= 0.0f || pitch_mul == 1.0f) {
+        drum909_trigger(d, voice, vel);
+        return;
+    }
+    if (pitch_mul < 0.25f) pitch_mul = 0.25f;
+    if (pitch_mul > 4.0f)  pitch_mul = 4.0f;
+
+    switch (voice) {
+    case DR_BD: {
+        drum909_trigger(d, DR_BD, vel);
+        d9_bt_t *b = &d->bt[DR_BD];
+        b->bd_base *= pitch_mul;
+        b->bd_df   *= pitch_mul;
+        d9_env_set(&b->pitch, b->bd_base);
+        break;
+    }
+    case DR_SD: case DR_LT: case DR_MT: case DR_HT: {
+        float saved = d->bt[voice].tune;
+        d->bt[voice].tune = saved * pitch_mul;
+        drum909_trigger(d, voice, vel);
+        d->bt[voice].tune = saved;
+        break;
+    }
+    case DR_RS: {
+        float saved = d->rim.tune;
+        d->rim.tune = saved * pitch_mul;
+        drum909_trigger(d, DR_RS, vel);
+        d->rim.tune = saved;
+        break;
+    }
+    case DR_CP: {
+        drum909_trigger(d, DR_CP, vel);
+        d9_biquad_set(&d->clap.bp, D9_BP, d->clap.tune * pitch_mul, d->clap.res);
+        break;
+    }
+    default: {
+        d9_smp_t *s = &d->smp[voice - DR_CH];
+        float saved = s->pitch;
+        s->pitch = saved * pitch_mul;
+        d9_smp_rate(s);
+        drum909_trigger(d, voice, vel);
+        s->pitch = saved;
+        break;
+    }
+    }
+}
+
 /* ===================================================================== */
 /* Rendering                                                              */
 /* ===================================================================== */

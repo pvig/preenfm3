@@ -57,6 +57,9 @@ void fminiSetParams(struct track* track, const int16_t params[FMINI_P_COUNT]);
 // Start or retrigger a voice.
 void fminiNoteOn(struct track* track, int voice, int note, int velocity);
 
+// Start or retrigger a voice with explicit pitch in 1/16th semitones (0..2047).
+void fminiNoteOnPitch16(struct track* track, int voice, int note, int velocity, int pitch16);
+
 // Enter the release stage.
 void fminiNoteOff(struct track* track, int voice);
 
