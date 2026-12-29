@@ -658,6 +658,9 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
 
         // Send to bus fx, to mix with other timbres
         fxBus->mixAdd(sampleFromTimbre, synthState_->mixerState.instrumentState_[timbre].send, synthState_->mixerState.reverbLevel_);
+        if (eng == TIMBRE_ENGINE_909 && drum909HasRevBlock(timbre)) {
+            fxBus->mixAdd(drum909GetRevBlock(), 1.0f, synthState_->mixerState.reverbLevel_);
+        }
     }
 
     // fxBus - mixing block process

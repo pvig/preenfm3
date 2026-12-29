@@ -1,17 +1,17 @@
 /*
- * SyrinxTimbre.h — Bioacoustic Birdsong & Starling (Sturnus vulgaris) Engine
+ * SyrinxTimbre.h — Bioacoustic & Dual-Formant Creature Laboratory (SYR)
  * for preenfm3-Evo (STM32H7).
  *
- * Bicameral syrinx physical model (independent Syrinx L + Syrinx R membranes)
- * coupled with a stochastic micro-phrase engine:
- *   0: COU — Coucou        (520–700 Hz, 2 pure descending syllables, ~m3)
- *   1: HIB — Hibou         (380–550 Hz, long breathy BP-filtered hoot, slow vibrato)
- *   2: MRL — Merle         (1.2–3.5 kHz, fluid melodic 3–5 syllable whistles)
- *   3: MES — Mésange       (3.2–6.8 kHz, fast AM/FM trills 25–55 Hz)
- *   4: RSG — Rossignol     (1.8–5.5 kHz, crystalline held notes + fast bursts)
- *   5: MOU — Mouette       (1.4–3.2 kHz, wide downward glissando + gritty FM)
- *   6: CRN — Corneille     (600–1.8 kHz, heavy AM/FM 60–85 Hz + raspy noise)
- *   7: STR — Étourneau     (500 Hz–8.5 kHz, full bicameral L whistle + R clicks/rasp)
+ * Bicameral syrinx model (Syrinx L tonal voice + Syrinx R autonomous parasite)
+ * feeding a per-voice parallel DualFormantSvf cavity (50 Hz - 8.5 kHz):
+ *   0: GRW — Frog / Sub Growl / Leviathan (50–240 Hz, ENV_RAMP)
+ *   1: WHL — Whale / Cetacean             (140–650 Hz, ENV_SPINDLE)
+ *   2: VOX — Vocal / Talking Creature     (320–1.4 kHz, ENV_PLOSIVE)
+ *   3: CRW — Crow / Beast Squawk          (600–2.0 kHz, ENV_PLOSIVE)
+ *   4: MRL — Blackbird / Flute Whistle    (1.2–3.6 kHz, ENV_SPINDLE)
+ *   5: GUL — Gull / Siren Glissando       (1.4–4.2 kHz, ENV_RAMP)
+ *   6: INS — Insect / Bat Sonar           (3.2–8.2 kHz, ENV_BALLISTIC)
+ *   7: STR — Starling Bicameral           (520 Hz–8.5 kHz, L whistle + R clicks/rasp)
  */
 #ifndef SYNTH_SYRINX_SYRINXTIMBRE_H_
 #define SYNTH_SYRINX_SYRINXTIMBRE_H_
@@ -23,14 +23,29 @@ static constexpr int SYRINX_NUM_PRESETS = 4;
 static constexpr uint32_t SYRINX_PRESET_MAGIC = 0x53595231u; // "SYR1"
 
 enum SyrinxArchetype {
-    SYRINX_ARCH_COU = 0, // Coucou
-    SYRINX_ARCH_HIB = 1, // Hibou
-    SYRINX_ARCH_MRL = 2, // Merle
-    SYRINX_ARCH_MES = 3, // Mésange / Canari
-    SYRINX_ARCH_RSG = 4, // Rossignol
-    SYRINX_ARCH_MOU = 5, // Mouette
-    SYRINX_ARCH_CRN = 6, // Corneille / Geai
-    SYRINX_ARCH_STR = 7  // Étourneau sansonnet (bicameral)
+    SYRINX_ARCH_GRW = 0, // Frog / Sub Growl
+    SYRINX_ARCH_WHL = 1, // Whale / Cetacean
+    SYRINX_ARCH_VOX = 2, // Vocal / Talking Creature
+    SYRINX_ARCH_CRW = 3, // Crow / Beast Squawk
+    SYRINX_ARCH_MRL = 4, // Blackbird / Flute
+    SYRINX_ARCH_GUL = 5, // Gull / Siren
+    SYRINX_ARCH_INS = 6, // Insect / Bat Sonar
+    SYRINX_ARCH_STR = 7, // Starling Bicameral
+
+    // Legacy aliases
+    SYRINX_ARCH_COU = 0,
+    SYRINX_ARCH_HIB = 1,
+    SYRINX_ARCH_MES = 3,
+    SYRINX_ARCH_RSG = 4,
+    SYRINX_ARCH_MOU = 5,
+    SYRINX_ARCH_CRN = 6
+};
+
+enum SyrinxEnvType {
+    SYRINX_ENV_BALLISTIC = 0, // Crisp attack, fast concave decay (insects, clicks, sonar)
+    SYRINX_ENV_SPINDLE   = 1, // Symmetric fusiform bell (whistles, whale, owl)
+    SYRINX_ENV_RAMP      = 2, // Progressive crescendo + clean cut (frogs, alarm cries)
+    SYRINX_ENV_PLOSIVE   = 3  // Double glottal peak + vocal body (corvids, talking vox)
 };
 
 // Per-voice parameter offsets (0..11)

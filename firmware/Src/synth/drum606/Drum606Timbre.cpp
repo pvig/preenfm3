@@ -88,6 +88,7 @@ struct D606KitSlot {
 
 static D606KitSlot   d606Pool[kMaxDrum606Kits] __attribute__((section(".ram_d2b_cached")));
 static Drum606Params d606Params[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d2b_cached")));
+static uint8_t       d606MuteMask[NUMBER_OF_TIMBRES]; // Bit p=1 -> part muted
 static int8_t        d606TimbreSlot[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d2b_cached")));
 static uint8_t       d606Initialized = 0u; // Zeroed in .bss on boot
 
@@ -193,10 +194,30 @@ void drum606Init() {
 void drum606Reset(int timbre) {
     if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES) return;
     if (!d606Initialized) drum606Init();
+    d606MuteMask[timbre] = 0u;
     D606KitSlot *slot = acquireSlot(timbre);
     if (slot != nullptr) {
         clearSlot(*slot);
     }
+}
+
+bool drum606IsPartEnabled(int timbre, int part) {
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || part < 0 || part >= D606_PART_COUNT) return false;
+    return (d606MuteMask[timbre] & (uint8_t) (1u << part)) == 0u;
+}
+
+void drum606SetPartEnabled(int timbre, int part, bool enabled) {
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || part < 0 || part >= D606_PART_COUNT) return;
+    if (enabled) {
+        d606MuteMask[timbre] &= (uint8_t) ~(1u << part);
+    } else {
+        d606MuteMask[timbre] |= (uint8_t) (1u << part);
+    }
+}
+
+void drum606SetAllPartsEnabled(int timbre) {
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES) return;
+    d606MuteMask[timbre] = 0u;
 }
 
 void drum606NoteOn(int timbre, uint8_t note, uint8_t velocity) {
@@ -209,9 +230,12 @@ void drum606NoteOn(int timbre, uint8_t note, uint8_t velocity) {
     const float velNorm = (float) (velocity & 0x7Fu) * (1.0f / 127.0f);
     const float vGain = (1.0f - accentAmt * 0.65f) + accentAmt * 0.65f * velNorm;
 
+    const uint8_t muteMask = d606MuteMask[timbre];
+
     switch (note & 0x7Fu) {
     case 35:
     case 36: { // Bass Drum
+        if (muteMask & (1u << D606_PART_BD)) return;
         const float clickN = (float) p.val[D606_BD_CLICK] * (1.0f / 127.0f);
         // Keep phase continuous on retrigger while still ringing (avoids a hard step)
         if (slot->bdAmpEnv < 0.02f) {
@@ -237,6 +261,7 @@ void drum606NoteOn(int timbre, uint8_t note, uint8_t velocity) {
     case 38:
     case 39:
     case 40: { // Snare Drum (also maps GM 39 clap to snappy snare on 606)
+        if (muteMask & (1u << D606_PART_SD)) return;
         slot->sdPhase1 = 0.0f;
         slot->sdPhase2 = 0.0f;
         float tuneMul = 0.72f + (float) p.val[D606_SD_TUNE] * (0.65f / 127.0f);
@@ -253,6 +278,7 @@ void drum606NoteOn(int timbre, uint8_t note, uint8_t velocity) {
     case 41:
     case 43:
     case 45: { // Low Tom
+        if (muteMask & (1u << D606_PART_LT)) return;
         slot->tomPhase[0] = 0.0f;
         slot->tomBaseFreq[0] = 75.0f + (float) p.val[D606_LT_TUNE] * (55.0f / 127.0f);
         slot->tomAmpEnv[0] = 1.0f;
@@ -265,6 +291,7 @@ void drum606NoteOn(int timbre, uint8_t note, uint8_t velocity) {
     case 47:
     case 48:
     case 50: { // High Tom
+        if (muteMask & (1u << D606_PART_HT)) return;
         slot->tomPhase[1] = 0.0f;
         slot->tomBaseFreq[1] = 125.0f + (float) p.val[D606_HT_TUNE] * (95.0f / 127.0f);
         slot->tomAmpEnv[1] = 1.0f;
@@ -276,6 +303,7 @@ void drum606NoteOn(int timbre, uint8_t note, uint8_t velocity) {
     }
     case 42:
     case 44: { // Closed Hi-Hat (chokes Open Hat with 3 ms fade)
+        if (muteMask & (1u << D606_PART_CH)) return;
         slot->chEnv = 1.0f;
         slot->chMul = envDecayMul(25.0f + (float) p.val[D606_CH_DECAY] * (110.0f / 127.0f));
         slot->chGain = ((float) p.val[D606_CH_LEVEL] * (1.0f / 127.0f)) * vGain * 0.72f;
@@ -285,6 +313,7 @@ void drum606NoteOn(int timbre, uint8_t note, uint8_t velocity) {
         break;
     }
     case 46: { // Open Hi-Hat (chokes Closed Hat with 3 ms fade)
+        if (muteMask & (1u << D606_PART_OH)) return;
         slot->ohEnv = 1.0f;
         slot->ohMul = envDecayMul(120.0f + (float) p.val[D606_OH_DECAY] * (680.0f / 127.0f));
         slot->ohGain = ((float) p.val[D606_OH_LEVEL] * (1.0f / 127.0f)) * vGain * 0.76f;
@@ -297,6 +326,7 @@ void drum606NoteOn(int timbre, uint8_t note, uint8_t velocity) {
     case 51:
     case 57:
     case 59: { // Cymbal (dual-slope metallic shimmer)
+        if (muteMask & (1u << D606_PART_CY)) return;
         slot->cyFastEnv = 1.0f;
         slot->cyFastMul = envDecayMul(110.0f);
         slot->cySlowEnv = 1.0f;

@@ -108,9 +108,18 @@ float FxBus::diffuserBuffer2[diffuserBufferLen2] __attribute__((section(".ram_d2
 float FxBus::diffuserBuffer3[diffuserBufferLen3] __attribute__((section(".ram_d2b_cached")));
 float FxBus::diffuserBuffer4[diffuserBufferLen4] __attribute__((section(".ram_d2b_cached")));
 
+static float fxPresetFadeGain = 1.0f;
+static uint8_t fxPresetFadeState = 0u; // 0=idle, 1=fadeOut, 2..4=clearBuffers, 5=fadeIn
+static float fxPrevOutL = 0.0f;
+static float fxPrevOutR = 0.0f;
+
 FxBus::FxBus() {}
 
 void FxBus::init() {
+    fxPresetFadeGain  = 1.0f;
+    fxPresetFadeState = 0u;
+    fxPrevOutL        = 0.0f;
+    fxPrevOutR        = 0.0f;
 
     for (int s = 0; s < predelayBufferSize; s++) {
         predelayBuffer[s] = 0;
@@ -174,11 +183,6 @@ void FxBus::setDefaultValue() {
     masterfxConfig[GLOBALFX_NOTCHSPREAD] = GLOBALFX_NOTCHSPREAD_DEFAULT;
     masterfxConfig[GLOBALFX_LOOPHP] = GLOBALFX_LOOPHP_DEFAULT;
 }
-
-static float fxPresetFadeGain __attribute__((section(".ram_d3"))) = 1.0f;
-static uint8_t fxPresetFadeState __attribute__((section(".ram_d3"))) = 0u; // 0=idle, 1=fadeOut, 2..4=clearBuffers, 5=fadeIn
-static float fxPrevOutL __attribute__((section(".ram_d3"))) = 0.0f;
-static float fxPrevOutR __attribute__((section(".ram_d3"))) = 0.0f;
 
 /**
  * init before timbres summing

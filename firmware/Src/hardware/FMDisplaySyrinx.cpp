@@ -20,7 +20,7 @@ static const char *const kGlobalParamLabels[8] = {
 
 static const char *const kModeNames[2] = { "Kit", "Harm" };
 static const char *const kPresetNames[SYRINX_NUM_PRESETS] = {
-    "Woods", "Night", "Choir", "Starl"
+    "Lab", "Abyss", "Choir", "Starl"
 };
 
 struct SyrinxPageDef {
@@ -49,60 +49,60 @@ static constexpr int syrVp(int arch, int vp) {
       (int16_t)syrVp(a, SYRINX_VP_FM_DEPTH), (int16_t)syrVp(a, SYRINX_VP_DECAY), \
       (int16_t)syrVp(a, SYRINX_VP_PAN),      (int16_t)syrVp(a, SYRINX_VP_LEVEL) }
 
-static const SyrinxPageDef kPagesCouHib[4] = {
-    { "COU Phrase", SYR_PHRASE_PARAMS(SYRINX_ARCH_COU), 36 },
-    { "COU Tone",   SYR_TONE_PARAMS(SYRINX_ARCH_COU),   36 },
-    { "HIB Phrase", SYR_PHRASE_PARAMS(SYRINX_ARCH_HIB), 38 },
-    { "HIB Tone",   SYR_TONE_PARAMS(SYRINX_ARCH_HIB),   38 }
+static const SyrinxPageDef kPagesSubWhl[4] = {
+    { "GRW Cavity",  SYR_PHRASE_PARAMS(SYRINX_ARCH_GRW), 36 },
+    { "GRW Tone",    SYR_TONE_PARAMS(SYRINX_ARCH_GRW),   36 },
+    { "WHL Cavity",  SYR_PHRASE_PARAMS(SYRINX_ARCH_WHL), 37 },
+    { "WHL Tone",    SYR_TONE_PARAMS(SYRINX_ARCH_WHL),   37 }
+};
+static const SyrinxPageDef kPagesVoxCrw[4] = {
+    { "VOX Cavity",  SYR_PHRASE_PARAMS(SYRINX_ARCH_VOX), 38 },
+    { "VOX Tone",    SYR_TONE_PARAMS(SYRINX_ARCH_VOX),   38 },
+    { "CRW Cavity",  SYR_PHRASE_PARAMS(SYRINX_ARCH_CRW), 39 },
+    { "CRW Tone",    SYR_TONE_PARAMS(SYRINX_ARCH_CRW),   39 }
 };
 static const SyrinxPageDef kPagesMrl[2] = {
-    { "MRL Phrase", SYR_PHRASE_PARAMS(SYRINX_ARCH_MRL), 40 },
-    { "MRL Tone",   SYR_TONE_PARAMS(SYRINX_ARCH_MRL),   40 }
+    { "MRL Cavity",  SYR_PHRASE_PARAMS(SYRINX_ARCH_MRL), 40 },
+    { "MRL Tone",    SYR_TONE_PARAMS(SYRINX_ARCH_MRL),   40 }
 };
-static const SyrinxPageDef kPagesMes[2] = {
-    { "MES Phrase", SYR_PHRASE_PARAMS(SYRINX_ARCH_MES), 42 },
-    { "MES Tone",   SYR_TONE_PARAMS(SYRINX_ARCH_MES),   42 }
+static const SyrinxPageDef kPagesGul[2] = {
+    { "GUL Cavity",  SYR_PHRASE_PARAMS(SYRINX_ARCH_GUL), 41 },
+    { "GUL Tone",    SYR_TONE_PARAMS(SYRINX_ARCH_GUL),   41 }
 };
-static const SyrinxPageDef kPagesRsg[2] = {
-    { "RSG Phrase", SYR_PHRASE_PARAMS(SYRINX_ARCH_RSG), 44 },
-    { "RSG Tone",   SYR_TONE_PARAMS(SYRINX_ARCH_RSG),   44 }
-};
-static const SyrinxPageDef kPagesMouCrn[4] = {
-    { "MOU Phrase", SYR_PHRASE_PARAMS(SYRINX_ARCH_MOU), 46 },
-    { "MOU Tone",   SYR_TONE_PARAMS(SYRINX_ARCH_MOU),   46 },
-    { "CRN Phrase", SYR_PHRASE_PARAMS(SYRINX_ARCH_CRN), 48 },
-    { "CRN Tone",   SYR_TONE_PARAMS(SYRINX_ARCH_CRN),   48 }
+static const SyrinxPageDef kPagesIns[2] = {
+    { "INS Sonar",   SYR_PHRASE_PARAMS(SYRINX_ARCH_INS), 42 },
+    { "INS Tone",    SYR_TONE_PARAMS(SYRINX_ARCH_INS),   42 }
 };
 static const SyrinxPageDef kPagesStr[2] = {
-    { "STR Bicameral", SYR_PHRASE_PARAMS(SYRINX_ARCH_STR), 50 },
-    { "STR Tone/Mix",  SYR_TONE_PARAMS(SYRINX_ARCH_STR),   50 }
+    { "STR Bicameral", SYR_PHRASE_PARAMS(SYRINX_ARCH_STR), 43 },
+    { "STR Tone/Mix",  SYR_TONE_PARAMS(SYRINX_ARCH_STR),   43 }
 };
 
 static const SyrinxPageDef kPageGlobal = {
     "Syrinx Global & Mode",
     { SYRINX_GP_PITCH, SYRINX_GP_WIDTH, SYRINX_GP_SLEW,
       SYRINX_GP_HARMONIC, SYRINX_GP_ARCH_SEL, SYRINX_GP_KIT_LEVEL },
-    50
+    43
 };
 
 static const SyrinxPageDef kPageKit = {
     "Syrinx Kit & Drive",
     { SYRINX_GP_DRIVE, SYRINX_GP_PRESET_ID, SYRINX_GP_PITCH,
       SYRINX_GP_WIDTH, SYRINX_GP_HARMONIC, SYRINX_GP_KIT_LEVEL },
-    50
+    43
 };
 
 static const SyrinxBtnDef kBirdsBtns[6] = {
-    { "Cu/Hi", 4, kPagesCouHib },
-    { "Merle", 2, kPagesMrl    },
-    { "Mesng", 2, kPagesMes    },
-    { "Ross",  2, kPagesRsg    },
-    { "Mo/Cr", 4, kPagesMouCrn },
-    { "Etour", 2, kPagesStr    }
+    { "Grw/Wh", 4, kPagesSubWhl },
+    { "Vox/Cr", 4, kPagesVoxCrw },
+    { "Merle",  2, kPagesMrl    },
+    { "Gull",   2, kPagesGul    },
+    { "Insect", 2, kPagesIns    },
+    { "Starl",  2, kPagesStr    }
 };
 
 static const char *const kRootLabels[6] = {
-    "Birds", "Glob", "Kit", "Arp/FX", "", ""
+    "Voices", "Glob", "Kit", "Arp/FX", "", ""
 };
 
 static uint8_t syrCurBtn __attribute__((section(".ram_d3"))) = 0u;
@@ -356,7 +356,7 @@ void syrinxEditorRefresh(FirmwareTftDisplay *tft, SynthState *synthState, int ti
                 drawSyrButton(tft, kBirdsBtns[btn].label, (uint8_t) btn,
                               numPages, isSelected ? (uint8_t) (curSub + 1u) : 0u, true);
             } else {
-                const char *lbl = (btn == 0) ? "Birds" : ((btn == 1) ? "Glob" : ((btn == 2) ? "Kit" : ""));
+                const char *lbl = (btn == 0) ? "Voices" : ((btn == 1) ? "Glob" : ((btn == 2) ? "Kit" : ""));
                 bool active = (btn == mainPage);
                 drawSyrButton(tft, lbl, (uint8_t) btn, (btn <= 2) ? 1u : 0u, active ? 1u : 0u, btn <= 2);
             }
@@ -465,7 +465,7 @@ void syrinxEditorButtonLong(SynthState *synthState, int timbre, int button) {
             syrinxNoteOn(timbre, note, 115u);
         }
     } else if (mainPage == 1 || mainPage == 2) {
-        static const uint8_t kAudNotes[3] = { 36, 40, 50 };
+        static const uint8_t kAudNotes[3] = { 36, 38, 43 };
         int idx = button - BUTTON_PFM3_1;
         if (idx >= 0 && idx < 3) {
             syrinxNoteOn(timbre, kAudNotes[idx], 115u);

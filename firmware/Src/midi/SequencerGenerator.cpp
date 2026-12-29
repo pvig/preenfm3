@@ -898,17 +898,17 @@ static void generateSyrinxTrack(Sequencer *seq, uint8_t track, uint8_t density, 
     clearTrackSteps(seq, track);
 
     static const uint8_t kSpeciesPool[12] = {
-        38u, 38u, // MRL (Merle)
-        40u, 40u, // RSG (Rossignol)
-        39u, 39u, // MES (Mésange)
-        43u, 43u, // STR (Étourneau bicaméral)
-        36u,      // COU (Coucou, 2-note motif)
-        37u,      // HIB (Hibou, solitary)
-        41u,      // MOU (Mouette)
-        42u       // CRN (Corneille)
+        38u, 38u, // VOX (Talking Creature)
+        40u, 40u, // MRL (Blackbird / Flute)
+        42u, 42u, // INS (Insect / Bat Sonar)
+        43u, 43u, // STR (Starling Bicameral)
+        36u,      // GRW (Frog / Sub Growl)
+        37u,      // WHL (Whale / Cetacean)
+        41u,      // GUL (Gull / Siren)
+        39u       // CRW (Crow / Beast)
     };
     static const uint8_t kAnswerSpecies[8] = {
-        37u, 36u, 40u, 43u, 38u, 42u, 41u, 39u
+        38u, 36u, 43u, 41u, 38u, 39u, 43u, 42u
     };
 
     uint8_t st = (uint8_t) seqGenRandRange(steps < 4u ? steps : 2u);
@@ -923,9 +923,9 @@ static void generateSyrinxTrack(Sequencer *seq, uint8_t track, uint8_t density, 
 
         uint8_t burstLen;
         if (lead == 36u) {
-            burstLen = 2u; // Cuckoo is ALWAYS a 2-note motif!
+            burstLen = 2u; // Frog double-croak pair
         } else if (lead == 37u || lead == 41u) {
-            burstLen = 1u; // Owl / Gull solitary call
+            burstLen = 1u; // Whale / Gull solitary call
         } else {
             uint8_t maxCalls = (density >= 70u) ? 4u : ((density >= 40u) ? 3u : 2u);
             burstLen = (uint8_t) (2u + seqGenRandRange(maxCalls));
@@ -935,22 +935,22 @@ static void generateSyrinxTrack(Sequencer *seq, uint8_t track, uint8_t density, 
             uint8_t note = lead;
             uint8_t vel;
             if (lead == 36u) {
-                vel = (c == 0u) ? (uint8_t) (102u + seqGenRandRange(20u))
-                                : (uint8_t) (84u + seqGenRandRange(20u));
+                vel = (c == 0u) ? (uint8_t) (104u + seqGenRandRange(20u))
+                                : (uint8_t) (76u + seqGenRandRange(22u));
             } else if (c == 0u) {
-                vel = (uint8_t) (96u + seqGenRandRange(26u));
+                vel = (uint8_t) (96u + seqGenRandRange(28u));
             } else if (spice >= 35u && c == (uint8_t) (burstLen - 1u) && seqGenRandRange(100u) < (uint32_t) (45u + spice / 3u)) {
                 note = kAnswerSpecies[(lead - 36u) & 7u];
-                vel = (uint8_t) (60u + seqGenRandRange(32u));
+                vel = (uint8_t) (48u + seqGenRandRange(36u)); // Soft distant reply (closed cavity!)
             } else {
-                vel = (uint8_t) (74u + seqGenRandRange(36u));
+                vel = (uint8_t) (68u + seqGenRandRange(42u));
             }
 
             uint16_t micro = (spice >= 20u) ? (uint16_t) seqGenRandRange(3u) : 0u;
             uint16_t startSub = (uint16_t) st * 4u + micro;
             if (startSub >= limitSub) break;
 
-            if ((note == 43u || note == 39u) && spice >= 45u && seqGenRandRange(100u) < (uint32_t) (32u + spice / 3u)) {
+            if ((note == 43u || note == 42u) && spice >= 45u && seqGenRandRange(100u) < (uint32_t) (32u + spice / 3u)) {
                 writeRatchetEvent(buf, (uint16_t) st * 4u, limitSub, vel, note);
             } else {
                 uint16_t gate = (note == 36u || note == 37u || note == 41u) ? 3u : 2u;
@@ -959,8 +959,8 @@ static void generateSyrinxTrack(Sequencer *seq, uint8_t track, uint8_t density, 
 
             uint8_t innerGap;
             if (lead == 36u) {
-                innerGap = 2u; // Tight musical "cuc-koo" spacing
-            } else if (note == 43u || note == 39u) {
+                innerGap = 2u;
+            } else if (note == 43u || note == 42u) {
                 innerGap = (uint8_t) (1u + seqGenRandRange(2u));
             } else {
                 innerGap = (uint8_t) (1u + seqGenRandRange(3u));

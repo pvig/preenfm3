@@ -23,6 +23,7 @@ struct Drum909KitSlot {
     drum909_t kit;
     float     ringL[kResampleRing];
     float     ringR[kResampleRing];
+    float     ringRev[kResampleRing];
     uint32_t  ringHead;
     uint32_t  ringTail;
     float     phase;
@@ -31,6 +32,9 @@ struct Drum909KitSlot {
 
 static Drum909KitSlot drum909Pool[kMaxDrum909Kits] __attribute__((section(".ram_d2")));
 static Drum909Params  drum909Params[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d2")));
+static float          drum909RevStereo[BLOCK_SIZE * 2] __attribute__((section(".ram_d2")));
+static uint8_t        drum909RevActive[NUMBER_OF_TIMBRES];
+static uint16_t       drum909MuteMask[NUMBER_OF_TIMBRES]; // Bit d=1 -> drum muted
 static uint8_t        drum909ParamsInit[NUMBER_OF_TIMBRES]; // Zeroed in .bss on boot
 
 // Standard GM drum map (matches preenfm3 V2 Drum909Engine)
@@ -121,10 +125,25 @@ void drum909Reset(int timbre) {
     if (!drum909ParamsInit[timbre]) {
         initParamDefaults(timbre);
     }
+    drum909MuteMask[timbre] = 0u;
     Drum909KitSlot *slot = acquireKitForTimbre(timbre);
     drum909_init(&slot->kit);
     drum909ApplyParams(timbre);
     resetResampler(*slot);
+}
+
+bool drum909IsPartEnabled(int timbre, int drum) {
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || drum < 0 || drum >= DR_NUM) return false;
+    return (drum909MuteMask[timbre] & (uint16_t) (1u << drum)) == 0u;
+}
+
+void drum909SetPartEnabled(int timbre, int drum, bool enabled) {
+    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || drum < 0 || drum >= DR_NUM) return;
+    if (enabled) {
+        drum909MuteMask[timbre] &= (uint16_t) ~(1u << drum);
+    } else {
+        drum909MuteMask[timbre] |= (uint16_t) (1u << drum);
+    }
 }
 
 void drum909InitAll() {
@@ -141,6 +160,7 @@ void drum909NoteOn(int timbre, uint8_t note, uint8_t velocity) {
     if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || velocity == 0u) return;
     const int drum = gmNoteToDrum((int) (note & 0x7Fu));
     if (drum < 0) return;
+    if ((drum909MuteMask[timbre] & (uint16_t) (1u << drum)) != 0u) return;
     Drum909KitSlot *slot = findKitForTimbre(timbre);
     if (slot == nullptr) {
         drum909Reset(timbre);
@@ -156,10 +176,19 @@ uint8_t drum909RenderBlock(int timbre, float *outStereo, float gain) {
         memset(outStereo, 0, BLOCK_SIZE * 2 * sizeof(float));
         return 0u;
     }
+    drum909RevActive[timbre] = 0u;
     Drum909KitSlot *slot = findKitForTimbre(timbre);
     if (slot == nullptr || drum909_active(&slot->kit) == 0) {
         memset(outStereo, 0, BLOCK_SIZE * 2 * sizeof(float));
         return 0u;
+    }
+
+    bool anyRev = false;
+    for (int v = 0; v < DR_NUM; v++) {
+        if (slot->kit.send_rev[v] > 0.0f) {
+            anyRev = true;
+            break;
+        }
     }
 
     const float step = 44100.0f / (float) PREENFM_FREQUENCY;
@@ -169,27 +198,53 @@ uint8_t drum909RenderBlock(int timbre, float *outStereo, float gain) {
         if (need > 64) need = 64;
         float tmpL[64];
         float tmpR[64];
+        float tmpRev[64];
         memset(tmpL, 0, (size_t) need * sizeof(float));
         memset(tmpR, 0, (size_t) need * sizeof(float));
-        drum909_render_st(&slot->kit, tmpL, tmpR, nullptr, nullptr, need);
+        if (anyRev) {
+            memset(tmpRev, 0, (size_t) need * sizeof(float));
+        }
+        drum909_render_st(&slot->kit, tmpL, tmpR, anyRev ? tmpRev : nullptr, nullptr, need);
         for (int i = 0; i < need; i++) {
-            slot->ringL[slot->ringHead & kResampleMask] = tmpL[i];
-            slot->ringR[slot->ringHead & kResampleMask] = tmpR[i];
+            uint32_t idx = slot->ringHead & kResampleMask;
+            slot->ringL[idx]   = tmpL[i];
+            slot->ringR[idx]   = tmpR[i];
+            slot->ringRev[idx] = anyRev ? tmpRev[i] : 0.0f;
             slot->ringHead++;
         }
     }
 
     float *out = outStereo;
-    for (int o = 0; o < BLOCK_SIZE; o++) {
-        const float p = slot->phase + (float) o * step;
-        const uint32_t i = (uint32_t) p;
-        const float f = p - (float) i;
-        const float l0 = slot->ringL[(slot->ringTail + i) & kResampleMask];
-        const float l1 = slot->ringL[(slot->ringTail + i + 1u) & kResampleMask];
-        const float r0 = slot->ringR[(slot->ringTail + i) & kResampleMask];
-        const float r1 = slot->ringR[(slot->ringTail + i + 1u) & kResampleMask];
-        *out++ = (l0 + (l1 - l0) * f) * gain;
-        *out++ = (r0 + (r1 - r0) * f) * gain;
+    float *revOut = drum909RevStereo;
+    if (anyRev) {
+        drum909RevActive[timbre] = 1u;
+        for (int o = 0; o < BLOCK_SIZE; o++) {
+            const float p = slot->phase + (float) o * step;
+            const uint32_t i = (uint32_t) p;
+            const float f = p - (float) i;
+            const uint32_t i0 = (slot->ringTail + i) & kResampleMask;
+            const uint32_t i1 = (slot->ringTail + i + 1u) & kResampleMask;
+            const float l0 = slot->ringL[i0],   l1 = slot->ringL[i1];
+            const float r0 = slot->ringR[i0],   r1 = slot->ringR[i1];
+            const float v0 = slot->ringRev[i0], v1 = slot->ringRev[i1];
+            *out++ = (l0 + (l1 - l0) * f) * gain;
+            *out++ = (r0 + (r1 - r0) * f) * gain;
+            float rv = (v0 + (v1 - v0) * f) * gain;
+            *revOut++ = rv;
+            *revOut++ = rv;
+        }
+    } else {
+        for (int o = 0; o < BLOCK_SIZE; o++) {
+            const float p = slot->phase + (float) o * step;
+            const uint32_t i = (uint32_t) p;
+            const float f = p - (float) i;
+            const uint32_t i0 = (slot->ringTail + i) & kResampleMask;
+            const uint32_t i1 = (slot->ringTail + i + 1u) & kResampleMask;
+            const float l0 = slot->ringL[i0], l1 = slot->ringL[i1];
+            const float r0 = slot->ringR[i0], r1 = slot->ringR[i1];
+            *out++ = (l0 + (l1 - l0) * f) * gain;
+            *out++ = (r0 + (r1 - r0) * f) * gain;
+        }
     }
 
     const float advance = slot->phase + (float) BLOCK_SIZE * step;
@@ -198,6 +253,14 @@ uint8_t drum909RenderBlock(int timbre, float *outStereo, float gain) {
     slot->ringTail += whole;
 
     return 1u;
+}
+
+bool drum909HasRevBlock(int timbre) {
+    return (timbre >= 0 && timbre < NUMBER_OF_TIMBRES && drum909RevActive[timbre] != 0u);
+}
+
+float* drum909GetRevBlock() {
+    return drum909RevStereo;
 }
 
 Drum909Params* drum909GetParams(int timbre) {

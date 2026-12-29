@@ -1,11 +1,17 @@
 /*
- * SyrinxTimbre.cpp — Bioacoustic Birdsong & Starling (Sturnus vulgaris) Engine
+ * SyrinxTimbre.cpp — Bioacoustic & Dual-Formant Creature Laboratory (SYR)
  * for preenfm3-Evo (STM32H7).
  *
  * Internal sample rate: kSynthSr = 23958.0f (2x upsampling to 47916 Hz).
- * Strict anti-aliasing clamp: all whistle & bandpass frequencies <= 9500 Hz.
- * Memory: syrinxPool[kMaxSyrinxKits] & syrinxParams[NUMBER_OF_TIMBRES] placed
- * in .ram_d2b_cached (0 bytes DTCMRAM, zero malloc/new, zero I/O).
+ * Living pitch range: 50 Hz .. 8500 Hz (formants clamped in [60, 8800] Hz).
+ * Architecture:
+ *   - Bicameral Syrinx (Syrinx L tonal + Syrinx R autonomous FM / r^3 clicks / breath)
+ *   - Per-voice parallel DualFormantSvf (4 vowel stations morphed by UserCC4 Throat)
+ *   - 4 biomechanical SpeciesEnv profiles (BALLISTIC, SPINDLE, RAMP, PLOSIVE)
+ *     with sub-glottal pitch (+0.03*env) and throat (+0.15*env) coupling
+ *   - Per-voice free-running DriftingFadedLfo + global physical velocity gesture
+ * Memory: syrinxPool[2] & syrinxParams[NUMBER_OF_TIMBRES] in .ram_d2b_cached
+ * (0 bytes DTCMRAM, zero malloc/new, zero I/O).
  */
 #include "SyrinxTimbre.h"
 #include "Common.h"
@@ -17,8 +23,11 @@ static constexpr float kSynthSr       = 23958.0f;
 static constexpr float kInvSynthSr    = 1.0f / kSynthSr;
 static constexpr int   kBlockSize     = 32;
 static constexpr int   kHalfBlock     = 16;
+static constexpr float kMaxWhistleHz  = 8500.0f;
 static constexpr float kMaxFreqHz     = 9500.0f;
-static constexpr float kMinFreqHz     = 50.0f;   // Full living spectrum: 50 Hz .. 8.5 kHz
+static constexpr float kMinFreqHz     = 50.0f;
+static constexpr float kMinFormantHz  = 60.0f;
+static constexpr float kMaxFormantHz  = 8800.0f;
 static constexpr int   kMaxSyrinxKits = 2;
 
 extern float sinTable[]; // 2048-entry sine LUT in DTCMRAM
@@ -64,93 +73,133 @@ static inline float nextRand01(uint32_t &s) {
     return (float)(s >> 8) * (1.0f / 16777216.0f);
 }
 
+// 4 biomechanical amplitude signatures over normalized phase t in [0..1]
+static inline float evalSpeciesEnv(uint8_t envType, float t) {
+    switch (envType & 3u) {
+    case SYRINX_ENV_BALLISTIC: {
+        // Crisp attack, fast concave cubic decay (insects, clicks, sonars, plucks)
+        float att = (t < 0.03f) ? (t * 33.3333f) : 1.0f;
+        float om  = 1.0f - t;
+        return att * om * om * om;
+    }
+    case SYRINX_ENV_SPINDLE: {
+        // Symmetric fusiform bell (whistles, owl, whale, short pads)
+        float s = fastSin01(t * 0.5f);
+        return s * s;
+    }
+    case SYRINX_ENV_RAMP: {
+        // Progressive crescendo then clean cut (frogs, alarm cries)
+        if (t < 0.88f) {
+            float u = t * (1.0f / 0.88f);
+            return u * (0.25f + 0.75f * u);
+        }
+        return (1.0f - t) * (1.0f / 0.12f);
+    }
+    default: { // SYRINX_ENV_PLOSIVE
+        // Double glottal peak + vocal body (corvids, talking creatures, snaps)
+        if (t < 0.11f) {
+            return fastSin01(t * (0.5f / 0.11f));
+        }
+        if (t < 0.24f) {
+            return 0.35f + 0.65f * fastSin01((t - 0.11f) * (0.5f / 0.13f));
+        }
+        float u = (1.0f - t) * (1.0f / 0.76f);
+        return 0.78f * u * u;
+    }
+    }
+}
+
 static const char* const kArchNames[SYRINX_NUM_VOICES] = {
     "GRW", "WHL", "VOX", "CRW", "MRL", "GUL", "INS", "STR"
 };
 
 static const uint8_t kArchDefaultNotes[SYRINX_NUM_VOICES] = {
-    36, 38, 40, 42, 44, 46, 48, 50
+    36, 37, 38, 39, 40, 41, 42, 43
 };
 
 struct SyrinxArchTemplate {
-    float baseHz;
-    float maxHz;
-    float sylMs;
-    float gapMs;
-    float trillHz;
-    float fmRatio;
-    float fmDepth;
-    float breath;
-    float rough;
-    uint8_t minSyl;
-    uint8_t maxSyl;
-    uint8_t contourMode; // 0=desc, 1=bell, 2=melodic, 3=wide gliss, 4=starling S&H
+    float   baseHz;
+    float   maxHz;
+    float   sylMs;
+    float   cavQDef;     // Default CavQ (0..127)
+    float   trillHz;
+    float   fmRatio;
+    float   fmDepth;
+    float   breath;
+    float   rough;
+    uint8_t throatDef;   // Default Throat vowel position (0..127)
+    uint8_t envType;     // SyrinxEnvType (0..3)
+    uint8_t contourMode; // 0=desc, 1=bell/arch, 2=melodic, 3=wide gliss, 4=starling S&H
     uint8_t bicameral;
 };
 
 static const SyrinxArchTemplate kArchTemplates[SYRINX_NUM_VOICES] = {
-    // 0: GRW — Frog / Sub Growl / Leviathan (50–240 Hz): pulsing vocal sac, deep throat
-    {   88.0f,  240.0f, 185.0f,  85.0f, 16.0f, 1.50f, 0.58f, 0.32f, 0.62f, 1, 1, 1, 0 },
-    // 1: WHL — Whale / Cetacean (140–650 Hz): long breathy underwater glissando
-    {  240.0f,  650.0f, 360.0f, 120.0f,  4.8f, 1.14f, 0.14f, 0.48f, 0.18f, 1, 1, 3, 0 },
-    // 2: VOX — Vocal / Ape / Talking Creature (320–1.4 kHz): articulated nasal/cavity vowel
-    {  520.0f, 1400.0f, 150.0f,  55.0f,  7.5f, 1.28f, 0.32f, 0.24f, 0.52f, 1, 1, 2, 0 },
-    // 3: CRW — Crow / Beast Squawk (600–2.0 kHz): harsh 72 Hz AM/FM rasp + gritty breath
-    {  980.0f, 2000.0f, 165.0f,  55.0f, 72.0f, 2.27f, 0.88f, 0.65f, 0.86f, 1, 1, 3, 0 },
-    // 4: MRL — Blackbird / Flute (1.2–3.6 kHz): pure crystalline melodic whistle
-    { 1950.0f, 3600.0f, 115.0f,  42.0f,  7.5f, 1.41f, 0.08f, 0.05f, 0.05f, 1, 1, 2, 0 },
-    // 5: GUL — Gull / Siren (1.4–4.2 kHz): wide downward glissando + moderate FM bite
-    { 2650.0f, 4200.0f, 210.0f,  65.0f, 12.0f, 1.85f, 0.42f, 0.18f, 0.35f, 1, 1, 3, 0 },
-    // 6: INS — Insect / Bat Sonar (3.2–8.2 kHz): hyper-fast trill / sharp chirp
-    { 4900.0f, 8200.0f,  52.0f,  24.0f, 58.0f, 1.93f, 0.28f, 0.06f, 0.44f, 1, 1, 0, 0 },
-    // 7: STR — Starling Bicameral (520 Hz–8.5 kHz): L whistle + R clicks/rasp/async
-    { 2400.0f, 8500.0f,  68.0f,  22.0f, 48.0f, 2.13f, 0.55f, 0.22f, 0.90f, 1, 1, 4, 1 }
+    // 0: GRW — Frog / Sub Growl / Leviathan (50–240 Hz): ENV_RAMP, Deep Throat
+    {   88.0f,  240.0f, 195.0f, 82.0f, 16.0f, 1.50f, 0.58f, 0.32f, 0.64f,  14, SYRINX_ENV_RAMP,      1, 0 },
+    // 1: WHL — Whale / Cetacean (140–650 Hz): ENV_SPINDLE, Cavernous
+    {  240.0f,  650.0f, 360.0f, 74.0f,  4.8f, 1.14f, 0.14f, 0.48f, 0.18f,  42, SYRINX_ENV_SPINDLE,   3, 0 },
+    // 2: VOX — Vocal / Talking Creature (320–1.4 kHz): ENV_PLOSIVE, Nasal
+    {  520.0f, 1400.0f, 155.0f, 92.0f,  7.5f, 1.28f, 0.34f, 0.24f, 0.54f,  84, SYRINX_ENV_PLOSIVE,   2, 0 },
+    // 3: CRW — Crow / Beast Squawk (600–2.0 kHz): ENV_PLOSIVE, Nasal/Cavern
+    {  980.0f, 2000.0f, 165.0f, 86.0f, 72.0f, 2.27f, 0.88f, 0.65f, 0.86f,  72, SYRINX_ENV_PLOSIVE,   3, 1 },
+    // 4: MRL — Blackbird / Flute (1.2–3.6 kHz): ENV_SPINDLE, pure crystalline whistle
+    { 1950.0f, 3600.0f, 115.0f, 48.0f,  7.5f, 1.41f, 0.08f, 0.04f, 0.04f,  92, SYRINX_ENV_SPINDLE,   2, 0 },
+    // 5: GUL — Gull / Siren (1.4–4.2 kHz): ENV_RAMP, High Cry downward glissando
+    { 2650.0f, 4200.0f, 215.0f, 70.0f, 12.0f, 1.85f, 0.42f, 0.18f, 0.36f, 110, SYRINX_ENV_RAMP,      3, 0 },
+    // 6: INS — Insect / Bat Sonar (3.2–8.5 kHz): ENV_BALLISTIC, r^3 clicks & chirp
+    { 4900.0f, 8500.0f,  54.0f, 90.0f, 58.0f, 1.93f, 0.28f, 0.08f, 0.48f, 120, SYRINX_ENV_BALLISTIC, 0, 1 },
+    // 7: STR — Starling Bicameral (500 Hz–8.5 kHz): full L whistle + R clicks/rasp/breath
+    { 2400.0f, 8500.0f,  72.0f, 96.0f, 48.0f, 2.13f, 0.56f, 0.24f, 0.90f,  96, SYRINX_ENV_BALLISTIC, 4, 1 }
 };
 
 struct SyrinxVoiceState {
     uint8_t active;
     uint8_t arch;
-    uint8_t inGap;
-    uint8_t rMode;        // 0=FM/AM rasp, 1=click train, 2=async whistle (STR)
+    uint8_t envType;        // SyrinxEnvType (0..3)
+    uint8_t rMode;          // 0=FM/AM ring-mod, 1=r^3 exp click train, 2=filtered breath + async whistle
 
-    uint8_t sylIdx;
-    uint8_t sylTotal;
-    uint8_t lastNote;
-    uint8_t harmonic;
+    uint8_t noteAndHarm;    // bits 0..6 = lastNote, bit 7 = harmonicMode
+    int8_t  panJit;         // -127..+127 stereo scatter
+    int8_t  lfoRateJit;     // DriftingFadedLfo per-cycle rate variation
+    int8_t  lfoAmpJit;      // DriftingFadedLfo per-cycle amplitude variation
 
     float env;
     float vel;
-    float baseFreqHz;     // Root pitch (from archetype or harmonized MIDI note)
-    float segProg;        // 0..1 within current syllable or gap
+    float baseFreqHz;
+    float segProg;          // Normalized phase t in [0..1]
 
-    float segInc;         // 1 / (segDurSamples)
+    float segInc;           // 1 / segDurSamples
     float phL;
     float phModL;
     float phR;
 
-    float phTrill;
-    float fStartL;
-    float fEndL;
-    float fCurL;
+    float lfoPhase;         // Free-running (NOT reset on noteOn!)
+    float lfoFade;          // Short fade-in (reset to 0.0f on noteOn to protect attack)
+    float smThroat;         // Per-voice smoothed Throat morph [0..1]
+    float prevWn;
 
+    float fStartL;
+    float fEndL;            // Octave glide log2(f1 / f0)
+    float fCurL;
     float fTgtR;
+
     float fCurR;
     float clickPh;
     float clickRate;
 
-    float bpS1;
-    float bpS2;
-    float rS1;      // Short resonant SVF state for STR click trains
-    float rS2;
-    float distLp;   // Distance air-absorption LPF tied to velocity
-    float prevWn;
-    float panOff;
+    // Per-voice breath BP SVF + click resonator SVF
+    float bpS1, bpS2;
+    float rS1,  rS2;
+
+    // Per-voice parallel DualFormantSvf (Chamberlin BP1 + BP2)
+    float f1s1, f1s2;
+    float f2s1, f2s2;
 }; // 116 bytes
 
 struct SyrinxKitSlot {
     int8_t   ownerTimbre;
-    uint8_t  couToggle;   // Alternates COU's minor-3rd pair across consecutive hits
-    uint8_t  strStep;     // Cycles STR gesture types (whistle / resonant click / rasp)
+    uint8_t  strStep;       // Cycles STR bicameral excitation modes & envelopes
+    uint8_t  modWheelSeen;  // 1 once external ModWheel CC is received
     uint8_t  pad;
     uint32_t rng;
 
@@ -159,12 +208,8 @@ struct SyrinxKitSlot {
     float smCcContour,  smCcTrill,  smCcRough,  smCcPhrase,  smModWheel;
     float prevOutL, prevOutR;
 
-    // DualFormantSvf living throat cavity (shared F1/F2 bandpass SVFs, zipper-free g ramp)
-    float f1s1, f1s2, f2s1, f2s2;
-    float prevF1G, prevF2G;
-
     SyrinxVoiceState voices[SYRINX_NUM_VOICES];
-}; // ~984 bytes (fits cleanly in .ram_d2b_cached)
+}; // ~960 bytes in .ram_d2b_cached
 
 static SyrinxKitSlot syrinxPool[kMaxSyrinxKits]         __attribute__((section(".ram_d2b_cached")));
 static SyrinxParams  syrinxParams[NUMBER_OF_TIMBRES]   __attribute__((section(".ram_d2b_cached")));
@@ -180,32 +225,41 @@ static void fillFactoryPreset(SyrinxParams &p, uint8_t presetId) {
         const SyrinxArchTemplate &t = kArchTemplates[i];
         SyrinxVoiceParams &v = p.voice[i];
         v.tune    = 64;
-        v.contour = (t.contourMode == 0 || t.contourMode == 3) ? 28 : ((t.contourMode == 1) ? 64 : 78);
+        v.contour = (t.contourMode == 0 || t.contourMode == 3) ? 26 : ((t.contourMode == 1) ? 64 : 80);
         v.trill   = (uint8_t) clampf(t.trillHz * (127.0f / 85.0f), 0.0f, 127.0f);
         v.rough   = (uint8_t) clampf(t.rough * 127.0f, 0.0f, 127.0f);
-        v.phrase  = (uint8_t) clampf((float)(t.maxSyl - 1) * (127.0f / 7.0f), 0.0f, 127.0f);
-        v.gap     = (uint8_t) clampf(t.gapMs * (127.0f / 160.0f), 0.0f, 127.0f);
+        v.phrase  = t.throatDef;
+        v.gap     = (uint8_t) clampf(t.cavQDef, 0.0f, 127.0f);
         v.breath  = (uint8_t) clampf(t.breath * 127.0f, 0.0f, 127.0f);
         v.fmRatio = (uint8_t) clampf((t.fmRatio - 1.1f) * (127.0f / 1.3f), 0.0f, 127.0f);
         v.fmDepth = (uint8_t) clampf(t.fmDepth * 127.0f, 0.0f, 127.0f);
-        v.decay   = (uint8_t) clampf(t.sylMs * (127.0f / 420.0f), 12.0f, 127.0f);
+        v.decay   = (uint8_t) clampf(t.sylMs * (127.0f / 380.0f), 12.0f, 127.0f);
         v.pan     = (uint8_t) (42 + ((i * 19) % 44));
-        v.level   = 112;
+        v.level   = 114;
     }
 
-    p.pitch        = 64;
-    p.width        = 76;
-    p.slew         = 38;
-    p.harmonicMode = (presetId == 2) ? 1 : 0; // Preset 2 = Harmonized melodic mode
-    p.archSelect   = (presetId == 3) ? SYRINX_ARCH_STR : SYRINX_ARCH_MRL;
-    p.drive        = (presetId == 3) ? 28 : 12;
-    p.kitLevel     = 112;
+    p.pitch        = (presetId == 1) ? 44 : 64; // Preset 1 = deep batrachian/cetacean scale
+    p.width        = 82;
+    p.slew         = 36;
+    p.harmonicMode = (presetId == 2) ? 1 : 0;
+    p.archSelect   = (presetId == 3) ? SYRINX_ARCH_STR : SYRINX_ARCH_VOX;
+    p.drive        = (presetId == 3) ? 30 : 14;
+    p.kitLevel     = 114;
 }
 
 static void clearKitSlot(SyrinxKitSlot &k, int8_t owner) {
     memset(&k, 0, sizeof(SyrinxKitSlot));
     k.ownerTimbre = owner;
     k.rng = 0x51A7F3C9u ^ ((uint32_t)(owner + 1) * 0x9E3779B9u);
+    // Neutral ModWheel center until moved, so Scale spans 50 Hz .. 8500 Hz bidirectionally
+    k.rawModWheel = 0.5f;
+    k.smModWheel  = 0.5f;
+    k.rawCcPhrase = 0.5f;
+    k.smCcPhrase  = 0.5f;
+    for (int i = 0; i < SYRINX_NUM_VOICES; ++i) {
+        k.voices[i].lfoPhase = nextRand01(k.rng);
+        k.voices[i].smThroat = 0.5f;
+    }
 }
 
 __attribute__((noinline))
@@ -261,98 +315,117 @@ void syrinxLoadPreset(int timbre, uint8_t presetId) {
     fillFactoryPreset(syrinxParams[timbre], presetId);
 }
 
-static void startSyllable(SyrinxKitSlot &k, const SyrinxParams &p, SyrinxVoiceState &vs) {
+static void startArticulation(SyrinxKitSlot &k, const SyrinxParams &p, SyrinxVoiceState &vs) {
     const int a = vs.arch & 7;
     const SyrinxArchTemplate &t = kArchTemplates[a];
     const SyrinxVoiceParams &vp = p.voice[a];
 
-    // Pitch contour combines archetype param + smoothed UserCC1
+    // UserCC1 (Gesture): Pitch Contour (-1.0 falling .. 0.0 flat .. +1.0 rising)
     float contourBias = ((float)vp.contour - 64.0f) * (1.0f / 63.0f) + k.smCcContour;
-    contourBias = clampf(contourBias, -1.5f, 1.5f);
+    contourBias = clampf(contourBias, -1.6f, 1.6f);
 
-    float pitchMul = fastExp2((((float)vp.tune - 64.0f) * (24.0f / 63.0f)
-                             + ((float)p.pitch - 64.0f) * (24.0f / 63.0f)
-                             + (k.smModWheel * 12.0f)) * (1.0f / 12.0f));
-    // Air-pressure pitch lift: louder calls naturally bend slightly sharp (+0..+1.1 semitones)
+    // ModWheel (Scale) + Global Scale + Voice Tune span full 50 Hz .. 8500 Hz living range
+    float scaleOct = ((float)p.pitch - 64.0f) * (3.7f / 63.0f)
+                   + (k.smModWheel - 0.5f) * 7.4f
+                   + ((float)vp.tune - 64.0f) * (2.0f / 63.0f);
     float velNorm = clampf((vs.vel - 0.25f) * (1.0f / 0.75f), 0.0f, 1.0f);
-    float velPitch = fastExp2(velNorm * (1.1f / 12.0f));
-    float root = vs.baseFreqHz * pitchMul * velPitch;
+    // Physical velocity gesture lifts sub-glottal pitch slightly on hard accents
+    float root = clampf(vs.baseFreqHz * fastExp2(scaleOct + velNorm * 0.08f), kMinFreqHz, kMaxWhistleHz);
 
     float f0 = root;
     float f1 = root;
+    float durMul = 0.82f + 0.34f * nextRand01(k.rng);
+    vs.envType = t.envType;
 
-    float strDurMul = 1.0f;
-    if (a == SYRINX_ARCH_COU) {
-        // Coucou: 1 pure fluty syllable per trigger; alternates minor 3rd across consecutive hits
-        float noteHz = (k.couToggle == 0) ? root : (root * 0.830f);
-        k.couToggle ^= 1u;
-        f0 = noteHz * (1.0f + 0.03f * contourBias);
-        f1 = noteHz * (0.988f + 0.02f * contourBias);
-    } else if (a == SYRINX_ARCH_HIB) {
-        // Hibou: gentle arch / slight fall
-        f0 = root * (1.0f + 0.06f * contourBias);
-        f1 = root * (0.94f + 0.08f * contourBias);
-    } else if (a == SYRINX_ARCH_MOU) {
-        // Mouette: wide downward glissando shriek
-        f0 = root * (1.16f + 0.14f * nextRandBipolar(k.rng));
-        f1 = root * (0.58f + 0.16f * contourBias);
-    } else if (a == SYRINX_ARCH_CRN) {
-        // Corneille: guttural downward croak
-        f0 = root * (1.06f + 0.14f * nextRandBipolar(k.rng));
-        f1 = root * (0.76f + 0.12f * contourBias);
+    if (a == SYRINX_ARCH_GRW) {
+        // Batrachian / Sub-growl: guttural swell with slight upward/arch croak
+        f0 = root * (0.94f - 0.10f * contourBias);
+        f1 = root * (1.05f + 0.18f * contourBias);
+        vs.rMode = 0;
+        vs.fTgtR = clampf(root * 1.48f, kMinFreqHz, kMaxWhistleHz);
+        vs.clickRate = (14.0f + nextRand01(k.rng) * 24.0f) * kInvSynthSr;
+    } else if (a == SYRINX_ARCH_WHL) {
+        // Cetacean: wide mournful underwater glide
+        f0 = root * (1.12f + 0.18f * contourBias);
+        f1 = root * (0.68f + 0.38f * contourBias);
+        durMul = 1.25f;
+        vs.rMode = 2;
+        vs.fTgtR = clampf(root * 1.006f, kMinFreqHz, kMaxWhistleHz);
+        vs.clickRate = (8.0f + nextRand01(k.rng) * 18.0f) * kInvSynthSr;
+    } else if (a == SYRINX_ARCH_GUL) {
+        // Gull / Siren: wide downward shriek
+        f0 = root * (1.18f + 0.12f * nextRandBipolar(k.rng));
+        f1 = root * (0.56f + 0.24f * contourBias);
+        vs.rMode = 0;
+        vs.fTgtR = clampf(root * 1.33f, kMinFreqHz, kMaxWhistleHz);
+        vs.clickRate = (28.0f + nextRand01(k.rng) * 55.0f) * kInvSynthSr;
+    } else if (a == SYRINX_ARCH_CRW) {
+        // Corvid / Beast: harsh plosive croak + r^3 or ring-mod parasite
+        f0 = root * (1.08f + 0.12f * nextRandBipolar(k.rng));
+        f1 = root * (0.74f + 0.22f * contourBias);
+        vs.rMode = (nextRand01(k.rng) < 0.35f) ? 1u : 0u;
+        vs.fTgtR = clampf(root * (1.25f + 0.55f * nextRand01(k.rng)), kMinFreqHz, kMaxWhistleHz);
+        vs.clickRate = (45.0f + nextRand01(k.rng) * 95.0f) * kInvSynthSr;
+    } else if (a == SYRINX_ARCH_INS) {
+        // Insect / Bat Sonar: ballistic chirp + fast r^3 click train
+        f0 = root * (1.22f + 0.25f * contourBias);
+        f1 = root * (0.64f + 0.32f * contourBias);
+        vs.rMode = 1u;
+        vs.fTgtR = clampf(root * (0.85f + 0.45f * nextRand01(k.rng)), 400.0f, kMaxWhistleHz);
+        vs.fCurR = vs.fTgtR;
+        vs.clickRate = (55.0f + nextRand01(k.rng) * 145.0f) * kInvSynthSr;
     } else if (a == SYRINX_ARCH_STR) {
-        // Étourneau: 1 compact heterogeneous gesture per trigger (sequencer builds the phrase!)
-        k.strStep = (uint8_t) ((k.strStep + 1u + (uint8_t)(nextRand01(k.rng) < 0.35f ? 1u : 0u)) & 3u);
-        float octJump = nextRandBipolar(k.rng) * 1.45f;
-        float start = root * fastExp2(octJump);
-        float glide = nextRandBipolar(k.rng) * 0.55f + contourBias * 0.28f;
-        f0 = clampf(start, 520.0f, 8200.0f);
-        f1 = clampf(start * fastExp2(glide), 520.0f, 8200.0f);
-        strDurMul = 0.55f + 0.65f * nextRand01(k.rng);
+        // Starling Bicameral: heterogeneous S&H register leaps + rotating R parasite & SpeciesEnv
+        k.strStep = (uint8_t) ((k.strStep + 1u + (uint8_t)(nextRand01(k.rng) < 0.40f ? 1u : 0u)) & 3u);
+        float octJump = nextRandBipolar(k.rng) * 1.50f;
+        float start = clampf(root * fastExp2(octJump), kMinFreqHz, kMaxWhistleHz);
+        float glide = nextRandBipolar(k.rng) * 0.60f + contourBias * 0.45f;
+        f0 = start;
+        f1 = clampf(start * fastExp2(glide), kMinFreqHz, kMaxWhistleHz);
+        durMul = 0.50f + 0.70f * nextRand01(k.rng);
 
-        // Rotate gesture: 0=FM/AM rasp, 1=resonant click snap, 2=pure async whistle
+        // Rotate parasite mode: 0=FM/AM rasp, 1=r^3 click train, 2=filtered breath + async whistle
         vs.rMode = (uint8_t) ((k.strStep == 1u) ? 1u : ((k.strStep == 2u) ? 2u : 0u));
-        vs.fTgtR = clampf(520.0f + nextRand01(k.rng) * 7400.0f, 520.0f, 8200.0f);
-        if (vs.rMode == 1) {
+        vs.envType = (vs.rMode == 1u) ? SYRINX_ENV_BALLISTIC
+                   : ((vs.rMode == 0u) ? SYRINX_ENV_PLOSIVE : SYRINX_ENV_SPINDLE);
+        vs.fTgtR = clampf(380.0f + nextRand01(k.rng) * 7900.0f, kMinFreqHz, kMaxWhistleHz);
+        if (vs.rMode == 1u) {
             vs.fCurR = vs.fTgtR;
-            vs.clickRate = (24.0f + nextRand01(k.rng) * 110.0f) * kInvSynthSr;
+            vs.clickRate = (28.0f + nextRand01(k.rng) * 140.0f) * kInvSynthSr;
         } else {
-            vs.clickRate = (32.0f + nextRand01(k.rng) * 105.0f) * kInvSynthSr;
+            vs.clickRate = (34.0f + nextRand01(k.rng) * 115.0f) * kInvSynthSr;
         }
     } else {
-        // Merle / Mésange / Rossignol: single musical call/chirp
-        float step = nextRandBipolar(k.rng) * (a == SYRINX_ARCH_MRL ? 0.45f : 0.62f);
-        float start = root * fastExp2(step);
-        float glide = contourBias * 0.28f + nextRandBipolar(k.rng) * 0.24f;
-        f0 = clampf(start, kMinFreqHz, t.maxHz * pitchMul);
-        f1 = clampf(start * fastExp2(glide), kMinFreqHz, t.maxHz * pitchMul);
+        // VOX / MRL: melodic vocal & flute articulations
+        float step = nextRandBipolar(k.rng) * (a == SYRINX_ARCH_MRL ? 0.35f : 0.25f);
+        float start = clampf(root * fastExp2(step), kMinFreqHz, kMaxWhistleHz);
+        float glide = contourBias * 0.42f + nextRandBipolar(k.rng) * 0.16f;
+        f0 = start;
+        f1 = clampf(start * fastExp2(glide), kMinFreqHz, kMaxWhistleHz);
+        vs.rMode = (a == SYRINX_ARCH_VOX) ? 0u : 2u;
+        vs.fTgtR = clampf(start * 1.498f, kMinFreqHz, kMaxWhistleHz);
+        vs.clickRate = (24.0f + nextRand01(k.rng) * 60.0f) * kInvSynthSr;
     }
 
-    vs.fStartL = clampf(f0, kMinFreqHz, kMaxFreqHz);
-    float fEndClamped = clampf(f1, kMinFreqHz, kMaxFreqHz);
-    // Store pitch glide in octaves (reuses fEndL, 0 extra RAM) for true logarithmic vocal contours
-    vs.fEndL   = log2f(fEndClamped / vs.fStartL);
-    if (vs.sylIdx == 0 && vs.fCurL < 10.0f) {
+    vs.fStartL = clampf(f0, kMinFreqHz, kMaxWhistleHz);
+    float fEndClamped = clampf(f1, kMinFreqHz, kMaxWhistleHz);
+    vs.fEndL = log2f(fEndClamped / vs.fStartL);
+    if (vs.fCurL < 10.0f) {
         vs.fCurL = vs.fStartL;
-        vs.fCurR = (a == SYRINX_ARCH_STR) ? vs.fTgtR : vs.fStartL * 1.004f;
+        vs.fCurR = (t.bicameral != 0) ? vs.fTgtR : vs.fStartL * 1.004f;
     }
 
-    // Compact, musical one-shot syllable duration (~28 .. 380 ms) so hits lock to the sequencer!
-    float baseMs = 28.0f + ((float)vp.decay * (1.0f / 127.0f)) * 280.0f;
-    float durMul = 0.80f + 0.35f * nextRand01(k.rng);
-    if (a == SYRINX_ARCH_RSG) {
-        durMul = (nextRand01(k.rng) < 0.45f) ? 1.25f : 0.52f;
-    } else if (a == SYRINX_ARCH_STR) {
-        durMul = strDurMul;
-    } else if (a == SYRINX_ARCH_HIB) {
-        durMul = 1.20f;
-    }
-    // Velocity shapes syllable length: soft calls are shorter/fragile, loud calls fuller
-    float segMs = clampf(baseMs * durMul * (0.72f + 0.38f * velNorm), 22.0f, 440.0f);
-    vs.segInc   = 1.0f / (segMs * 0.001f * kSynthSr);
-    vs.segProg  = 0.0f;
-    vs.inGap    = 0;
-    vs.panOff   = nextRandBipolar(k.rng) * ((float)p.width * (0.45f / 127.0f));
+    // Atomic one-shot articulation duration (no internal Phrase Engine!)
+    float baseMs = 26.0f + ((float)vp.decay * (1.0f / 127.0f)) * 310.0f;
+    float segMs  = clampf(baseMs * durMul * (0.74f + 0.36f * velNorm), 20.0f, 520.0f);
+    vs.segInc    = 1.0f / (segMs * 0.001f * kSynthSr);
+    vs.segProg   = 0.0f;
+
+    // DriftingFadedLfo: DO NOT reset lfoPhase; reset only lfoFade to protect attack!
+    vs.lfoFade = 0.0f;
+
+    float panScatter = nextRandBipolar(k.rng) * ((float)p.width * (0.45f / 127.0f));
+    vs.panJit = (int8_t) clampf(panScatter * 127.0f, -120.0f, 120.0f);
 }
 
 static void triggerVoice(int timbre, uint8_t note, uint8_t velocity, float overrideFreqHz) {
@@ -366,46 +439,38 @@ static void triggerVoice(int timbre, uint8_t note, uint8_t velocity, float overr
     int vIdx;
     uint8_t arch;
     float rootHz;
-    if (p.harmonicMode && overrideFreqHz > 40.0f) {
-        // Harmonized mode: round-robin voice allocation using played pitch
+    if (p.harmonicMode && overrideFreqHz > 20.0f) {
         vIdx = (int)(note & 7);
         arch = p.archSelect & 7;
-        rootHz = clampf(overrideFreqHz, kMinFreqHz, kMaxFreqHz);
+        rootHz = clampf(overrideFreqHz, kMinFreqHz, kMaxWhistleHz);
     } else {
-        // Kit mode: 1 note = 1 archetype
-        vIdx = (int)(note % SYRINX_NUM_VOICES);
+        // Kit mode: C2..G2 (36..43, and every octave) map 1:1 to archetypes 0..7
+        vIdx = ((int)note - 36) & 7;
         arch = (uint8_t)vIdx;
         rootHz = kArchTemplates[arch].baseHz;
     }
 
     SyrinxVoiceState &vs = k.voices[vIdx];
-    const SyrinxArchTemplate &t = kArchTemplates[arch];
-    const SyrinxVoiceParams &vp = p.voice[arch];
-
     bool wasActive = (vs.active != 0 && vs.env > 0.01f);
-    vs.active     = 1;
-    vs.arch       = arch;
-    vs.harmonic   = p.harmonicMode ? 1 : 0;
-    vs.lastNote   = note & 0x7Fu;
-    vs.vel        = 0.25f + 0.75f * ((float)velocity * (1.0f / 127.0f));
-    vs.baseFreqHz = rootHz;
-    vs.sylIdx     = 0;
 
-    // 1 noteOn = 1 musical syllable (multi-syllable phrasing is owned by the sequencer!)
-    vs.sylTotal = 1u;
+    vs.active      = 1;
+    vs.arch        = arch;
+    vs.noteAndHarm = (uint8_t)((note & 0x7Fu) | (p.harmonicMode ? 0x80u : 0x00u));
+    vs.vel         = 0.25f + 0.75f * ((float)velocity * (1.0f / 127.0f));
+    vs.baseFreqHz  = rootHz;
 
-    // Anti-click: preserve env/fCurL/phase when retriggering an already-sounding bird
     if (!wasActive) {
         vs.fCurL   = 0.0f;
         vs.clickPh = 0.0f;
         vs.env     = 0.0f;
-        vs.rS1     = 0.0f;
-        vs.rS2     = 0.0f;
-        vs.distLp  = 0.0f;
-        vs.phTrill = nextRand01(k.rng);
+        vs.bpS1 = vs.bpS2 = 0.0f;
+        vs.rS1  = vs.rS2  = 0.0f;
+        vs.f1s1 = vs.f1s2 = 0.0f;
+        vs.f2s1 = vs.f2s2 = 0.0f;
+        vs.smThroat = clampf((float)p.voice[arch].phrase * (1.0f / 127.0f), 0.0f, 1.0f);
     }
 
-    startSyllable(k, p, vs);
+    startArticulation(k, p, vs);
 }
 
 void syrinxNoteOn(int timbre, uint8_t note, uint8_t velocity) {
@@ -417,17 +482,9 @@ void syrinxNoteOnFreq(int timbre, uint8_t note, uint8_t velocity, float freqHz) 
 }
 
 void syrinxNoteOff(int timbre, uint8_t note) {
-    if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || !syrinxInitialized) return;
-    int s = syrinxSlotForTimbre[timbre];
-    if (s < 0 || s >= kMaxSyrinxKits || syrinxPool[s].ownerTimbre != timbre) return;
-    SyrinxKitSlot &k = syrinxPool[s];
-    uint8_t n7 = note & 0x7Fu;
-    for (int i = 0; i < SYRINX_NUM_VOICES; ++i) {
-        if (k.voices[i].active && k.voices[i].lastNote == n7 && k.voices[i].harmonic) {
-            // Stop after current syllable in harmonized mode
-            k.voices[i].sylIdx = k.voices[i].sylTotal;
-        }
-    }
+    (void)timbre;
+    (void)note;
+    // Atomic one-shot articulations complete naturally via SpeciesEnv
 }
 
 void syrinxSetModSource(int timbre, int source, float value) {
@@ -443,7 +500,10 @@ void syrinxSetModSource(int timbre, int source, float value) {
     case MATRIX_SOURCE_USER_CC3: k.rawCcRough   = clampf(value,  0.0f, 1.0f); break;
     case MATRIX_SOURCE_CC4:
     case MATRIX_SOURCE_USER_CC4: k.rawCcPhrase  = clampf(value,  0.0f, 1.0f); break;
-    case MATRIX_SOURCE_MODWHEEL: k.rawModWheel  = clampf(value,  0.0f, 1.0f); break;
+    case MATRIX_SOURCE_MODWHEEL:
+        k.rawModWheel  = clampf(value, 0.0f, 1.0f);
+        k.modWheelSeen = 1u;
+        break;
     default: break;
     }
 }
@@ -462,12 +522,12 @@ uint8_t syrinxRenderBlock(int timbre, float *outStereo, float volumeGain) {
     SyrinxKitSlot &k = syrinxPool[s];
     const SyrinxParams &p = syrinxParams[timbre];
 
-    // Smooth MIDI / SeqGen controls once per block (gentle slew for zipper-free Throat morphing)
-    k.smCcContour += (k.rawCcContour - k.smCcContour) * 0.12f;
-    k.smCcTrill   += (k.rawCcTrill   - k.smCcTrill)   * 0.12f;
-    k.smCcRough   += (k.rawCcRough   - k.smCcRough)   * 0.12f;
-    k.smCcPhrase  += (k.rawCcPhrase  - k.smCcPhrase)  * 0.10f; // UserCC4: Throat (Formant Morph)
-    k.smModWheel  += (k.rawModWheel  - k.smModWheel)  * 0.10f; // ModWheel: Scale (Species Pitch + keytrack)
+    // Smooth MIDI / SeqGen controls once per block
+    k.smCcContour += (k.rawCcContour - k.smCcContour) * 0.14f; // UserCC1: Gesture
+    k.smCcTrill   += (k.rawCcTrill   - k.smCcTrill)   * 0.14f; // UserCC2: Pulse
+    k.smCcRough   += (k.rawCcRough   - k.smCcRough)   * 0.14f; // UserCC3: Feral
+    k.smCcPhrase  += (k.rawCcPhrase  - k.smCcPhrase)  * 0.12f; // UserCC4: Throat
+    k.smModWheel  += (k.rawModWheel  - k.smModWheel)  * 0.10f; // ModWheel: Scale
 
     uint8_t activeCount = 0;
     for (int i = 0; i < SYRINX_NUM_VOICES; ++i) {
@@ -485,15 +545,19 @@ uint8_t syrinxRenderBlock(int timbre, float *outStereo, float volumeGain) {
         accR[n] = 0.0f;
     }
 
-    const float slewCoeff = 0.015f + (1.0f - (float)p.slew * (1.0f / 127.0f)) * 0.25f;
-    const float drv       = (float)p.drive * (1.0f / 127.0f);
-    const float drvGain   = 1.0f + drv * 2.2f;
-    const float masterG   = ((float)p.kitLevel * (1.0f / 127.0f)) * volumeGain * 0.85f;
-    const float widthNorm = (float)p.width * (1.0f / 127.0f);
+    // 4 Synton-Syrinx DualFormantSvf vowel stations (F1, F2, Q1, Q2)
+    static const float kFormantF1[4] = { 280.0f,  420.0f,  750.0f, 1150.0f };
+    static const float kFormantF2[4] = { 780.0f, 1650.0f, 2450.0f, 4200.0f };
+    static const float kFormantQ1[4] = {   3.5f,    4.5f,    6.0f,    5.5f };
+    static const float kFormantQ2[4] = {   4.0f,    5.0f,    6.5f,    7.0f };
+
+    const float slewCoeff  = 0.015f + (1.0f - (float)p.slew * (1.0f / 127.0f)) * 0.25f;
+    const float drv        = (float)p.drive * (1.0f / 127.0f);
+    const float drvGain    = 1.0f + drv * 2.2f;
+    const float masterG    = ((float)p.kitLevel * (1.0f / 127.0f)) * volumeGain * 0.85f;
+    const float widthNorm  = (float)p.width * (1.0f / 127.0f);
+    const float scaleTrack = fastExp2((((float)p.pitch - 64.0f) * (1.0f / 63.0f) + (k.smModWheel - 0.5f)) * 0.45f);
     uint32_t rng = k.rng;
-    float maxFeral = 0.0f;
-    float throatOffsetSum = 0.0f;
-    float cavityQSum = 0.0f;
 
     for (int i = 0; i < SYRINX_NUM_VOICES; ++i) {
         SyrinxVoiceState &vs = k.voices[i];
@@ -501,235 +565,229 @@ uint8_t syrinxRenderBlock(int timbre, float *outStereo, float volumeGain) {
 
         const uint8_t a = vs.arch & 7;
         const SyrinxVoiceParams &vp = p.voice[a];
-        const bool bicameral = (kArchTemplates[a].bicameral != 0);
 
-        // Velocity (air pressure) drives FM bite, breathiness, trill intensity & attack snap
-        const float velNorm = clampf((vs.vel - 0.25f) * (1.0f / 0.75f), 0.0f, 1.0f);
-        const float rough = clampf((float)vp.rough * (1.0f / 127.0f) + k.smCcRough * 0.75f, 0.0f, 1.0f);
-        if (rough > maxFeral) maxFeral = rough;
-        throatOffsetSum += ((float)vp.phrase - 64.0f) * (1.0f / 127.0f);
-        cavityQSum      += (float)vp.gap * (1.0f / 127.0f);
-        const float trillHz = clampf(4.0f + ((float)vp.trill * (1.0f / 127.0f) * 0.7f + k.smCcTrill * 0.5f) * 81.0f, 4.0f, 85.0f);
-        const float trillInc = (vp.trill > 2 || k.smCcTrill > 0.04f) ? (trillHz * kInvSynthSr) : 0.0f;
-        const float fmRatio = 1.1f + ((float)vp.fmRatio * (1.0f / 127.0f)) * 1.3f;
-        const float fmDepth = ((float)vp.fmDepth * (1.0f / 127.0f)) * (0.35f + rough * 1.45f) * (0.40f + 0.90f * velNorm);
-        const float breathAmt = ((float)vp.breath * (1.0f / 127.0f)) * (0.4f + rough * 0.9f) * (1.25f - 0.55f * velNorm);
-        const float envSnap = 0.14f + 0.20f * velNorm;
-        const float velTrill = 0.55f + 0.65f * velNorm;
+        // Velocity as global physical gesture:
+        // Low vel -> tonal Syrinx L, closed cavity; High vel -> boosts Feral, opens Throat, crisper attack
+        const float velNorm  = clampf((vs.vel - 0.25f) * (1.0f / 0.75f), 0.0f, 1.0f);
+        const float baseFeral = clampf((float)vp.rough * (1.0f / 127.0f) + k.smCcRough * 0.80f, 0.0f, 1.0f);
+        const float effFeral = clampf(baseFeral * (0.48f + 0.52f * velNorm) + velNorm * 0.26f * baseFeral, 0.0f, 1.0f);
+        const bool  splitR   = (kArchTemplates[a].bicameral != 0) || (effFeral > 0.28f);
 
-        // Bandpass SVF tracking Syrinx L carrier (clamped <= 9500 Hz)
+        // UserCC2 (Pulse): 4 Hz .. 85 Hz base modulation rate
+        const float pulseNorm = clampf((float)vp.trill * (1.0f / 127.0f) * 0.70f + k.smCcTrill * 0.55f, 0.0f, 1.0f);
+        const float pulseHz   = 4.0f + pulseNorm * 81.0f;
+        const float baseLfoInc = (vp.trill > 2 || k.smCcTrill > 0.03f) ? (pulseHz * kInvSynthSr) : 0.0f;
+
+        const float fmRatio   = 1.1f + ((float)vp.fmRatio * (1.0f / 127.0f)) * 1.3f;
+        const float fmDepth   = ((float)vp.fmDepth * (1.0f / 127.0f)) * (0.30f + effFeral * 1.50f) * (0.45f + 0.85f * velNorm);
+        const float breathAmt = ((float)vp.breath * (1.0f / 127.0f)) * (0.35f + effFeral * 0.95f);
+        const float envSnap   = 0.14f + 0.24f * velNorm;
+
+        // Bandpass SVF tracking Syrinx L carrier for breath excitation
         const float bpFc = clampf(vs.fCurL, kMinFreqHz, kMaxFreqHz);
-        const float bpG = fastTan(3.14159265f * bpFc * kInvSynthSr);
-        const float bpR = 0.16f + (1.0f - rough) * 0.12f; // Q ~ 3.5..6
+        const float bpG  = fastTan(3.14159265f * bpFc * kInvSynthSr);
+        const float bpR  = 0.16f + (1.0f - effFeral) * 0.12f;
         const float bpRG = bpR + bpG;
-        const float bpH = 1.0f / (1.0f + bpRG * bpG);
+        const float bpH  = 1.0f / (1.0f + bpRG * bpG);
 
-        // Resonant SVF for STR click trains (Q ~ 4.2, turns digital impulses into beak snaps)
-        const float rFc = clampf(vs.fCurR, 500.0f, kMaxFreqHz);
+        // Short resonant SVF for Syrinx R r^3 click trains
+        const float rFc = clampf(vs.fCurR, 240.0f, kMaxFreqHz);
         const float rG  = fastTan(3.14159265f * rFc * kInvSynthSr);
         const float rRG = 0.24f + rG;
         const float rH  = 1.0f / (1.0f + rRG * rG);
 
-        // Distance air-absorption LPF: quiet/distant calls sound softer & darker
-        const float distC = clampf(0.18f + vs.vel * 0.80f, 0.18f, 0.98f);
+        // Per-voice DualFormantSvf coefficients computed ONCE per block (kHalfBlock = 16):
+        // Coupled to UserCC4 (Throat) + voice offset + sub-glottal env (+0.15*env) + velocity gesture
+        float voiceThroatBase = ((float)vp.phrase - 64.0f) * (0.65f / 63.0f) + k.smCcPhrase;
+        float targetThroat = clampf(voiceThroatBase + vs.env * 0.15f + (velNorm - 0.5f) * 0.24f, 0.0f, 1.0f);
+        vs.smThroat += (targetThroat - vs.smThroat) * 0.22f;
+
+        float fPos  = vs.smThroat * 3.0f;
+        int   fIdx  = (int)fPos;
+        if (fIdx > 2) fIdx = 2;
+        float fFrac = fPos - (float)fIdx;
+
+        float f1Hz = (kFormantF1[fIdx] + (kFormantF1[fIdx + 1] - kFormantF1[fIdx]) * fFrac) * scaleTrack;
+        float f2Hz = (kFormantF2[fIdx] + (kFormantF2[fIdx + 1] - kFormantF2[fIdx]) * fFrac) * scaleTrack;
+        f1Hz = clampf(f1Hz, kMinFormantHz, kMaxFormantHz);
+        f2Hz = clampf(f2Hz, kMinFormantHz, kMaxFormantHz);
+
+        float qScale = 0.72f + ((float)vp.gap * (1.0f / 127.0f)) * 0.68f;
+        float q1 = (kFormantQ1[fIdx] + (kFormantQ1[fIdx + 1] - kFormantQ1[fIdx]) * fFrac) * qScale;
+        float q2 = (kFormantQ2[fIdx] + (kFormantQ2[fIdx + 1] - kFormantQ2[fIdx]) * fFrac) * qScale;
+
+        const float f1G  = fastTan(3.14159265f * f1Hz * kInvSynthSr);
+        const float f1R  = 1.0f / clampf(q1, 1.5f, 14.0f);
+        const float f1RG = f1R + f1G;
+        const float f1H  = 1.0f / (1.0f + f1RG * f1G);
+        const float f1Norm = f1R * 2.35f;
+
+        const float f2G  = fastTan(3.14159265f * f2Hz * kInvSynthSr);
+        const float f2R  = 1.0f / clampf(q2, 1.5f, 14.0f);
+        const float f2RG = f2R + f2G;
+        const float f2H  = 1.0f / (1.0f + f2RG * f2G);
+        const float f2Norm = f2R * 2.35f;
+
+        // Preserve pure whistle clarity at Feral=0; open resonant vowel cavity as Feral & velocity rise
+        const float formantMix = clampf(0.10f + effFeral * 0.72f + velNorm * 0.12f, 0.10f, 0.90f);
 
         const float panNorm = ((float)vp.pan - 64.0f) * (1.0f / 63.0f);
         const float lvlGain = ((float)vp.level * (1.0f / 127.0f)) * vs.vel;
-        const float panL = (0.5f - 0.35f * panNorm) * lvlGain;
-        const float panR = (0.5f + 0.35f * panNorm) * lvlGain;
-        const float sep = widthNorm * 0.38f;
+        const float pOff    = (float)vs.panJit * (1.0f / 256.0f);
+        const float panL    = (0.5f - 0.35f * panNorm) * lvlGain * (1.0f - pOff);
+        const float panR    = (0.5f + 0.35f * panNorm) * lvlGain * (1.0f + pOff);
+        const float sep     = widthNorm * 0.38f;
 
-        float phL = vs.phL, phM = vs.phModL, phR = vs.phR, phT = vs.phTrill;
+        float phL = vs.phL, phM = vs.phModL, phR = vs.phR;
+        float lfoPh = vs.lfoPhase, lfoFd = vs.lfoFade;
+        int8_t lfoRJ = vs.lfoRateJit, lfoAJ = vs.lfoAmpJit;
         float fCurL = vs.fCurL, fCurR = vs.fCurR;
         float cPh = vs.clickPh, cRate = vs.clickRate;
         float s1 = vs.bpS1, s2 = vs.bpS2, prevWn = vs.prevWn;
-        float rs1 = vs.rS1, rs2 = vs.rS2, dLp = vs.distLp;
+        float rs1 = vs.rS1, rs2 = vs.rS2;
+        float f1s1 = vs.f1s1, f1s2 = vs.f1s2, f2s1 = vs.f2s1, f2s2 = vs.f2s2;
         float segP = vs.segProg;
-        float env = vs.env;
+        float env  = vs.env;
+        const uint8_t envType = vs.envType;
 
         for (int n = 0; n < kHalfBlock; ++n) {
-            // Advance micro-phrase segment / gap
             segP += vs.segInc;
             if (segP >= 1.0f) {
-                segP -= 1.0f;
-                if (!vs.inGap) {
-                    vs.sylIdx++;
-                    if (vs.sylIdx >= vs.sylTotal) {
-                        vs.active = 0;
-                        break;
-                    }
-                    // Enter inter-syllable gap
-                    float gapMs = (12.0f + ((float)vp.gap * (1.0f / 127.0f)) * 155.0f) * (0.65f + 0.7f * nextRand01(rng));
-                    gapMs *= (0.6f + k.smCcPhrase * 0.9f);
-                    vs.segInc = 1.0f / (clampf(gapMs, 8.0f, 380.0f) * 0.001f * kSynthSr);
-                    vs.inGap  = 1;
-                } else {
-                    startSyllable(k, p, vs);
-                    segP = 0.0f;
-                }
+                vs.active = 0;
+                env = 0.0f;
+                break;
             }
 
-            if (vs.inGap) {
-                env *= 0.985f;
-                continue;
-            }
-
-            // Smooth rounded vocal arch envelope (attack snap driven by velocity)
-            float tgtEnv = fastSin01(segP * 0.5f);
-            tgtEnv *= (segP < 0.06f) ? (segP * 16.67f) : 1.0f;
+            // C. Biomechanical SpeciesEnv signature (BALLISTIC / SPINDLE / RAMP / PLOSIVE)
+            float tgtEnv = evalSpeciesEnv(envType, segP);
             env += (tgtEnv - env) * envSnap;
 
-            // Synchronized AM + FM trill / vibrato (depth scaled by velocity)
+            // D. DriftingFadedLfo: free-running phase + attack-protecting fade-in + per-cycle chaos
+            lfoFd += (1.0f - lfoFd) * 0.0055f;
             float tSin = 0.0f;
-            if (trillInc > 0.0f) {
-                phT += trillInc;
-                if (phT >= 1.0f) phT -= 1.0f;
-                tSin = fastSin01(phT);
+            if (baseLfoInc > 0.0f) {
+                float curInc = baseLfoInc * (1.0f + (float)lfoRJ * (1.0f / 256.0f));
+                lfoPh += curInc;
+                if (lfoPh >= 1.0f) {
+                    lfoPh -= 1.0f;
+                    lfoRJ = (int8_t)(nextRandBipolar(rng) * (18.0f + effFeral * 82.0f));
+                    lfoAJ = (int8_t)(nextRandBipolar(rng) * (16.0f + effFeral * 76.0f));
+                }
+                float curAmp = lfoFd * (1.0f + (float)lfoAJ * (1.0f / 256.0f));
+                tSin = fastSin01(lfoPh) * curAmp;
             }
-            float amMod = 1.0f - (rough * 0.55f + 0.14f) * velTrill * (0.5f - 0.5f * tSin) * (trillInc > 0.0f ? 1.0f : 0.0f);
-            float fmVib = fastExp2(tSin * (0.04f + rough * 0.12f) * velTrill * (trillInc > 0.0f ? 1.0f : 0.0f));
+            float amMod = 1.0f - (effFeral * 0.55f + 0.14f) * (0.5f - 0.5f * tSin) * (baseLfoInc > 0.0f ? 1.0f : 0.0f);
+            float fmVib = fastExp2(tSin * (0.038f + effFeral * 0.13f));
 
-            // Organic micro-jitter (gentle turbulent pitch drift, eliminates robotic purity)
             float wn = nextRandBipolar(rng);
-            float drift = (wn - prevWn) * 0.0022f * (0.4f + rough);
+            float drift = (wn - prevWn) * 0.0020f * (0.35f + effFeral);
+            prevWn = wn;
 
-            // True exponential (octave-space) pitch contour + short slew smoothing (whistles only)
+            // Exponential pitch contour + sub-glottal pressure pitch lift (+ env * 0.03f)
             float glideOct = vs.fEndL * segP;
-            if (a == SYRINX_ARCH_HIB || a == SYRINX_ARCH_MES) {
-                glideOct += fastSin01(segP * 0.5f) * 0.08f;
-            }
-            float fTargetL = clampf(vs.fStartL * fastExp2(glideOct) * fmVib * (1.0f + drift), kMinFreqHz, kMaxFreqHz);
+            float subGlottal = 1.0f + env * 0.03f;
+            float fTargetL = clampf(vs.fStartL * fastExp2(glideOct) * subGlottal * fmVib * (1.0f + drift),
+                                    kMinFreqHz, kMaxWhistleHz);
             fCurL += (fTargetL - fCurL) * slewCoeff;
 
-            // Syrinx L: warm breath-coupled fluty membrane (less metallic DX7 FM, soft asymmetry)
+            // A1. Syrinx L: tonal whistle/FM + envelope-dosed filtered breath
             float incL = fCurL * kInvSynthSr;
             phL += incL; if (phL >= 1.0f) phL -= 1.0f;
             phM += incL * fmRatio; if (phM >= 1.0f) phM -= 1.0f;
             float bpNz = 0.0f;
-            if (breathAmt > 0.005f || rough > 0.05f) {
+            if (breathAmt > 0.005f || effFeral > 0.05f) {
                 float hp = (wn - bpRG * s1 - s2) * bpH;
                 float bp = bpG * hp + s1; s1 = bpG * hp + bp;
                 float lp = bpG * bp + s2; s2 = bpG * bp + lp;
-                bpNz = bp * (breathAmt + 0.05f) * (0.65f + 0.45f * tSin);
+                bpNz = bp * (breathAmt + 0.04f) * (0.65f + 0.35f * tSin);
             }
-            float modL = fastSin01(phM) * (fmDepth * 0.42f) + bpNz * 0.045f;
-            float sigL = softClip(fastSin01(phL + modL) * 1.18f);
-            prevWn = wn;
+            float modL = fastSin01(phM) * (fmDepth * 0.42f) + bpNz * 0.04f;
+            float sigL = softClip(fastSin01(phL + modL) * 1.16f);
             float outL = (sigL + bpNz * 0.85f) * env * amMod;
 
-            // Syrinx R: doubled membrane (standard) or autonomous starling grain/clicks (STR)
+            // A2. Syrinx R: detuned twin at low Feral, autonomous parasite at higher Feral
             float outR = outL;
-            if (bicameral && rough > 0.08f) {
-                if (vs.rMode == 1) {
-                    // Resonant syringeal click trains: impulses shaped by short SVF (NO slew on pitch jumps)
-                    cPh += cRate;
+            if (splitR && effFeral > 0.08f) {
+                if (vs.rMode == 1u) {
+                    // Dry impulses / Click trains with cubic exponential amplitude distribution (r * r * r)
+                    cPh += cRate * (0.85f + 0.45f * velNorm);
                     float clk = 0.0f;
                     if (cPh >= 1.0f) {
                         cPh -= 1.0f;
-                        clk = (nextRand01(rng) > 0.15f) ? 1.8f : -1.8f;
+                        float r = nextRand01(rng);
+                        float expAmp = 0.22f + 2.45f * (r * r * r);
+                        clk = ((nextRand01(rng) > 0.18f) ? expAmp : -expAmp);
                     }
                     float rhp = (clk - rRG * rs1 - rs2) * rH;
                     float rbp = rG * rhp + rs1; rs1 = rG * rhp + rbp;
                     float rlp = rG * rbp + rs2; rs2 = rG * rbp + rlp;
-                    outR = (rbp * 0.85f + clk * 0.15f) * env * rough;
-                } else if (vs.rMode == 0) {
-                    // Fast FM/AM ring-mod rasp (30..150 Hz)
+                    outR = (rbp * 0.82f + clk * 0.24f) * env * effFeral;
+                } else if (vs.rMode == 0u) {
+                    // Fast FM / Ring-Mod rasp
                     cPh += cRate; if (cPh >= 1.0f) cPh -= 1.0f;
                     fCurR += (vs.fTgtR - fCurR) * slewCoeff;
-                    phR += clampf(fCurR, 300.0f, kMaxFreqHz) * kInvSynthSr;
+                    phR += clampf(fCurR, kMinFreqHz, kMaxWhistleHz) * kInvSynthSr;
                     if (phR >= 1.0f) phR -= 1.0f;
                     float ring = fastSin01(cPh);
-                    outR = (fastSin01(phR + ring * 0.65f) * ring + wn * 0.18f) * env * rough;
+                    outR = (fastSin01(phR + ring * 0.65f) * ring + wn * 0.16f) * env * effFeral;
                 } else {
-                    // Asynchronous second whistle
+                    // Envelope-dosed filtered breath + async whistle
                     fCurR += (vs.fTgtR - fCurR) * slewCoeff;
-                    phR += clampf(fCurR, 400.0f, kMaxFreqHz) * kInvSynthSr;
+                    phR += clampf(fCurR, kMinFreqHz, kMaxWhistleHz) * kInvSynthSr;
                     if (phR >= 1.0f) phR -= 1.0f;
-                    outR = fastSin01(phR) * env * (0.4f + 0.6f * rough);
+                    outR = (fastSin01(phR) * 0.65f + (bpNz + wn * breathAmt * 0.35f)) * env * (0.35f + 0.65f * effFeral);
                 }
             } else {
-                // Standard dual-membrane subtle detune
-                phR += clampf(fCurL * (1.003f + rough * 0.015f), kMinFreqHz, kMaxFreqHz) * kInvSynthSr;
+                phR += clampf(fCurL * (1.003f + effFeral * 0.015f), kMinFreqHz, kMaxWhistleHz) * kInvSynthSr;
                 if (phR >= 1.0f) phR -= 1.0f;
                 outR = (fastSin01(phR + modL * 0.85f) + bpNz * 0.85f) * env * amMod;
             }
 
-            // Distance air-absorption LPF (quiet/distant birds sound darker)
-            float mixL = outL * (0.5f + sep) + outR * (0.5f - sep);
-            float mixR = outR * (0.5f + sep) + outL * (0.5f - sep);
-            float mono = 0.5f * (mixL + mixR);
-            dLp += (mono - dLp) * distC;
-            float airBias = dLp - mono;
-            float pOff = vs.panOff;
-            accL[n] += (mixL + airBias * (1.0f - distC)) * (panL * (1.0f - pOff));
-            accR[n] += (mixR + airBias * (1.0f - distC)) * (panR * (1.0f + pOff));
+            // B. Per-voice parallel DualFormantSvf (Chamberlin BP1 + BP2)
+            float rawL = outL * (0.5f + sep) + outR * (0.5f - sep);
+            float rawR = outR * (0.5f + sep) + outL * (0.5f - sep);
+            float vIn  = 0.5f * (rawL + rawR);
+            float side = 0.5f * (rawL - rawR);
+
+            float hp1 = (vIn - f1RG * f1s1 - f1s2) * f1H;
+            float bp1 = f1G * hp1 + f1s1; f1s1 = f1G * hp1 + bp1;
+            float lp1 = f1G * bp1 + f1s2; f1s2 = f1G * bp1 + lp1;
+
+            float hp2 = (vIn - f2RG * f2s1 - f2s2) * f2H;
+            float bp2 = f2G * hp2 + f2s1; f2s1 = f2G * hp2 + bp2;
+            float lp2 = f2G * bp2 + f2s2; f2s2 = f2G * bp2 + lp2;
+
+            float band1 = bp1 * f1Norm;
+            float band2 = bp2 * f2Norm;
+            float formantOut = softClip((band1 * 0.75f) + (band2 * 0.55f));
+
+            float dryMix = 1.0f - formantMix;
+            float finL = rawL * dryMix + (formantOut + side * 0.40f) * formantMix;
+            float finR = rawR * dryMix + (formantOut - side * 0.40f) * formantMix;
+
+            accL[n] += finL * panL;
+            accR[n] += finR * panR;
         }
 
-        vs.phL = phL; vs.phModL = phM; vs.phR = phR; vs.phTrill = phT;
+        vs.phL = phL; vs.phModL = phM; vs.phR = phR;
+        vs.lfoPhase = lfoPh; vs.lfoFade = lfoFd;
+        vs.lfoRateJit = lfoRJ; vs.lfoAmpJit = lfoAJ;
         vs.fCurL = fCurL; vs.fCurR = fCurR;
         vs.clickPh = cPh; vs.clickRate = cRate;
         vs.bpS1 = s1; vs.bpS2 = s2; vs.prevWn = prevWn;
-        vs.rS1 = rs1; vs.rS2 = rs2; vs.distLp = dLp;
+        vs.rS1 = rs1; vs.rS2 = rs2;
+        vs.f1s1 = f1s1; vs.f1s2 = f1s2; vs.f2s1 = f2s1; vs.f2s2 = f2s2;
         vs.segProg = segP;
         vs.env = env;
     }
 
     k.rng = rng;
 
-    // DualFormantSvf living throat cavity (Synton Syrinx inspired, zipper-free ramp):
-    // UserCC4 (Throat) morphs continuously: Deep (280/780) -> Cavern (420/1650) -> Nasal (750/2450) -> Cry (1150/4200)
-    static const float kFormantF1[4] = { 280.0f, 420.0f,  750.0f, 1150.0f };
-    static const float kFormantF2[4] = { 780.0f, 1650.0f, 2450.0f, 4200.0f };
-    float invAct = 1.0f / (float)activeCount;
-    float throatPos = clampf(k.smCcPhrase + throatOffsetSum * invAct * 0.55f, 0.0f, 1.0f);
-    float fPos = throatPos * 3.0f;
-    int   fIdx = (int)fPos;
-    if (fIdx > 2) fIdx = 2;
-    float fFrac = fPos - (float)fIdx;
-    // Scale/keytracking from ModWheel shrinks/enlarges the creature's cavity naturally
-    float scaleTrack = fastExp2((k.smModWheel - 0.5f) * 0.85f);
-    float tgtF1 = clampf((kFormantF1[fIdx] + (kFormantF1[fIdx + 1] - kFormantF1[fIdx]) * fFrac) * scaleTrack, 120.0f, 8950.0f);
-    float tgtF2 = clampf((kFormantF2[fIdx] + (kFormantF2[fIdx + 1] - kFormantF2[fIdx]) * fFrac) * scaleTrack, 220.0f, 8950.0f);
-
-    float tgtF1G = fastTan(3.14159265f * tgtF1 * kInvSynthSr);
-    float tgtF2G = fastTan(3.14159265f * tgtF2 * kInvSynthSr);
-    float f1G = (k.prevF1G > 0.001f) ? k.prevF1G : tgtF1G;
-    float f2G = (k.prevF2G > 0.001f) ? k.prevF2G : tgtF2G;
-    float f1dG = (tgtF1G - f1G) * (1.0f / (float)kHalfBlock);
-    float f2dG = (tgtF2G - f2G) * (1.0f / (float)kHalfBlock);
-
-    float avgQ = cavityQSum * invAct;
-    float f1R = 0.28f - avgQ * 0.14f; // Q ~ 3.5 .. 7.1
-    float f2R = 0.26f - avgQ * 0.13f; // Q ~ 3.8 .. 7.7
-    // Pure at Feral=0 (8% subtle kiss), dramatic articulated cavity at Feral=1 (90%)
-    float cavityMix = clampf(0.08f + maxFeral * 0.82f, 0.08f, 0.90f);
-    float f1s1 = k.f1s1, f1s2 = k.f1s2, f2s1 = k.f2s1, f2s2 = k.f2s2;
-
     // 2x linear upsampling to 47916 Hz (16 -> 32 stereo interleaved frames)
     float prevL = k.prevOutL, prevR = k.prevOutR;
     for (int n = 0; n < kHalfBlock; ++n) {
         float l = accL[n];
         float r = accR[n];
-
-        // Parallel F1 / F2 cavity bandpass SVF on shared throat signal (preserves L/R stereo width)
-        float mIn = 0.5f * (l + r);
-        f1G += f1dG;
-        float f1RG = f1R + f1G;
-        float f1H  = 1.0f / (1.0f + f1RG * f1G);
-        float hp1  = (mIn - f1RG * f1s1 - f1s2) * f1H;
-        float bp1  = f1G * hp1 + f1s1; f1s1 = f1G * hp1 + bp1;
-        float lp1  = f1G * bp1 + f1s2; f1s2 = f1G * bp1 + lp1;
-
-        f2G += f2dG;
-        float f2RG = f2R + f2G;
-        float f2H  = 1.0f / (1.0f + f2RG * f2G);
-        float hp2  = (mIn - f2RG * f2s1 - f2s2) * f2H;
-        float bp2  = f2G * hp2 + f2s1; f2s1 = f2G * hp2 + bp2;
-        float lp2  = f2G * bp2 + f2s2; f2s2 = f2G * bp2 + lp2;
-
-        float vowel = (bp1 * 0.72f + bp2 * 0.58f) * 1.15f;
-        l = l * (1.0f - cavityMix * 0.65f) + vowel * cavityMix;
-        r = r * (1.0f - cavityMix * 0.65f) + vowel * cavityMix;
 
         if (drv > 0.01f) {
             l = l * (1.0f - drv) + softClip(l * drvGain) * drv;
@@ -745,8 +803,6 @@ uint8_t syrinxRenderBlock(int timbre, float *outStereo, float volumeGain) {
         prevL = curL;
         prevR = curR;
     }
-    k.f1s1 = f1s1; k.f1s2 = f1s2; k.f2s1 = f2s1; k.f2s2 = f2s2;
-    k.prevF1G = f1G; k.prevF2G = f2G;
     k.prevOutL = prevL;
     k.prevOutR = prevR;
 

@@ -20,6 +20,8 @@
 #include "FMDisplayMenu.h"
 #include "FMDisplayEditor.h"
 #include "FMDisplaySequencer.h"
+#include "FMDisplayDrum606.h"
+#include "FMDisplayDrum909.h"
 #include "SynthState.h"
 #include "Hexter.h"
 #include "Timbre.h"
@@ -338,6 +340,12 @@ void SynthState::twoButtonsPressed(int button1, int button2) {
     default:
         if (fullState.synthMode == SYNTH_MODE_SEQUENCER) {
             displaySequencer->twoButtonsPressed(button1, button2);
+        } else if (fullState.synthMode == SYNTH_MODE_EDIT_PFM3
+                && mixerState.instrumentState_[currentTimbre].engineType == TIMBRE_ENGINE_606) {
+            drum606EditorTwoButtons(this, currentTimbre, button1, button2);
+        } else if (fullState.synthMode == SYNTH_MODE_EDIT_PFM3
+                && mixerState.instrumentState_[currentTimbre].engineType == TIMBRE_ENGINE_909) {
+            drum909EditorTwoButtons(this, currentTimbre, button1, button2);
         }
         break;
     }

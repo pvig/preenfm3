@@ -19,11 +19,16 @@ void drum909Reset(int timbre);
 void drum909NoteOn(int timbre, uint8_t note, uint8_t velocity);
 // Renders BLOCK_SIZE stereo frames into outStereo scaled by gain. Returns 1 if sounding, 0 if silent.
 uint8_t drum909RenderBlock(int timbre, float *outStereo, float gain);
+bool    drum909HasRevBlock(int timbre);
+float*  drum909GetRevBlock();
 
 // Parameter accessors (for Phase 2 editor & preset persistence)
 Drum909Params* drum909GetParams(int timbre);
 void drum909ApplyParams(int timbre);
 void drum909SetParam(int timbre, int voice, int paramIdx, int value);
 int  drum909GetParam(int timbre, int voice, int paramIdx);
+
+bool drum909IsPartEnabled(int timbre, int drum);
+void drum909SetPartEnabled(int timbre, int drum, bool enabled);
 
 #endif /* SYNTH_DRUM909_TIMBRE_H_ */

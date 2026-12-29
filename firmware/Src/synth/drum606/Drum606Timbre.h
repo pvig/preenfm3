@@ -71,4 +71,19 @@ void    drum606SetParam(int timbre, int paramId, uint8_t value);
 void    drum606CopyParamsOut(int timbre, void *dst);
 void    drum606CopyParamsIn(int timbre, const void *src);
 
+enum Drum606Part {
+    D606_PART_BD = 0,
+    D606_PART_SD,
+    D606_PART_LT,
+    D606_PART_HT,
+    D606_PART_CH,
+    D606_PART_OH,
+    D606_PART_CY,
+    D606_PART_COUNT
+};
+
+bool drum606IsPartEnabled(int timbre, int part);
+void drum606SetPartEnabled(int timbre, int part, bool enabled);
+void drum606SetAllPartsEnabled(int timbre);
+
 #endif /* SYNTH_DRUM606_TIMBRE_H_ */

@@ -55,11 +55,20 @@ static const D606BtnDef kPartsBtns[6] = {
 };
 
 static const char *const kRootLabels[6] = {
-    "Parts", "Kit", "Arp/FX", "", "", ""
+    "Parts", "Kit", "Mute", "Arp/FX", "", ""
 };
 
-static uint8_t d606CurBtn __attribute__((section(".ram_d3"))) = 0u;
-static uint8_t d606SubPage[6] __attribute__((section(".ram_d3"))) = { 0, 0, 0, 0, 0, 0 };
+static const char *const kMutePartLabels[6] = {
+    "BD", "SD", "LT", "HT", "CH", "OH"
+};
+static const char *const kMuteBtnLabels[6] = {
+    "BD", "SD", "Toms", "CH", "OH", "Cym"
+};
+
+static uint8_t  d606CurBtn __attribute__((section(".ram_d3"))) = 0u;
+static uint8_t  d606SubPage[6] __attribute__((section(".ram_d3"))) = { 0, 0, 0, 0, 0, 0 };
+static uint8_t  d606MuteComboAnchor __attribute__((section(".ram_d3"))) = 0xFFu;
+static uint32_t d606MuteComboTick __attribute__((section(".ram_d3"))) = 0u;
 
 static const D606PageDef& currentPage(int mainPage) {
     if (mainPage == 1) return kPagesKit[0];
@@ -174,9 +183,29 @@ static void drawD606Cell(FirmwareTftDisplay *tft, int timbre, const D606PageDef 
     }
 }
 
+static void drawD606MuteCell(FirmwareTftDisplay *tft, int timbre, int enc) {
+    static const uint8_t kColX[3] = { 2, 88, 176 };
+    int col = enc % 3;
+    int row = enc / 3;
+    uint8_t x = kColX[col];
+    uint16_t nameY = (row == 0) ? 56 : 100;
+    uint16_t valY  = (row == 0) ? 74 : 118;
+
+    tft->setCharBackgroundColor(COLOR_BLACK);
+    tft->setCharColor(COLOR_LIGHT_GRAY);
+    tft->setCursorInPixel(x, nameY);
+    tft->print(kMutePartLabels[enc]);
+    tft->print("   ");
+
+    bool on = drum606IsPartEnabled(timbre, enc);
+    tft->setCharColor(on ? COLOR_GREEN : COLOR_RED);
+    tft->setCursorInPixel(x, valY);
+    tft->print(on ? "ON   " : "OFF  ");
+}
+
 void drum606EditorRefresh(FirmwareTftDisplay *tft, SynthState *synthState, int timbre, int &refreshStatus, int &endRefreshStatus) {
     int mainPage = synthState->fullState.mainPage;
-    if (mainPage != -1 && mainPage != 0 && mainPage != 1) {
+    if (mainPage != -1 && mainPage != 0 && mainPage != 1 && mainPage != 2) {
         mainPage = -1;
         synthState->fullState.mainPage = -1;
     }
@@ -236,7 +265,13 @@ void drum606EditorRefresh(FirmwareTftDisplay *tft, SynthState *synthState, int t
             tft->setCharBackgroundColor(COLOR_DARK_GRAY);
             tft->setCharColor(COLOR_WHITE);
             tft->setCursorInPixel(4, 27);
-            tft->print(pg.title);
+            if (mainPage == 2) {
+                tft->print("Parts On/Off  Cym:");
+                tft->setCharColor(drum606IsPartEnabled(timbre, D606_PART_CY) ? COLOR_GREEN : COLOR_RED);
+                tft->print(drum606IsPartEnabled(timbre, D606_PART_CY) ? "ON " : "OFF");
+            } else {
+                tft->print(pg.title);
+            }
             tft->setCharBackgroundColor(COLOR_BLACK);
             break;
         case 18:
@@ -252,20 +287,42 @@ void drum606EditorRefresh(FirmwareTftDisplay *tft, SynthState *synthState, int t
                 bool isSelected = (btn == (int) d606CurBtn);
                 drawD606Button(tft, kPartsBtns[btn].label, (uint8_t) btn,
                                numPages, isSelected ? (uint8_t) (curSub + 1u) : 0u, true);
+            } else if (mainPage == 2) {
+                bool on = true;
+                if (btn == 0) on = drum606IsPartEnabled(timbre, D606_PART_BD);
+                else if (btn == 1) on = drum606IsPartEnabled(timbre, D606_PART_SD);
+                else if (btn == 2) on = drum606IsPartEnabled(timbre, D606_PART_LT) || drum606IsPartEnabled(timbre, D606_PART_HT);
+                else if (btn == 3) on = drum606IsPartEnabled(timbre, D606_PART_CH);
+                else if (btn == 4) on = drum606IsPartEnabled(timbre, D606_PART_OH);
+                else if (btn == 5) on = drum606IsPartEnabled(timbre, D606_PART_CY);
+                drawD606Button(tft, kMuteBtnLabels[btn], (uint8_t) btn, 1u, on ? 1u : 0u, true);
             } else {
-                drawD606Button(tft, (btn == 0) ? "Kit" : "", (uint8_t) btn, (btn == 0) ? 1 : 0, (btn == 0) ? 1 : 0, btn == 0);
+                const char *lbl = (btn == 0) ? "Parts" : ((btn == 1) ? "Kit" : ((btn == 2) ? "Mute" : ""));
+                drawD606Button(tft, lbl, (uint8_t) btn, (btn <= 2) ? 1u : 0u, (btn == mainPage) ? 1u : 0u, btn <= 2);
             }
             break;
         }
         case 12:
-            drawD606Cell(tft, timbre, pg, 0, false);
-            drawD606Cell(tft, timbre, pg, 1, false);
-            drawD606Cell(tft, timbre, pg, 2, false);
+            if (mainPage == 2) {
+                drawD606MuteCell(tft, timbre, 0);
+                drawD606MuteCell(tft, timbre, 1);
+                drawD606MuteCell(tft, timbre, 2);
+            } else {
+                drawD606Cell(tft, timbre, pg, 0, false);
+                drawD606Cell(tft, timbre, pg, 1, false);
+                drawD606Cell(tft, timbre, pg, 2, false);
+            }
             break;
         case 11:
-            drawD606Cell(tft, timbre, pg, 3, false);
-            drawD606Cell(tft, timbre, pg, 4, false);
-            drawD606Cell(tft, timbre, pg, 5, false);
+            if (mainPage == 2) {
+                drawD606MuteCell(tft, timbre, 3);
+                drawD606MuteCell(tft, timbre, 4);
+                drawD606MuteCell(tft, timbre, 5);
+            } else {
+                drawD606Cell(tft, timbre, pg, 3, false);
+                drawD606Cell(tft, timbre, pg, 4, false);
+                drawD606Cell(tft, timbre, pg, 5, false);
+            }
             drawD606Badge(tft);
             tft->restartRefreshTft();
             break;
@@ -281,8 +338,16 @@ void drum606EditorRefresh(FirmwareTftDisplay *tft, SynthState *synthState, int t
 }
 
 void drum606EditorEncoder(FirmwareTftDisplay *tft, SynthState *synthState, int timbre, int encoder6, int ticks) {
-    if (encoder6 < 0 || encoder6 >= 6) return;
+    if (encoder6 < 0 || encoder6 >= 6 || ticks == 0) return;
     int mainPage = synthState->fullState.mainPage;
+    if (mainPage == 2) {
+        bool targetOn = (ticks > 0);
+        if (drum606IsPartEnabled(timbre, encoder6) != targetOn) {
+            drum606SetPartEnabled(timbre, encoder6, targetOn);
+            drawD606MuteCell(tft, timbre, encoder6);
+        }
+        return;
+    }
     if (mainPage != 0 && mainPage != 1) return;
 
     const D606PageDef &pg = currentPage(mainPage);
@@ -299,8 +364,24 @@ void drum606EditorEncoder(FirmwareTftDisplay *tft, SynthState *synthState, int t
     }
 }
 
+static void toggleD606MuteButton(int timbre, uint8_t idx) {
+    switch (idx) {
+    case 0: drum606SetPartEnabled(timbre, D606_PART_BD, !drum606IsPartEnabled(timbre, D606_PART_BD)); break;
+    case 1: drum606SetPartEnabled(timbre, D606_PART_SD, !drum606IsPartEnabled(timbre, D606_PART_SD)); break;
+    case 2: {
+        bool on = !(drum606IsPartEnabled(timbre, D606_PART_LT) || drum606IsPartEnabled(timbre, D606_PART_HT));
+        drum606SetPartEnabled(timbre, D606_PART_LT, on);
+        drum606SetPartEnabled(timbre, D606_PART_HT, on);
+        break;
+    }
+    case 3: drum606SetPartEnabled(timbre, D606_PART_CH, !drum606IsPartEnabled(timbre, D606_PART_CH)); break;
+    case 4: drum606SetPartEnabled(timbre, D606_PART_OH, !drum606IsPartEnabled(timbre, D606_PART_OH)); break;
+    case 5: drum606SetPartEnabled(timbre, D606_PART_CY, !drum606IsPartEnabled(timbre, D606_PART_CY)); break;
+    default: break;
+    }
+}
+
 void drum606EditorButton(SynthState *synthState, int timbre, int button) {
-    (void) timbre;
     int mainPage = synthState->fullState.mainPage;
 
     if (mainPage == -1) {
@@ -309,6 +390,8 @@ void drum606EditorButton(SynthState *synthState, int timbre, int button) {
         } else if (button == BUTTON_PFM3_2) {
             synthState->fullState.mainPage = 1; // Kit
         } else if (button == BUTTON_PFM3_3) {
+            synthState->fullState.mainPage = 2; // Mute (Parts On/Off)
+        } else if (button == BUTTON_PFM3_4) {
             synthState->fullState.mainPage = 4; // Arp/FX
             synthState->fullState.editPage = 0;
         } else {
@@ -332,7 +415,33 @@ void drum606EditorButton(SynthState *synthState, int timbre, int button) {
             d606CurBtn = b;
         }
         synthState->propagateNewPfm3Page();
+    } else if (mainPage == 1 && button >= BUTTON_PFM3_1 && button <= BUTTON_PFM3_3) {
+        synthState->fullState.mainPage = button - BUTTON_PFM3_1;
+        synthState->propagateNewPfm3Page();
+    } else if (mainPage == 2 && button >= BUTTON_PFM3_1 && button <= BUTTON_PFM3_6) {
+        toggleD606MuteButton(timbre, (uint8_t) (button - BUTTON_PFM3_1));
+        synthState->propagateNewPfm3Page();
     }
+}
+
+void drum606EditorTwoButtons(SynthState *synthState, int timbre, int button1, int button2) {
+    if (synthState == 0 || synthState->fullState.mainPage != 2) return;
+    if (button1 < BUTTON_PFM3_1 || button1 > BUTTON_PFM3_6
+            || button2 < BUTTON_PFM3_1 || button2 > BUTTON_PFM3_6
+            || button1 == button2) {
+        return;
+    }
+    uint8_t b1 = (uint8_t) (button1 - BUTTON_PFM3_1);
+    uint8_t b2 = (uint8_t) (button2 - BUTTON_PFM3_1);
+    uint32_t now = HAL_GetTick();
+    // Encoders emits (B1,B2), (B1,B3)... for 3..6 simultaneous buttons: toggle anchor b1 once per chord
+    if (b1 != d606MuteComboAnchor || (now - d606MuteComboTick) >= 350u) {
+        toggleD606MuteButton(timbre, b1);
+        d606MuteComboAnchor = b1;
+    }
+    toggleD606MuteButton(timbre, b2);
+    d606MuteComboTick = now;
+    synthState->propagateNewPfm3Page();
 }
 
 void drum606EditorButtonLong(SynthState *synthState, int timbre, int button) {
@@ -347,5 +456,8 @@ void drum606EditorButtonLong(SynthState *synthState, int timbre, int button) {
         }
     } else if (mainPage == 1 && button == BUTTON_PFM3_1) {
         drum606NoteOn(timbre, 36u, 115u);
+    } else if (mainPage == 2) {
+        static const uint8_t kMuteAudNotes[6] = { 36, 38, 41, 42, 46, 49 };
+        drum606NoteOn(timbre, kMuteAudNotes[button - BUTTON_PFM3_1], 115u);
     }
 }
