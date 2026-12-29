@@ -26,6 +26,7 @@
 #include "Drum606Timbre.h"
 #include "EfmTimbre.h"
 #include "OrgTimbre.h"
+#include "SyrinxTimbre.h"
 
 #define INV127 .00787401574803149606f
 #define INV16 .0625
@@ -360,7 +361,7 @@ void Timbre::initVoicePointer(int n, Voice *voice) {
 
 void Timbre::noteOn(char note, char velocity) {
     uint8_t eng = mixerState_->instrumentState_[timbreNumber_].engineType;
-    if (unlikely(eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303 || eng == TIMBRE_ENGINE_FMINI || eng == TIMBRE_ENGINE_606 || eng == TIMBRE_ENGINE_EFM || eng == TIMBRE_ENGINE_ORG)) {
+    if (unlikely(eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303 || eng == TIMBRE_ENGINE_FMINI || eng == TIMBRE_ENGINE_606 || eng == TIMBRE_ENGINE_EFM || eng == TIMBRE_ENGINE_ORG || eng == TIMBRE_ENGINE_SYRINX)) {
         if (params_.engineArp1.clock) {
             arpeggiatorNoteOn(note, velocity);
         } else {
@@ -385,7 +386,7 @@ void Timbre::noteOn(char note, char velocity) {
 
 void Timbre::noteOff(char note) {
     uint8_t eng = mixerState_->instrumentState_[timbreNumber_].engineType;
-    if (unlikely(eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303 || eng == TIMBRE_ENGINE_FMINI || eng == TIMBRE_ENGINE_606 || eng == TIMBRE_ENGINE_EFM || eng == TIMBRE_ENGINE_ORG)) {
+    if (unlikely(eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303 || eng == TIMBRE_ENGINE_FMINI || eng == TIMBRE_ENGINE_606 || eng == TIMBRE_ENGINE_EFM || eng == TIMBRE_ENGINE_ORG || eng == TIMBRE_ENGINE_SYRINX)) {
         if (params_.engineArp1.clock) {
             arpeggiatorNoteOff(note);
         } else {
@@ -470,6 +471,14 @@ void Timbre::preenNoteOn(char note, char velocity, bool restored) {
     if (unlikely(eng == TIMBRE_ENGINE_ORG)) {
         if (numberOfVoices_ > 0) {
             orgNoteOn(timbreNumber_, (uint8_t) (note & 0x7f), (uint8_t) velocity);
+        }
+        return;
+    }
+    if (unlikely(eng == TIMBRE_ENGINE_SYRINX)) {
+        if (numberOfVoices_ > 0) {
+            uint8_t n7 = (uint8_t) (note & 0x7f);
+            float f = mixerState_->instrumentState_[timbreNumber_].scaleFrequencies[n7];
+            syrinxNoteOnFreq(timbreNumber_, n7, (uint8_t) velocity, f);
         }
         return;
     }
@@ -584,6 +593,10 @@ void Timbre::preenNoteOff(char note, bool restoreNotes) {
     }
     if (unlikely(eng == TIMBRE_ENGINE_FMINI)) {
         fminiNoteOff(timbreNumber_, (uint8_t) (note & 0x7f));
+        return;
+    }
+    if (unlikely(eng == TIMBRE_ENGINE_SYRINX)) {
+        syrinxNoteOff(timbreNumber_, (uint8_t) (note & 0x7f));
         return;
     }
     if (unlikely(numberOfVoices_ == 0)) {
@@ -994,6 +1007,18 @@ uint8_t Timbre::renderOrgBlock(float volumeGain) {
         return active;
     }
     return orgRenderBlock(timbreNumber_, sampleBlock_, volumeGain);
+}
+
+uint8_t Timbre::renderSyrinxBlock(float volumeGain) {
+    if (params_.effect1.type != FILTER_OFF && numberOfVoices_ > 0 && voiceNumber_[0] >= 0) {
+        Voice *v0 = voices_[voiceNumber_[0]];
+        float *vBuf = v0->getSampleBlock();
+        uint8_t active = syrinxRenderBlock(timbreNumber_, vBuf, volumeGain);
+        v0->fxAfterBlock();
+        memcpy(sampleBlock_, vBuf, sizeof(float) * BLOCK_SIZE * 2);
+        return active;
+    }
+    return syrinxRenderBlock(timbreNumber_, sampleBlock_, volumeGain);
 }
 
 bool Timbre::hasRenderedAudio() const {
@@ -2275,6 +2300,8 @@ void Timbre::setMatrixSource(enum SourceEnum source, float newValue) {
         efmSetModSource(timbreNumber_, (int) source, newValue);
     } else if (unlikely(mixerState_ != 0 && mixerState_->instrumentState_[timbreNumber_].engineType == TIMBRE_ENGINE_ORG)) {
         orgSetModSource(timbreNumber_, (int) source, newValue);
+    } else if (unlikely(mixerState_ != 0 && mixerState_->instrumentState_[timbreNumber_].engineType == TIMBRE_ENGINE_SYRINX)) {
+        syrinxSetModSource(timbreNumber_, (int) source, newValue);
     }
     for (int k = 0; k < numberOfVoices_; k++) {
         voices_[voiceNumber_[k]]->matrix.setSource(source, newValue);

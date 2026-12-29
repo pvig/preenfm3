@@ -28,6 +28,7 @@
 #include "Drum606Timbre.h"
 #include "EfmTimbre.h"
 #include "OrgTimbre.h"
+#include "SyrinxTimbre.h"
 #include "Menu.h"
 #include "Sequencer.h"
 #include "MidiDecoder.h"
@@ -265,6 +266,18 @@ bool Synth::isTimbreOrg(uint8_t timbre) const {
             && synthState_->mixerState.instrumentState_[timbre].engineType == TIMBRE_ENGINE_ORG);
 }
 
+bool Synth::isTimbreSyrinx(uint8_t timbre) const {
+    return (timbre < NUMBER_OF_TIMBRES && synthState_ != 0
+            && synthState_->mixerState.instrumentState_[timbre].engineType == TIMBRE_ENGINE_SYRINX);
+}
+
+uint8_t Synth::getUserCC(uint8_t idx) const {
+    if (synthState_ == 0 || idx >= 4u) {
+        return 0u;
+    }
+    return synthState_->mixerState.userCC_[idx];
+}
+
 uint8_t Synth::getTimbreMidiChannel(uint8_t timbre) const {
     if (timbre >= NUMBER_OF_TIMBRES || synthState_ == 0) {
         return 0u;
@@ -498,7 +511,7 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
         // timbres_[t].cleanNextBlock();
         if (likely(this->synthState_->mixerState.instrumentState_[t].numberOfVoices > 0)) {
             uint8_t eng = this->synthState_->mixerState.instrumentState_[t].engineType;
-            if (eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303 || eng == TIMBRE_ENGINE_FMINI || eng == TIMBRE_ENGINE_606 || eng == TIMBRE_ENGINE_EFM || eng == TIMBRE_ENGINE_ORG) {
+            if (eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303 || eng == TIMBRE_ENGINE_FMINI || eng == TIMBRE_ENGINE_606 || eng == TIMBRE_ENGINE_EFM || eng == TIMBRE_ENGINE_ORG || eng == TIMBRE_ENGINE_SYRINX) {
                 timbres_[t].updateArpegiatorInternalClock();
                 continue;
             }
@@ -595,6 +608,10 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
             hasAudio = (act > 0u);
         } else if (eng == TIMBRE_ENGINE_ORG) {
             uint8_t act = timbres_[timbre].renderOrgBlock(volGain);
+            numberOfPlayingVoices_ += act;
+            hasAudio = (act > 0u);
+        } else if (eng == TIMBRE_ENGINE_SYRINX) {
+            uint8_t act = timbres_[timbre].renderSyrinxBlock(volGain);
             numberOfPlayingVoices_ += act;
             hasAudio = (act > 0u);
         } else {
@@ -845,6 +862,8 @@ void Synth::afterNewMixerLoad() {
             efmReset(timbre);
         } else if (eng == TIMBRE_ENGINE_ORG) {
             orgReset(timbre);
+        } else if (eng == TIMBRE_ENGINE_SYRINX) {
+            syrinxReset(timbre);
         }
     }
 
@@ -1043,6 +1062,8 @@ void Synth::newMixerValue(uint8_t valueType, uint8_t timbre, float oldValue, flo
                 efmReset(timbre);
             } else if ((int) newValue == TIMBRE_ENGINE_ORG) {
                 orgReset(timbre);
+            } else if ((int) newValue == TIMBRE_ENGINE_SYRINX) {
+                syrinxReset(timbre);
             }
             break;
         case MIXER_VALUE_NUMBER_OF_VOICES:

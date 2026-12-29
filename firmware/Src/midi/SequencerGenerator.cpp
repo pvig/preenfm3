@@ -877,8 +877,113 @@ static void generateTb303Track(Sequencer *seq, uint8_t track, uint8_t density, u
     refreshTrackStepActivated(seq, track);
 }
 
+// Bioacoustic Birdsong & Starling generator for SyrinxTimbre (notes 36..43 = COU..STR).
+// 1 noteOn = 1 crisp syllable, so the sequencer owns ALL phrasing:
+//   - COU (36): authentic 2-note pair (call + softer minor-3rd reply)
+//   - HIB (37): single spacious hoot
+//   - MRL/RSG (38/40): melodic 2-4 syllable bursts
+//   - MES/STR (39/43): crisp heterogeneous micro-bursts & double-calls (ratchets)
+static void generateSyrinxTrack(Sequencer *seq, uint8_t track, uint8_t density, uint8_t spice) {
+    if (seq == 0 || track >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    seq->setTrackHarmFollow(track, false);
+    seq->setNoteClockDiv(track, (density < 35u) ? 2u : 1u);
+
+    uint8_t steps = seq->getNoteSteps(track);
+    uint16_t limitSub = (uint16_t) steps * 4u;
+    if (limitSub > 256u) limitSub = 256u;
+
+    StepSeqValue *buf = seq->stepGetSequence(track);
+    clearTrackSteps(seq, track);
+
+    static const uint8_t kSpeciesPool[12] = {
+        38u, 38u, // MRL (Merle)
+        40u, 40u, // RSG (Rossignol)
+        39u, 39u, // MES (Mésange)
+        43u, 43u, // STR (Étourneau bicaméral)
+        36u,      // COU (Coucou, 2-note motif)
+        37u,      // HIB (Hibou, solitary)
+        41u,      // MOU (Mouette)
+        42u       // CRN (Corneille)
+    };
+    static const uint8_t kAnswerSpecies[8] = {
+        37u, 36u, 40u, 43u, 38u, 42u, 41u, 39u
+    };
+
+    uint8_t st = (uint8_t) seqGenRandRange(steps < 4u ? steps : 2u);
+    uint8_t lastLead = 38u;
+
+    while (st < steps) {
+        uint8_t lead = kSpeciesPool[seqGenRandRange(12u)];
+        if (lead == lastLead && seqGenRandRange(100u) < 60u) {
+            lead = kSpeciesPool[seqGenRandRange(12u)];
+        }
+        lastLead = lead;
+
+        uint8_t burstLen;
+        if (lead == 36u) {
+            burstLen = 2u; // Cuckoo is ALWAYS a 2-note motif!
+        } else if (lead == 37u || lead == 41u) {
+            burstLen = 1u; // Owl / Gull solitary call
+        } else {
+            uint8_t maxCalls = (density >= 70u) ? 4u : ((density >= 40u) ? 3u : 2u);
+            burstLen = (uint8_t) (2u + seqGenRandRange(maxCalls));
+        }
+
+        for (uint8_t c = 0u; c < burstLen && st < steps; ++c) {
+            uint8_t note = lead;
+            uint8_t vel;
+            if (lead == 36u) {
+                vel = (c == 0u) ? (uint8_t) (102u + seqGenRandRange(20u))
+                                : (uint8_t) (84u + seqGenRandRange(20u));
+            } else if (c == 0u) {
+                vel = (uint8_t) (96u + seqGenRandRange(26u));
+            } else if (spice >= 35u && c == (uint8_t) (burstLen - 1u) && seqGenRandRange(100u) < (uint32_t) (45u + spice / 3u)) {
+                note = kAnswerSpecies[(lead - 36u) & 7u];
+                vel = (uint8_t) (60u + seqGenRandRange(32u));
+            } else {
+                vel = (uint8_t) (74u + seqGenRandRange(36u));
+            }
+
+            uint16_t micro = (spice >= 20u) ? (uint16_t) seqGenRandRange(3u) : 0u;
+            uint16_t startSub = (uint16_t) st * 4u + micro;
+            if (startSub >= limitSub) break;
+
+            if ((note == 43u || note == 39u) && spice >= 45u && seqGenRandRange(100u) < (uint32_t) (32u + spice / 3u)) {
+                writeRatchetEvent(buf, (uint16_t) st * 4u, limitSub, vel, note);
+            } else {
+                uint16_t gate = (note == 36u || note == 37u || note == 41u) ? 3u : 2u;
+                writeStepEvent(buf, startSub, gate, limitSub, vel, &note, 1u);
+            }
+
+            uint8_t innerGap;
+            if (lead == 36u) {
+                innerGap = 2u; // Tight musical "cuc-koo" spacing
+            } else if (note == 43u || note == 39u) {
+                innerGap = (uint8_t) (1u + seqGenRandRange(2u));
+            } else {
+                innerGap = (uint8_t) (1u + seqGenRandRange(3u));
+            }
+            st = (uint8_t) (st + innerGap);
+        }
+
+        uint8_t minPause = (density >= 75u) ? 2u : ((density >= 45u) ? 4u : 6u);
+        uint8_t spanPause = (density >= 75u) ? 4u : ((density >= 45u) ? 6u : 8u);
+        st = (uint8_t) (st + minPause + seqGenRandRange(spanPause));
+    }
+
+    setTrackProfile(seq, track, SEQ_TRK_FAM_PERC, 36u, 43u, 0u);
+    seq->generateSyrinxMotion(track, spice);
+    refreshTrackStepActivated(seq, track);
+}
+
 static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, uint8_t density, uint8_t spice) {
     if (seq == 0 || track >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    if (seq->isTimbreSyrinx(track)) {
+        generateSyrinxTrack(seq, track, density, spice);
         return;
     }
     if (seq->isTimbreDrum909(track) || seq->isTimbreDrum606(track) || seq->isTimbreEfm(track) || seq->isTimbreOrg(track)) {
@@ -2235,6 +2340,10 @@ static void generateDrumRoleTrack(Sequencer *seq, uint8_t track, uint8_t drumRol
     StepSeqValue *buf = seq->stepGetSequence(track);
     clearTrackSteps(seq, track);
 
+    if (seq->isTimbreSyrinx(track)) {
+        generateSyrinxTrack(seq, track, density, spice);
+        return;
+    }
     if (seq->isTimbreDrum909(track) || seq->isTimbreDrum606(track) || seq->isTimbreEfm(track) || seq->isTimbreOrg(track)) {
         generateDrum909Track(seq, track, density, spice);
         return;
@@ -2437,7 +2546,7 @@ void seqGenActionGen(Sequencer *seq) {
             ? (uint8_t) (1u + seqGenRandRange(3u)) : (uint8_t) CP_CLOSE;
         seqGen.activePolyMode = POLY_STANDARD;
         applyMusicalClockDiv(seq, t, seqGen.trackStyle, false);
-        if (!seq->isTimbreDrum909(t) && !seq->isTimbreDrum606(t) && !seq->isTimbreEfm(t) && !seq->isTimbreOrg(t) && seqGen.trackStyle != SEQ_GEN_STYLE_PERC && seq->getHarmonicGrid().valid == 0u) {
+        if (!seq->isTimbreDrum909(t) && !seq->isTimbreDrum606(t) && !seq->isTimbreEfm(t) && !seq->isTimbreOrg(t) && !seq->isTimbreSyrinx(t) && seqGen.trackStyle != SEQ_GEN_STYLE_PERC && seq->getHarmonicGrid().valid == 0u) {
             uint8_t genScale = (scaleType == 0u) ? (uint8_t) ((seqGen.trackStyle == SEQ_GEN_STYLE_AIRY) ? SC_PMAJ : SC_DOR) : scaleType;
             uint16_t cycleReal = (uint16_t) seq->getNoteSteps(t) * (uint16_t) seq->getNoteClockDiv(t);
             buildHarmonicGrid(seq, root, genScale, seqGen.activeHarmEngine, seqGen.spice, cycleReal);

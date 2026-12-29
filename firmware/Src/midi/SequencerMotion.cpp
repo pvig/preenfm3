@@ -963,3 +963,69 @@ void Sequencer::generateCCMotion(uint8_t instrument, uint8_t ccFilter, uint8_t s
     setSeqActivated(instrument);
     seqExtra.tracks[instrument].motionCursorOutOfSync = 1;
 }
+
+void Sequencer::generateSyrinxMotion(uint8_t instrument, uint8_t spice) {
+    if (instrument >= NUMBER_OF_TIMBRES || synth_ == 0) {
+        return;
+    }
+    uint16_t loopLen = getMotionTimerLen(instrument);
+    if (loopLen < 64u) {
+        loopLen = 64u;
+    }
+
+    const uint8_t cc1 = synth_->getUserCC(0u); // Pitch Contour
+    const uint8_t cc2 = synth_->getUserCC(1u); // Trill Rate
+    const uint8_t cc3 = synth_->getUserCC(2u); // Syrinx Roughness
+    const uint8_t cc4 = synth_->getUserCC(3u); // Phrase / Gap
+
+    // UserCC1: Pitch Contour (alternating falling / flat / rising arches)
+    if (!isBlacklistedMotionCC(cc1)) {
+        clearCC(instrument, cc1);
+        static const uint8_t kContourNodes[4] = { 26u, 64u, 98u, 52u };
+        for (uint8_t k = 0; k < 4u; ++k) {
+            uint16_t when = (uint16_t) (((uint32_t) k * (uint32_t) loopLen) / 4u);
+            uint8_t jitter = (uint8_t) (ccGenRandByte((uint32_t) k + 11u) % 21u);
+            int val = (int) kContourNodes[k] + (int) jitter - 10;
+            if (val < 8) val = 8;
+            if (val > 120) val = 120;
+            insertOrderedAction(instrument, when, SEQ_ACTION_CC, cc1, (uint8_t) val, 0);
+        }
+    }
+
+    // UserCC2: Trill Rate (breathing smooth Bezier wave)
+    if (!isBlacklistedMotionCC(cc2)) {
+        clearCC(instrument, cc2);
+        uint8_t peak = (uint8_t) (74u + (spice * 44u) / 100u);
+        uint8_t vals[4] = { 18u, peak, 32u, (uint8_t) (peak > 16u ? peak - 14u : peak) };
+        for (uint8_t k = 0; k < 4u; ++k) {
+            uint16_t when = (uint16_t) (((uint32_t) k * (uint32_t) loopLen) / 4u);
+            insertOrderedAction(instrument, when, SEQ_ACTION_CC, cc2, vals[k], 0);
+        }
+    }
+
+    // UserCC3: Syrinx Roughness (stepped pulses driving pure <-> clicks/rasp on STR)
+    if (!isBlacklistedMotionCC(cc3)) {
+        clearCC(instrument, cc3);
+        uint8_t maxRough = (uint8_t) (48u + (spice * 74u) / 100u);
+        for (uint8_t k = 0; k < 6u; ++k) {
+            uint16_t when = (uint16_t) (((uint32_t) k * (uint32_t) loopLen) / 6u);
+            uint8_t r = ccGenRandByte((uint32_t) k * 5u + 29u);
+            uint8_t val = (uint8_t) (10u + (r % (maxRough > 10u ? maxRough : 11u)));
+            insertOrderedAction(instrument, when, SEQ_ACTION_CC, cc3, val, SEQ_MOTION_CURVE_HOLD);
+        }
+    }
+
+    // UserCC4: Throat (Formant Morph across Deep -> Cavernous -> Nasal -> High Cry)
+    if (!isBlacklistedMotionCC(cc4)) {
+        clearCC(instrument, cc4);
+        static const uint8_t kThroatNodes[4] = { 12u, 48u, 88u, 120u };
+        for (uint8_t k = 0; k < 4u; ++k) {
+            uint16_t when = (uint16_t) (((uint32_t) k * (uint32_t) loopLen) / 4u);
+            uint8_t shift = (uint8_t) ((ccGenRandByte((uint32_t) k * 3u + 41u) + spice) & 3u);
+            insertOrderedAction(instrument, when, SEQ_ACTION_CC, cc4, kThroatNodes[shift], 0);
+        }
+    }
+
+    setSeqActivated(instrument);
+    seqExtra.tracks[instrument].motionCursorOutOfSync = 1;
+}
