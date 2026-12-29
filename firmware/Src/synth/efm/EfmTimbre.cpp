@@ -167,7 +167,9 @@ struct EfmVoiceState {
 
     // Per-block precomputed coefficients (computed once in control-rate prep)
     float blkCarInc;
+    float blkCarIncStep;
     float blkModInc;
+    float blkModIncStep;
     float blkOp3Inc;
     float blkFmScale;
     float blkFbAmt;
@@ -223,6 +225,7 @@ struct EfmKitSlot {
     float    svfIc1L, svfIc2L, svfIc1R, svfIc2R;
     float    holdL, holdR;
     float    prevOutL, prevOutR;
+    float    prevPreL, prevPreR;
     float    decimPhase;
     uint32_t metalPh[4];
 
@@ -408,7 +411,7 @@ void efmNoteOn(int timbre, uint8_t note, uint8_t velocity) {
     const EfmVoiceParams &vp = p.voice[vType];
 
     float velNorm = (float)velocity * (1.0f / 127.0f);
-    float velGain = 0.25f + 0.75f * velNorm * velNorm;
+    float velGain = 0.28f + 0.72f * (0.60f * velNorm + 0.40f * velNorm * velNorm);
     float bdProtNorm = (float)p.bdProt * (1.0f / 127.0f);
     float voiceChaosScale = (vType == EFM_VOICE_BD) ? (1.0f - 0.85f * bdProtNorm) : 1.0f;
 
@@ -516,8 +519,8 @@ void efmNoteOn(int timbre, uint8_t note, uint8_t velocity) {
             v.curPan       = v.targetPan;
             v.curLevel     = v.targetLevel;
         }
-        v.attackEnv = (v.ampEnv > 0.15f) ? 1.0f : 0.25f;
-        v.attackInc = 1.0f / (0.0012f * kSynthSr);
+        v.attackEnv = (v.ampEnv > 0.15f) ? 1.0f : 0.50f;
+        v.attackInc = 1.0f / (0.00012f * kSynthSr);
         v.ampEnv    = (v.ampEnv > 0.85f) ? v.ampEnv : 1.0f;
     } else {
         // Poly / Tight: cross-voice Pitch + Ratio + FM glide!
@@ -559,7 +562,7 @@ void efmNoteOn(int timbre, uint8_t note, uint8_t velocity) {
         } else {
             v.attackEnv  = 0.35f;
         }
-        v.attackInc = 1.0f / (0.0007f * kSynthSr);
+        v.attackInc = 1.0f / (0.00012f * kSynthSr);
         v.ampEnv    = 1.0f;
     }
 
@@ -752,20 +755,28 @@ static void efmPrepareBlock(EfmKitSlot &k, const EfmParams &p, float volumeGain,
         const float pMul = isBd ? pitchMulBd : pitchMulPerc;
         const float rMul = isBd ? ratioMulBd : ratioMulPerc;
 
-        float instHz = vs.curPitchHz * pMul * fastExp2(vs.hitDriftPitch * (1.0f / 12.0f));
+        float baseInstHz = clampf(vs.curPitchHz * pMul * fastExp2(vs.hitDriftPitch * (1.0f / 12.0f)), 16.0f, 11000.0f);
+        float startSw = 1.0f;
+        float endSw   = 1.0f;
         if (vs.sweepEnv > 0.0005f && fabsf(vs.sweepSemis) > 0.05f) {
-            instHz *= fastExp2(vs.sweepSemis * vs.sweepEnv * (1.0f / 12.0f));
+            startSw = fastExp2(vs.sweepSemis * vs.sweepEnv * (1.0f / 12.0f));
             vs.sweepEnv *= vs.sweepDecayMul;
+            endSw = fastExp2(vs.sweepSemis * vs.sweepEnv * (1.0f / 12.0f));
         }
-        instHz = clampf(instHz, 16.0f, 11000.0f);
+        float startHz = clampf(baseInstHz * startSw, 16.0f, 11000.0f);
+        float endHz   = clampf(baseInstHz * endSw,   16.0f, 11000.0f);
         float effRatio = clampf((vs.curRatio + vs.hitDriftRatio) * rMul, 0.12f, 14.5f);
-        float modHz = clampf(instHz * effRatio, 10.0f, 11500.0f);
+        float startModHz = clampf(startHz * effRatio, 10.0f, 11500.0f);
+        float endModHz   = clampf(endHz   * effRatio, 10.0f, 11500.0f);
 
-        vs.blkCarInc  = instHz * kInvSynthSr;
-        vs.blkModInc  = modHz  * kInvSynthSr;
-        vs.blkOp3Inc  = (vs.curOp3Amt > 0.003f)
-                      ? (clampf(instHz * (1.41421f + vs.curColor * 2.31f), 20.0f, 11500.0f) * kInvSynthSr)
-                      : 0.0f;
+        constexpr float kInvHalfBlock = 1.0f / (float)kHalfBlock;
+        vs.blkCarInc     = startHz * kInvSynthSr;
+        vs.blkCarIncStep = (endHz - startHz) * (kInvSynthSr * kInvHalfBlock);
+        vs.blkModInc     = startModHz * kInvSynthSr;
+        vs.blkModIncStep = (endModHz - startModHz) * (kInvSynthSr * kInvHalfBlock);
+        vs.blkOp3Inc     = (vs.curOp3Amt > 0.003f)
+                         ? (clampf(startHz * (1.41421f + vs.curColor * 2.31f), 20.0f, 11500.0f) * kInvSynthSr)
+                         : 0.0f;
         vs.blkFmScale = vs.curFmAmt * globFmMul * 0.25f;
 
         // Smooth feedback blend based on continuous noise/op3 topology state
@@ -790,9 +801,10 @@ static void efmPrepareBlock(EfmKitSlot &k, const EfmParams &p, float volumeGain,
             vs.blkBodyTilt = tone * 0.82f;         // Negative = blend toward bodyLp
         }
 
-        const float panFrac = 0.5f + 0.45f * vs.curPan;
-        vs.blkPanR = panFrac * vs.velocity * vs.curLevel;
-        vs.blkPanL = (1.0f - panFrac) * vs.velocity * vs.curLevel;
+        const float panNorm = 0.5f + 0.45f * vs.curPan;
+        const float panGain = vs.velocity * vs.curLevel;
+        vs.blkPanR = fastSin01(panNorm * 0.25f) * panGain;
+        vs.blkPanL = fastSin01((1.0f - panNorm) * 0.25f) * panGain;
         vs.blkBurstInc = vs.burstInc;
 
         if (vs.triggerOrder >= latestOrder) {
@@ -808,7 +820,7 @@ static void efmPrepareBlock(EfmKitSlot &k, const EfmParams &p, float volumeGain,
 
     // 5. Global Wavefolder, Decimator (with CC4 boost), Bipolar Resonant SVF & BD Sub-Anchor
     plan.foldNorm  = (float)p.fold * (1.0f / 127.0f);
-    plan.foldDrive = 0.25f + plan.foldNorm * 0.90f;
+    plan.foldDrive = 0.45f + plan.foldNorm * 1.45f;
     plan.hasFold   = (plan.foldNorm > 0.01f) ? 1u : 0u;
 
     float ccDecimBoost = (k.smCcRatioDec > 0.15f) ? ((k.smCcRatioDec - 0.15f) * 0.55f) : 0.0f;
@@ -857,7 +869,7 @@ static void efmPrepareBlock(EfmKitSlot &k, const EfmParams &p, float volumeGain,
         plan.bdBusBypass = 0.0f;
     }
 
-    plan.masterGain = ((float)p.kitLevel * (1.0f / 127.0f)) * volumeGain * 1.35f;
+    plan.masterGain = ((float)p.kitLevel * (1.0f / 127.0f)) * volumeGain * 1.50f;
 }
 
 static inline float evalVoiceAlgo(uint8_t algo, float carPhase, float modArg,
@@ -938,8 +950,10 @@ uint8_t efmRenderBlock(int timbre, float *outStereo, float volumeGain) {
         const uint8_t prevAlgo = vs.prevAlgo;
         const bool isBdVoice   = (vs.voiceType == EFM_VOICE_BD && bdByp > 0.005f);
 
-        const float carInc      = vs.blkCarInc;
-        const float modInc      = vs.blkModInc;
+        float carInc            = vs.blkCarInc;
+        const float carIncStep = vs.blkCarIncStep;
+        float modInc            = vs.blkModInc;
+        const float modIncStep = vs.blkModIncStep;
         const float op3Inc      = vs.blkOp3Inc;
         const float op3Amt      = vs.curOp3Amt;
         const float fmScale     = vs.blkFmScale;
@@ -978,6 +992,8 @@ uint8_t efmRenderBlock(int timbre, float *outStereo, float volumeGain) {
         for (int n = 0; n < kHalfBlock; ++n) {
             carPhase += carInc; if (carPhase >= 1.0f) carPhase -= 1.0f;
             modPhase += modInc; if (modPhase >= 1.0f) modPhase -= 1.0f;
+            carInc += carIncStep;
+            modInc += modIncStep;
 
             float modArg = modPhase + lastCarOut * fbAmt;
             if (op3Amt > 0.003f) {
@@ -1084,6 +1100,7 @@ uint8_t efmRenderBlock(int timbre, float *outStereo, float volumeGain) {
     float ic1R = k.svfIc1R, ic2R = k.svfIc2R;
     float holdL = k.holdL,  holdR = k.holdR;
     float prevL = k.prevOutL, prevR = k.prevOutR;
+    float prevPreL = k.prevPreL, prevPreR = k.prevPreR;
     float dPhase = k.decimPhase;
 
     for (int n = 0; n < kHalfBlock; ++n) {
@@ -1132,8 +1149,14 @@ uint8_t efmRenderBlock(int timbre, float *outStereo, float volumeGain) {
         l += bdSubL[n];
         r += bdSubR[n];
 
-        float curL = softClip(l * masterGain);
-        float curR = softClip(r * masterGain);
+        // 1-tap high-frequency crispness compensation for 2x linear upsampler
+        float preL = l + (l - prevPreL) * 0.22f;
+        float preR = r + (r - prevPreR) * 0.22f;
+        prevPreL = l;
+        prevPreR = r;
+
+        float curL = softClip(preL * masterGain);
+        float curR = softClip(preR * masterGain);
 
         int idx = n * 4;
         outStereo[idx + 0] = 0.5f * (prevL + curL);
@@ -1148,6 +1171,7 @@ uint8_t efmRenderBlock(int timbre, float *outStereo, float volumeGain) {
     k.svfIc1R = ic1R; k.svfIc2R = ic2R;
     k.holdL = holdL;  k.holdR = holdR;
     k.prevOutL = prevL; k.prevOutR = prevR;
+    k.prevPreL = prevPreL; k.prevPreR = prevPreR;
     k.decimPhase = dPhase;
 
     return plan.activeCount;
