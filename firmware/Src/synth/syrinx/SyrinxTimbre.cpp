@@ -367,13 +367,16 @@ static void startArticulation(SyrinxKitSlot &k, const SyrinxParams &p, SyrinxVoi
         vs.fTgtR = clampf(root * (1.25f + 0.55f * nextRand01(k.rng)), kMinFreqHz, kMaxWhistleHz);
         vs.clickRate = (45.0f + nextRand01(k.rng) * 95.0f) * kInvSynthSr;
     } else if (a == SYRINX_ARCH_INS) {
-        // Insect / Bat Sonar: ballistic chirp + fast r^3 click train
-        f0 = root * (1.22f + 0.25f * contourBias);
-        f1 = root * (0.64f + 0.32f * contourBias);
+        // Insect Stridulation (Cricket / Cicada / Locust): stable carrier + fast resonant click bursts
+        f0 = root * (1.0f + 0.14f * contourBias);
+        f1 = root * (1.0f - 0.14f * contourBias);
+        durMul = 1.35f;
         vs.rMode = 1u;
-        vs.fTgtR = clampf(root * (0.85f + 0.45f * nextRand01(k.rng)), 400.0f, kMaxWhistleHz);
+        float ratioNorm = (float)vp.fmRatio * (1.0f / 127.0f);
+        float trillNorm = (float)vp.trill   * (1.0f / 127.0f);
+        vs.fTgtR = clampf(root * (0.72f + 0.68f * ratioNorm), 1100.0f, kMaxWhistleHz);
         vs.fCurR = vs.fTgtR;
-        vs.clickRate = (55.0f + nextRand01(k.rng) * 145.0f) * kInvSynthSr;
+        vs.clickRate = (160.0f + 520.0f * (0.25f * nextRand01(k.rng) + 0.75f * trillNorm)) * kInvSynthSr;
     } else if (a == SYRINX_ARCH_STR) {
         // Starling Bicameral: heterogeneous S&H register leaps + rotating R parasite & SpeciesEnv
         k.strStep = (uint8_t) ((k.strStep + 1u + (uint8_t)(nextRand01(k.rng) < 0.40f ? 1u : 0u)) & 3u);
@@ -590,10 +593,12 @@ uint8_t syrinxRenderBlock(int timbre, float *outStereo, float volumeGain) {
         const float bpRG = bpR + bpG;
         const float bpH  = 1.0f / (1.0f + bpRG * bpG);
 
-        // Short resonant SVF for Syrinx R r^3 click trains
+        // Short resonant SVF for Syrinx R r^3 click trains (tighter carapace Q for INS)
+        const bool  isInsect = (vs.arch == SYRINX_ARCH_INS);
         const float rFc = clampf(vs.fCurR, 240.0f, kMaxFreqHz);
         const float rG  = fastTan(3.14159265f * rFc * kInvSynthSr);
-        const float rRG = 0.24f + rG;
+        const float rR  = isInsect ? 0.09f : 0.24f;
+        const float rRG = rR + rG;
         const float rH  = 1.0f / (1.0f + rRG * rG);
 
         // Per-voice DualFormantSvf coefficients computed ONCE per block (kHalfBlock = 16):
@@ -677,7 +682,12 @@ uint8_t syrinxRenderBlock(int timbre, float *outStereo, float volumeGain) {
                 tSin = fastSin01(lfoPh) * curAmp;
             }
             float amMod = 1.0f - (effFeral * 0.55f + 0.14f) * (0.5f - 0.5f * tSin) * (baseLfoInc > 0.0f ? 1.0f : 0.0f);
-            float fmVib = fastExp2(tSin * (0.038f + effFeral * 0.13f));
+            if (isInsect && baseLfoInc > 0.0f) {
+                // Deep 100% syllable gating for realistic cricket/cicada/locust chirps
+                float gate = clampf(0.5f + 0.72f * tSin, 0.0f, 1.0f);
+                amMod = 0.03f + 0.97f * (gate * gate);
+            }
+            float fmVib = fastExp2(tSin * (isInsect ? (0.008f + effFeral * 0.03f) : (0.038f + effFeral * 0.13f)));
 
             float wn = nextRandBipolar(rng);
             float drift = (wn - prevWn) * 0.0020f * (0.35f + effFeral);
@@ -704,6 +714,10 @@ uint8_t syrinxRenderBlock(int timbre, float *outStereo, float volumeGain) {
             float modL = fastSin01(phM) * (fmDepth * 0.42f) + bpNz * 0.04f;
             float sigL = softClip(fastSin01(phL + modL) * 1.16f);
             float outL = (sigL + bpNz * 0.85f) * env * amMod;
+            if (isInsect) {
+                // Fade out continuous sine carrier at high Feral so dry stridulation clicks dominate
+                outL *= (1.0f - effFeral * 0.82f);
+            }
 
             // A2. Syrinx R: detuned twin at low Feral, autonomous parasite at higher Feral
             float outR = outL;
@@ -722,6 +736,9 @@ uint8_t syrinxRenderBlock(int timbre, float *outStereo, float volumeGain) {
                     float rbp = rG * rhp + rs1; rs1 = rG * rhp + rbp;
                     float rlp = rG * rbp + rs2; rs2 = rG * rbp + rlp;
                     outR = (rbp * 0.82f + clk * 0.24f) * env * effFeral;
+                    if (isInsect) {
+                        outR *= amMod * 1.45f;
+                    }
                 } else if (vs.rMode == 0u) {
                     // Fast FM / Ring-Mod rasp
                     cPh += cRate; if (cPh >= 1.0f) cPh -= 1.0f;
