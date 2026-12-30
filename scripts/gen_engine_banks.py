@@ -162,7 +162,7 @@ def build_909_bank():
 
 
 # =============================================================================
-# 2. TR-606 Drumatix (Drum606Params: uint8_t val[34] = 34 bytes)
+# 2. TR-606 Drumatix + DR-110 Hats/Cym/Clap (Drum606Params: uint8_t val[38])
 # =============================================================================
 def d606_default_vals():
     return [
@@ -170,10 +170,11 @@ def d606_default_vals():
         104, 62, 54, 88,            # SD: Lvl, Tune, Dec, Snappy
         96,  52, 58,                # LT: Lvl, Tune, Dec
         96,  66, 52,                # HT: Lvl, Tune, Dec
-        90,  32, 74, 48, 22,        # CH: Lvl, Dec, Tone, Reso, Noise
-        88,  72, 74, 44, 24,        # OH: Lvl, Dec, Tone, Reso, Noise
-        84,  86, 68, 42, 64, 20,    # CY: Lvl, Dec, Tone, Reso, Mix, Noise
-        80,  64, 24, 64,            # KIT: Accent, Metal, Drive, Spread
+        88,  38, 72, 48, 56,        # CH: Lvl, Dec, Tone, Reso, Noise (DR-110)
+        90,  72, 72, 48, 58,        # OH: Lvl, Dec, Tone, Reso, Noise (DR-110)
+        86,  84, 68, 54, 68, 52,    # CY: Lvl, Dec, Tone, Reso, Mix, Noise (DR-110)
+        96,  64, 24, 64,            # KIT: Accent, Metal, Drive, Spread
+        104, 64, 56, 56,            # CP: Lvl, Tone, Dec, Spread (DR-110 Clap)
     ]
 
 
@@ -185,49 +186,49 @@ def build_606_bank():
             "606_Warm", "606_Studio", "606_Punchy", "606_Bright",
             "606_Tight", "606_Analog", "606_Clean", "606_SoftBD",
             "606_Snappy", "606_Classic", "606_WideTom", "606_Full",
-        ], dict(bd_t=0, bd_d=0, sd_t=0, sd_sn=0, hh_d=0, hh_t=0, reso=0, nz=0, met=0, drv=0, sprd=0)),
+        ], dict(bd_t=0, bd_d=0, sd_t=0, sd_sn=0, hh_d=0, hh_t=0, reso=0, nz=0, met=0, drv=0, sprd=0, cp_t=0, cp_d=0, cp_s=0)),
         ("Electro/Acid", [
             "606_Acid", "606_Electro", "606_303Mate", "606_Detroit",
             "606_Robot", "606_Boogie", "606_Snap", "606_Laser",
             "606_Sizzle", "606_Funk", "606_Break", "606_80sClub",
             "606_Sharp", "606_Zapp", "606_Pulse", "606_Neon",
-        ], dict(bd_t=-6, bd_d=14, sd_t=12, sd_sn=24, hh_d=-8, hh_t=16, reso=16, nz=14, met=10, drv=22, sprd=10)),
+        ], dict(bd_t=-6, bd_d=14, sd_t=12, sd_sn=24, hh_d=-8, hh_t=14, reso=12, nz=12, met=10, drv=22, sprd=10, cp_t=18, cp_d=-8, cp_s=-12)),
         ("Crisp/Tight", [
             "606_Micro", "606_Click", "606_DrySnap", "606_Minimal",
             "606_ShortBD", "606_TickHH", "606_FastCym", "606_Pocket",
             "606_CleanHH", "606_LaserBD", "606_Needle", "606_Trim",
             "606_Zero", "606_Nano", "606_Sparse", "606_Pin",
-        ], dict(bd_t=10, bd_d=-26, sd_t=16, sd_sn=-10, hh_d=-22, hh_t=24, reso=-12, nz=-10, met=14, drv=-10, sprd=-8)),
+        ], dict(bd_t=10, bd_d=-26, sd_t=16, sd_sn=-10, hh_d=-22, hh_t=20, reso=-12, nz=-14, met=14, drv=-10, sprd=-8, cp_t=26, cp_d=-28, cp_s=-22)),
         ("Metallic/Reso", [
             "606_Metal", "606_RingHat", "606_BellCym", "606_Shimmer",
             "606_Glass", "606_TinCan", "606_Steel", "606_Clang",
             "606_Chime", "606_ResoKit", "606_RazorHH", "606_Copper",
             "606_Bronze", "606_Iron606", "606_Alloy", "606_Gamelan",
-        ], dict(bd_t=4, bd_d=4, sd_t=10, sd_sn=16, hh_d=14, hh_t=10, reso=52, nz=-14, met=28, drv=12, sprd=34)),
+        ], dict(bd_t=4, bd_d=4, sd_t=10, sd_sn=16, hh_d=14, hh_t=8, reso=48, nz=-32, met=28, drv=12, sprd=34, cp_t=32, cp_d=10, cp_s=18)),
         ("Dirty/Drive", [
             "606_Overdrv", "606_Crunch", "606_TapeSat", "606_Raw606",
             "606_LoFi", "606_Gritty", "606_Punk606", "606_Industr",
             "606_Trash", "606_Fuzz606", "606_Clip", "606_Smash",
             "606_Noise6", "606_Dirt", "606_Rave606", "606_Brutal",
-        ], dict(bd_t=-12, bd_d=20, sd_t=-8, sd_sn=28, hh_d=8, hh_t=-8, reso=24, nz=42, met=-12, drv=82, sprd=18)),
+        ], dict(bd_t=-12, bd_d=20, sd_t=-8, sd_sn=28, hh_d=8, hh_t=-8, reso=20, nz=34, met=-12, drv=82, sprd=18, cp_t=-14, cp_d=18, cp_s=24)),
         ("Airy/Noisy", [
             "606_AirHats", "606_SandHH", "606_Brush", "606_Vinyl",
             "606_Breath", "606_SilkCym", "606_Mist", "606_WhiteNz",
             "606_SoftCym", "606_Shaker", "606_Spray", "606_Hiss606",
             "606_Cloud", "606_Dust", "606_Breeze", "606_Static",
-        ], dict(bd_t=-4, bd_d=6, sd_t=4, sd_sn=32, hh_d=12, hh_t=18, reso=-18, nz=68, met=4, drv=6, sprd=-12)),
+        ], dict(bd_t=-4, bd_d=6, sd_t=4, sd_sn=32, hh_d=12, hh_t=16, reso=-18, nz=58, met=4, drv=6, sprd=-12, cp_t=12, cp_d=28, cp_s=14)),
         ("Dub/Sub", [
             "606_SubBD", "606_DubKit", "606_Deep", "606_Low606",
             "606_DarkCym", "606_WarmSub", "606_Roots", "606_Heavy",
             "606_Hollow", "606_Bass606", "606_Shadow", "606_Night",
             "606_Abyss", "606_Smoke", "606_Mellow", "606_Cavern",
-        ], dict(bd_t=-24, bd_d=34, sd_t=-18, sd_sn=-14, hh_d=18, hh_t=-32, reso=12, nz=16, met=-34, drv=18, sprd=-22)),
+        ], dict(bd_t=-24, bd_d=34, sd_t=-18, sd_sn=-14, hh_d=18, hh_t=-28, reso=10, nz=14, met=-34, drv=18, sprd=-22, cp_t=-28, cp_d=34, cp_s=28)),
         ("CircuitBent", [
             "606_Bent1", "606_WeirdMt", "606_AlienHH", "606_Modded",
             "606_Detuned", "606_Glitch6", "606_Squeak", "606_Warp606",
             "606_Mutant", "606_Radio", "606_Bleep6", "606_Chaos6",
             "606_Laser6", "606_DroneCy", "606_Cyber6", "606_Omega6",
-        ], dict(bd_t=22, bd_d=24, sd_t=24, sd_sn=20, hh_d=28, hh_t=-14, reso=64, nz=28, met=44, drv=46, sprd=52)),
+        ], dict(bd_t=22, bd_d=24, sd_t=24, sd_sn=20, hh_d=28, hh_t=-14, reso=56, nz=24, met=44, drv=46, sprd=52, cp_t=24, cp_d=22, cp_s=36)),
     ]
 
     slots = []
@@ -266,9 +267,14 @@ def build_606_bank():
             v[31] = clamp_i(v[31] + cfg["met"] + j(16))    # Metal
             v[32] = clamp_i(v[32] + cfg["drv"] + j(16))    # Drive
             v[33] = clamp_i(v[33] + cfg["sprd"] + j(16))   # Spread
+            # CP (DR-110 Hand Clap)
+            v[34] = clamp_i(v[34] + j(12))                 # CP Level
+            v[35] = clamp_i(v[35] + cfg["cp_t"] + j(16))   # CP Tone
+            v[36] = clamp_i(v[36] + cfg["cp_d"] + j(16))   # CP Decay
+            v[37] = clamp_i(v[37] + cfg["cp_s"] + j(16))   # CP Spread
 
             raw = bytes(v)
-            assert len(raw) == 34
+            assert len(raw) == 38
             slots.append(pack_slot(raw, name, MAGIC_D606))
 
     assert len(slots) == 128
@@ -470,13 +476,18 @@ def build_fmini_bank():
 
 
 if __name__ == "__main__":
+    import sys
+    only = sys.argv[1] if len(sys.argv) > 1 else None
     banks = [
-        ("D909KITS.BNK", build_909_bank(), MAGIC_D909, 132),
-        ("D606KITS.BNK", build_606_bank(), MAGIC_D606, 34),
-        ("TB303BNK.BNK", build_303_bank(), MAGIC_T303, 72),
-        ("FMINI_V1.BNK", build_fmini_bank(), MAGIC_FMN1, 28),
+        ("D909KITS.BNK", build_909_bank, MAGIC_D909, 132),
+        ("D606KITS.BNK", build_606_bank, MAGIC_D606, 38),
+        ("TB303BNK.BNK", build_303_bank, MAGIC_T303, 72),
+        ("FMINI_V1.BNK", build_fmini_bank, MAGIC_FMN1, 28),
     ]
-    for path, data, magic, name_off in banks:
+    for path, builder, magic, name_off in banks:
+        if only and only.upper() not in path:
+            continue
+        data = builder()
         with open(path, "wb") as f:
             f.write(data)
         assert len(data) == 128 * ALIGNED_PATCH_SIZE
