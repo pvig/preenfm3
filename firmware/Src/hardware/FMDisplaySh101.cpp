@@ -20,7 +20,8 @@ static const Sh101ParamDesc kSh101Desc[SH101_P_COUNT] = {
     { "Saw ", 0, 127 }, { "Puls", 0, 127 }, { "PW  ", 0, 127 }, { "SubL", 0, 127 }, { "SubM", 0, 2 },   { "Nois", 0, 127 },
     { "Cut ", 0, 127 }, { "Res ", 0, 127 }, { "EnvM", 0, 127 }, { "LfoM", 0, 127 }, { "KTrk", 0, 127 }, { "Drv ", 0, 127 },
     { "Att ", 0, 127 }, { "Dec ", 0, 127 }, { "Sus ", 0, 127 }, { "Rel ", 0, 127 }, { "VCA ", 0, 1 },   { "Vel ", 0, 127 },
-    { "LfoR", 0, 127 }, { "LfoT", 0, 3 },   { "LfoP", 0, 127 }, { "LfoW", 0, 127 }, { "Glid", 0, 127 }, { "Vol ", 0, 127 }
+    { "LfoR", 0, 127 }, { "LfoT", 0, 3 },   { "LfoP", 0, 127 }, { "LfoW", 0, 127 }, { "Glid", 0, 127 }, { "Vol ", 0, 127 },
+    { "EnvW", 0, 127 }, { "Sqch", 0, 127 }
 };
 
 static const char *const kSh101SubModeNames[3] = { "-1Sq ", "-2Sq ", "-2Pl " };
@@ -32,11 +33,12 @@ struct Sh101PageDef {
     int8_t      params[6];
 };
 
-static const Sh101PageDef kSh101Pages[4] = {
+static const Sh101PageDef kSh101Pages[5] = {
     { "VCO", { SH101_P_SAW,      SH101_P_PULSE,    SH101_P_PW,        SH101_P_SUB_LVL,  SH101_P_SUB_MODE, SH101_P_NOISE } },
     { "VCF", { SH101_P_CUTOFF,   SH101_P_RESO,     SH101_P_ENV_MOD,   SH101_P_LFO_MOD,  SH101_P_KEYTRACK, SH101_P_DRIVE } },
     { "ENV", { SH101_P_ATTACK,   SH101_P_DECAY,    SH101_P_SUSTAIN,   SH101_P_RELEASE,  SH101_P_VCA_MODE, SH101_P_VEL_ACCENT } },
-    { "MOD", { SH101_P_LFO_RATE, SH101_P_LFO_WAVE, SH101_P_LFO_PITCH, SH101_P_LFO_PWM,  SH101_P_GLIDE,    SH101_P_VOLUME } }
+    { "MOD", { SH101_P_LFO_RATE, SH101_P_LFO_WAVE, SH101_P_LFO_PITCH, SH101_P_LFO_PWM,  SH101_P_GLIDE,    SH101_P_VOLUME } },
+    { "OPT", { SH101_P_ENV_PWM,  SH101_P_FLT_SLEW, -1,                -1,               -1,               -1 } }
 };
 
 static const char *const kSh101RootLabels[6] = {
@@ -57,12 +59,12 @@ static void drawSh101Button(FirmwareTftDisplay *tft, const char *label, uint8_t 
         return;
     }
 
-    TFT_COLOR bg = (isSelected || isMenuButton) ? COLOR_GOLD : COLOR_DARK_YELLOW;
-    TFT_COLOR fg = (isSelected || isMenuButton) ? COLOR_BLACK : COLOR_LIGHT_GRAY;
+    TFT_COLOR bg = (isSelected || isMenuButton) ? COLOR_RED : COLOR_DARK_GRAY;
+    TFT_COLOR fg = (isSelected || isMenuButton) ? COLOR_WHITE : COLOR_LIGHT_GRAY;
 
     tft->fillArea(left, y, buttonWidth, 21, bg);
     if (!isMenuButton) {
-        tft->fillArea(left, y + 19, buttonWidth, 2, isSelected ? COLOR_WHITE : COLOR_GOLD);
+        tft->fillArea(left, y + 19, buttonWidth, 2, isSelected ? COLOR_WHITE : COLOR_RED);
     }
 
     int len = (int)strlen(label);
@@ -85,7 +87,7 @@ static void drawSh101Header(FirmwareTftDisplay *tft, SynthState *synthState, int
     tft->print(":");
     tft->print(synthState->params->presetName);
 
-    tft->setCharColor(COLOR_GOLD);
+    tft->setCharColor(COLOR_RED);
     tft->setCursorInPixel(4, 27);
     tft->print("SH101");
 }
@@ -93,9 +95,10 @@ static void drawSh101Header(FirmwareTftDisplay *tft, SynthState *synthState, int
 static void drawSh101Badge(FirmwareTftDisplay *tft) {
     tft->fillArea(164, 162, 72, 96, COLOR_BLACK);
     tft->setCharBackgroundColor(COLOR_BLACK);
-    tft->setCharColor(COLOR_GOLD);
+    tft->setCharColor(COLOR_LIGHT_GRAY);
     tft->setCursorInPixel(174, 198);
     tft->print("SH101");
+    tft->fillArea(174, 220, 55, 2, COLOR_RED);
 }
 
 static void drawSh101Cell(FirmwareTftDisplay *tft, int timbre, int pageIdx, int enc, bool changed) {
@@ -109,7 +112,7 @@ static void drawSh101Cell(FirmwareTftDisplay *tft, int timbre, int pageIdx, int 
     int8_t paramId = kSh101Pages[pageIdx].params[enc];
     tft->setCharBackgroundColor(COLOR_BLACK);
 
-    tft->setCharColor(COLOR_GOLD);
+    tft->setCharColor(COLOR_LIGHT_GRAY);
     tft->setCursorInPixel(x, nameY);
     if (paramId >= 0 && paramId < SH101_P_COUNT) {
         tft->print(kSh101Desc[paramId].name);
@@ -117,7 +120,7 @@ static void drawSh101Cell(FirmwareTftDisplay *tft, int timbre, int pageIdx, int 
         tft->print("     ");
     }
 
-    tft->setCharColor(changed ? COLOR_ORANGE : COLOR_WHITE);
+    tft->setCharColor(changed ? COLOR_RED : COLOR_WHITE);
     tft->setCursorInPixel(x, valY);
     if (paramId >= 0 && paramId < SH101_P_COUNT) {
         int val = (int)sh101GetParam(timbre, paramId);
@@ -175,7 +178,7 @@ void sh101EditorRefresh(FirmwareTftDisplay *tft, SynthState *synthState, int tim
         return;
     }
 
-    uint8_t pg = (sh101CurPage < 4u) ? sh101CurPage : 0u;
+    uint8_t pg = (sh101CurPage < 5u) ? sh101CurPage : 0u;
     switch (refreshStatus) {
     case 21:
     case 20:
@@ -185,8 +188,8 @@ void sh101EditorRefresh(FirmwareTftDisplay *tft, SynthState *synthState, int tim
         tft->oscilloForceNextDisplay();
         break;
     case 19:
-        tft->setCharBackgroundColor(COLOR_GOLD);
-        tft->setCharColor(COLOR_BLACK);
+        tft->setCharBackgroundColor(COLOR_RED);
+        tft->setCharColor(COLOR_WHITE);
         tft->setCursorInPixel(4, 27);
         tft->print(kSh101Pages[pg].label);
         tft->setCharBackgroundColor(COLOR_BLACK);
@@ -198,7 +201,7 @@ void sh101EditorRefresh(FirmwareTftDisplay *tft, SynthState *synthState, int tim
     case 14:
     case 13: {
         int btn = 18 - refreshStatus;
-        if (btn < 4) {
+        if (btn < 5) {
             drawSh101Button(tft, kSh101Pages[btn].label, (uint8_t)btn, (btn == (int)pg), false, true);
         } else {
             drawSh101Button(tft, "", (uint8_t)btn, false, false, false);
@@ -226,7 +229,7 @@ void sh101EditorRefresh(FirmwareTftDisplay *tft, SynthState *synthState, int tim
 void sh101EditorEncoder(FirmwareTftDisplay *tft, SynthState *synthState, int timbre, int encoder6, int ticks) {
     if (synthState->fullState.mainPage != 0 || encoder6 < 0 || encoder6 >= 6 || ticks == 0) return;
 
-    uint8_t pg = (sh101CurPage < 4u) ? sh101CurPage : 0u;
+    uint8_t pg = (sh101CurPage < 5u) ? sh101CurPage : 0u;
     int8_t paramId = kSh101Pages[pg].params[encoder6];
     if (paramId < 0 || paramId >= SH101_P_COUNT) return;
 
@@ -264,7 +267,7 @@ void sh101EditorButton(SynthState *synthState, int timbre, int button) {
         return;
     }
 
-    if (mainPage == 0 && button >= BUTTON_PFM3_1 && button <= BUTTON_PFM3_4) {
+    if (mainPage == 0 && button >= BUTTON_PFM3_1 && button <= BUTTON_PFM3_5) {
         sh101CurPage = (uint8_t)(button - BUTTON_PFM3_1);
         synthState->propagateNewPfm3Page();
     }
@@ -274,6 +277,8 @@ void sh101EditorButtonLong(SynthState *synthState, int timbre, int button) {
     if (button < BUTTON_PFM3_1 || button > BUTTON_PFM3_4) return;
     static const uint8_t kAudition[4] = { 36u, 43u, 48u, 55u };
     uint8_t note = kAudition[button - BUTTON_PFM3_1];
-    sh101NoteOn(timbre, note, 110u);
+    uint8_t maxV = synthState->mixerState.instrumentState_[timbre].numberOfVoices;
+    if (maxV == 0u) maxV = 1u;
+    sh101NoteOn(timbre, note, 110u, maxV);
     sh101NoteOff(timbre, note);
 }

@@ -35,6 +35,8 @@ enum Sh101ParamId {
     SH101_P_LFO_PWM,     // 0..127 LFO -> PWM
     SH101_P_GLIDE,       // 0..127 Legato Slide / Portamento
     SH101_P_VOLUME,      // 0..127 Master output volume
+    SH101_P_ENV_PWM,     // 0..127 ADSR -> PWM
+    SH101_P_FLT_SLEW,    // 0..127 VCF rising slew / squelch (0.3 .. 4.0 ms)
     SH101_P_COUNT
 };
 

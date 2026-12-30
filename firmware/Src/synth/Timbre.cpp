@@ -453,7 +453,7 @@ void Timbre::preenNoteOn(char note, char velocity, bool restored) {
             uint8_t n7 = (uint8_t) (note & 0x7f);
             float f = mixerState_->instrumentState_[timbreNumber_].scaleFrequencies[n7];
             if (f > 0.0f) {
-                sh101NoteOnFreq(timbreNumber_, n7, (uint8_t) velocity, f);
+                sh101NoteOnFreq(timbreNumber_, n7, (uint8_t) velocity, f, (uint8_t) numberOfVoices_);
             }
         }
         return;

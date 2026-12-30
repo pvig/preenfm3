@@ -10,8 +10,8 @@
 void    sh101Init();
 void    sh101Reset(int timbre);
 void    sh101AllNotesOff(int timbre);
-void    sh101NoteOn(int timbre, uint8_t note, uint8_t velocity);
-void    sh101NoteOnFreq(int timbre, uint8_t note, uint8_t velocity, float scalaFreqHz);
+void    sh101NoteOn(int timbre, uint8_t note, uint8_t velocity, uint8_t maxVoices = 1u);
+void    sh101NoteOnFreq(int timbre, uint8_t note, uint8_t velocity, float scalaFreqHz, uint8_t maxVoices = 1u);
 void    sh101NoteOff(int timbre, uint8_t note);
 void    sh101SetModSource(int timbre, int source, float value);
 
