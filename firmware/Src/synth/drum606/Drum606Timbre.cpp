@@ -89,18 +89,17 @@ struct D606KitSlot {
     D606Svf cpBpf;
     // Low Tom & High Tom
     float tomPhase[2], tomAmpEnv[2], tomAmpMul[2], tomPitchEnv[2], tomPitchMul[2], tomBaseFreq[2], tomGain[2];
-    // Shared 4-oscillator DR-110 metallic bank + CD4006 S&H noise
+    // Shared 4-oscillator DR-110 metallic bank (318, 465, 820, 1149 Hz)
     float metalPhase[4];
-    float metalNoiseHold;
-    uint8_t metalNoiseDiv;
-    // Closed Hat, Open Hat, Cymbal
-    float chEnv, chMul, chGain;
-    float ohEnv, ohMul, ohGain;
-    float cyFastEnv, cyFastMul, cySlowEnv, cySlowMul, cyGain;
+    // Shared Closed/Open Hat circuit & Cymbal (2x RC HPF + Bridged-T + post-filter Swing-BJT VCA)
+    float hatEnv, hatMul, hatGain, hatHpLp1, hatHpLp2;
+    uint8_t hatIsOh;
+    float cyFastEnv, cyFastMul, cySlowEnv, cySlowMul, cyGain, cyHpLp1, cyHpLp2, cyOutHpLp;
+    float cySparkEnv, cySparkMul, cyBodyAtk;
     D606Svf hatFlt;
     D606Svf cymBp1;
     D606Svf cymBp2;
-    // PRNG for snare white noise
+    // Shared 18-stage CD4006 1-bit LFSR state (feeds BD click, SD, CP, CH, OH, CY)
     uint32_t rng;
     int8_t   ownerTimbre;
 };
@@ -118,6 +117,19 @@ static inline float envDecayMul(float ms) {
     return expf(-6.907755f / samples);
 }
 
+// Boss DR-110 shared 18-stage CMOS LFSR (CD4006 + XOR feedback, maximal period 2^18 - 1 = 262,143).
+// Clocked twice per sample (~95.8 kHz, matching DR-110's ~80 kHz shift clock) with 1-bit rail-to-rail output.
+static inline float stepDr110Lfsr(uint32_t &lfsr) {
+    uint32_t s = lfsr & 0x3FFFFu;
+    if (unlikely(s == 0u)) s = 0x2ACE1u;
+    uint32_t b0 = ((s >> 17) ^ (s >> 10)) & 1u;
+    s = ((s << 1) | b0) & 0x3FFFFu;
+    uint32_t b1 = ((s >> 17) ^ (s >> 10)) & 1u;
+    s = ((s << 1) | b1) & 0x3FFFFu;
+    lfsr = s;
+    return (b1 != 0u) ? 0.58f : -0.58f;
+}
+
 static void initDefaultParams(Drum606Params &p) {
     p.val[D606_BD_LEVEL]  = 112;
     p.val[D606_BD_TUNE]   = 56;
@@ -129,11 +141,11 @@ static void initDefaultParams(Drum606Params &p) {
     p.val[D606_SD_DECAY]  = 56;
     p.val[D606_SD_SNAPPY] = 88;
 
-    p.val[D606_LT_LEVEL]  = 96;
+    p.val[D606_LT_LEVEL]  = 84;
     p.val[D606_LT_TUNE]   = 56;
     p.val[D606_LT_DECAY]  = 58;
 
-    p.val[D606_HT_LEVEL]  = 96;
+    p.val[D606_HT_LEVEL]  = 84;
     p.val[D606_HT_TUNE]   = 72;
     p.val[D606_HT_DECAY]  = 52;
 
@@ -165,13 +177,15 @@ static void initDefaultParams(Drum606Params &p) {
     p.val[D606_CP_TONE]   = 64;
     p.val[D606_CP_DECAY]  = 56;
     p.val[D606_CP_SPREAD] = 56;
+
+    p.val[D606_KIT_BALANCE] = 64;
 }
 
 static void clearSlot(D606KitSlot &slot) {
     int8_t owner = slot.ownerTimbre;
     memset(&slot, 0, sizeof(slot));
     slot.ownerTimbre = owner;
-    slot.rng = 0x13579BDFu;
+    slot.rng = 0x2ACE1u;
 }
 
 static D606KitSlot *acquireSlot(int timbre) {
@@ -338,7 +352,7 @@ void drum606NoteOnFreq(int timbre, uint8_t note, uint8_t velocity, float scalaFr
         slot->tomAmpMul[0] = envDecayMul(95.0f + (float) p.val[D606_LT_DECAY] * (360.0f / 127.0f));
         slot->tomPitchEnv[0] = 1.0f;
         slot->tomPitchMul[0] = envDecayMul(42.0f);
-        slot->tomGain[0] = ((float) p.val[D606_LT_LEVEL] * (1.0f / 127.0f)) * vGain * 0.95f;
+        slot->tomGain[0] = ((float) p.val[D606_LT_LEVEL] * (1.0f / 127.0f)) * vGain * 0.56f;
         break;
     }
     case 47:
@@ -351,40 +365,41 @@ void drum606NoteOnFreq(int timbre, uint8_t note, uint8_t velocity, float scalaFr
         slot->tomAmpMul[1] = envDecayMul(85.0f + (float) p.val[D606_HT_DECAY] * (300.0f / 127.0f));
         slot->tomPitchEnv[1] = 1.0f;
         slot->tomPitchMul[1] = envDecayMul(35.0f);
-        slot->tomGain[1] = ((float) p.val[D606_HT_LEVEL] * (1.0f / 127.0f)) * vGain * 0.95f;
+        slot->tomGain[1] = ((float) p.val[D606_HT_LEVEL] * (1.0f / 127.0f)) * vGain * 0.56f;
         break;
     }
     case 42:
-    case 44: { // Closed Hi-Hat (chokes Open Hat with 3 ms fade)
+    case 44: { // Closed Hi-Hat (discharges shared DR-110 CH/OH envelope capacitor)
         if (muteMask & (1u << D606_PART_CH)) return;
-        slot->chEnv = 1.0f;
-        slot->chMul = envDecayMul(25.0f + (float) p.val[D606_CH_DECAY] * (110.0f / 127.0f));
-        slot->chGain = ((float) p.val[D606_CH_LEVEL] * (1.0f / 127.0f)) * vGain * 0.72f;
-        if (slot->ohEnv > 0.0001f) {
-            slot->ohMul = envDecayMul(3.5f);
-        }
+        slot->hatIsOh = 0u;
+        slot->hatEnv  = 1.0f;
+        slot->hatMul  = envDecayMul(26.0f + (float) p.val[D606_CH_DECAY] * (105.0f / 127.0f));
+        slot->hatGain = ((float) p.val[D606_CH_LEVEL] * (1.0f / 127.0f)) * vGain * 1.32f;
         break;
     }
-    case 46: { // Open Hi-Hat (chokes Closed Hat with 3 ms fade)
+    case 46: { // Open Hi-Hat (shared DR-110 CH/OH envelope capacitor)
         if (muteMask & (1u << D606_PART_OH)) return;
-        slot->ohEnv = 1.0f;
-        slot->ohMul = envDecayMul(120.0f + (float) p.val[D606_OH_DECAY] * (680.0f / 127.0f));
-        slot->ohGain = ((float) p.val[D606_OH_LEVEL] * (1.0f / 127.0f)) * vGain * 0.76f;
-        if (slot->chEnv > 0.0001f) {
-            slot->chMul = envDecayMul(3.5f);
-        }
+        slot->hatIsOh = 1u;
+        slot->hatEnv  = 1.0f;
+        slot->hatMul  = envDecayMul(130.0f + (float) p.val[D606_OH_DECAY] * (680.0f / 127.0f));
+        slot->hatGain = ((float) p.val[D606_OH_LEVEL] * (1.0f / 127.0f)) * vGain * 1.38f;
         break;
     }
     case 49:
     case 51:
     case 57:
-    case 59: { // Cymbal (dual-slope metallic shimmer)
+    case 59: { // Cymbal (DR-110 sharp HF ping/spark surge + dipped body swell + quadratic decay up to ~5.2 s)
         if (muteMask & (1u << D606_PART_CY)) return;
-        slot->cyFastEnv = 1.0f;
-        slot->cyFastMul = envDecayMul(60.0f); // DR-110 60 ms ping transient
-        slot->cySlowEnv = 1.0f;
-        slot->cySlowMul = envDecayMul(260.0f + (float) p.val[D606_CY_DECAY] * (1400.0f / 127.0f));
-        slot->cyGain = ((float) p.val[D606_CY_LEVEL] * (1.0f / 127.0f)) * vGain * 0.72f;
+        const float cyDecN = (float) p.val[D606_CY_DECAY] * (1.0f / 127.0f);
+        slot->cySparkEnv = 1.0f;
+        slot->cySparkMul = envDecayMul(14.0f); // 14 ms ultra-high stick/trigger burst
+        slot->cyFastEnv  = 1.0f;
+        slot->cyFastMul  = envDecayMul(65.0f); // DR-110 65 ms High-Metal ping transient
+        // Momentarily dip ringing low-metal wash on retrigger so the HF strike jumps out cleanly
+        slot->cyBodyAtk  = (slot->cySlowEnv > 0.05f) ? 0.18f : 0.0f;
+        slot->cySlowEnv  = 1.0f;
+        slot->cySlowMul  = envDecayMul(240.0f + 960.0f * cyDecN + 4000.0f * cyDecN * cyDecN);
+        slot->cyGain     = ((float) p.val[D606_CY_LEVEL] * (1.0f / 127.0f)) * vGain * 1.05f;
         break;
     }
     default:
@@ -406,7 +421,29 @@ uint8_t drum606RenderBlock(int timbre, float *outStereo, float volumeGain) {
     D606KitSlot &slot = d606Pool[s];
     const Drum606Params &p = d606Params[timbre];
 
-    bool anyMetal = (slot.chEnv > 1e-4f || slot.ohEnv > 1e-4f || slot.cySlowEnv > 1e-4f);
+    const float metalScale = 0.75f + (float) p.val[D606_KIT_METAL] * (0.55f / 127.0f);
+    const float spreadScale = 0.55f + (float) p.val[D606_KIT_SPREAD] * (0.90f / 127.0f);
+    float metalInc[4];
+    {
+        const float f0 = kMetalBaseFreq[0];
+        const float invF0 = 1.0f / f0;
+        const float mFactor = f0 * metalScale * kInvSr;
+        for (int m = 0; m < 4; ++m) {
+            float ratio = 1.0f + (kMetalBaseFreq[m] * invF0 - 1.0f) * spreadScale;
+            metalInc[m] = ratio * mFactor;
+        }
+    }
+
+    bool anyMetal = (slot.hatEnv > 1e-4f || slot.cySlowEnv > 1e-4f);
+    if (!anyMetal) {
+        // Keep the 4 CMOS square oscillators & 18-bit LFSR free-running between hits (0 audio-rate cost)
+        for (int m = 0; m < 4; ++m) {
+            float ph = slot.metalPhase[m] + metalInc[m] * (float) BLOCK_SIZE;
+            slot.metalPhase[m] = ph - (float) ((int) ph);
+        }
+        (void) stepDr110Lfsr(slot.rng);
+    }
+
     const bool cpActive = (slot.cpBurstEnv > 1e-4f || slot.cpTailEnv > 1e-4f);
     bool anyActive = anyMetal || cpActive || (slot.bdAmpEnv > 1e-4f) || (slot.sdBodyEnv > 1e-4f)
                      || (slot.sdNoiseEnv > 1e-4f) || (slot.tomAmpEnv[0] > 1e-4f)
@@ -418,40 +455,43 @@ uint8_t drum606RenderBlock(int timbre, float *outStereo, float volumeGain) {
     }
 
     // Block-rate filter coefficients (precomputed once per block, only when active)
-    const float metalScale = 0.75f + (float) p.val[D606_KIT_METAL] * (0.55f / 127.0f);
-    const float spreadScale = 0.55f + (float) p.val[D606_KIT_SPREAD] * (0.90f / 127.0f);
-    float metalInc[4];
-    if (anyMetal) {
-        const float f0 = kMetalBaseFreq[0];
-        const float invF0 = 1.0f / f0;
-        const float mFactor = f0 * metalScale * kInvSr;
-        for (int m = 0; m < 4; ++m) {
-            float ratio = 1.0f + (kMetalBaseFreq[m] * invF0 - 1.0f) * spreadScale;
-            metalInc[m] = ratio * mFactor;
-        }
-    }
-    const bool hatActive = (slot.chEnv > 1e-4f || slot.ohEnv > 1e-4f);
+    const bool hatActive = (slot.hatEnv > 1e-4f);
     const bool cymActive = (slot.cySlowEnv > 1e-4f);
     const bool sdNoiseActive = (slot.sdNoiseEnv > 1e-4f);
 
-    const bool useOhParams = (slot.ohEnv > slot.chEnv);
+    const bool useOhParams = (slot.hatIsOh != 0u);
     const float hatTone  = (float) p.val[useOhParams ? D606_OH_TONE  : D606_CH_TONE];
     const float hatReso  = (float) p.val[useOhParams ? D606_OH_RESO  : D606_CH_RESO];
     const float hatNoise = 0.55f + (float) p.val[useOhParams ? D606_OH_NOISE : D606_CH_NOISE] * (0.75f / 127.0f);
-    const float kHat     = 1.65f - hatReso * (1.20f / 127.0f);
+    // Authentic DR-110 Bridged-T resonance (Q ~ 1.4 .. 5.0, ~2.2 at default Reso=48)
+    const float kHat     = 0.72f - hatReso * (0.52f / 127.0f);
 
     const float cymReso  = (float) p.val[D606_CY_RESO];
-    const float kCym1    = 1.50f - cymReso * (1.10f / 127.0f);
-    const float kCym2    = 1.60f - cymReso * (1.15f / 127.0f);
+    const float kCym1    = 0.82f - cymReso * (0.58f / 127.0f);
+    const float kCym2    = 0.74f - cymReso * (0.52f / 127.0f);
     const float cymHiMix = (float) p.val[D606_CY_MIX] * (1.0f / 127.0f);
-    const float cymNoise = 0.55f + (float) p.val[D606_CY_NOISE] * (0.75f / 127.0f);
+    const float cymNoise = 0.22f + (float) p.val[D606_CY_NOISE] * (0.75f / 127.0f);
 
     // DR-110 Bridged-T band-pass centers: High Metal ~7074 Hz, Low Metal ~3444 Hz at center tone
     D606SvfCoeff cHat  = hatActive     ? makeSvfCoeff(4800.0f + hatTone * (4600.0f / 127.0f), kHat) : D606SvfCoeff{};
-    D606SvfCoeff cCym1 = cymActive     ? makeSvfCoeff(2400.0f + (float) p.val[D606_CY_TONE] * (2100.0f / 127.0f), kCym1) : D606SvfCoeff{};
-    D606SvfCoeff cCym2 = cymActive     ? makeSvfCoeff(4800.0f + (float) p.val[D606_CY_TONE] * (4600.0f / 127.0f), kCym2) : D606SvfCoeff{};
+    D606SvfCoeff cCym1 = cymActive     ? makeSvfCoeff(2800.0f + (float) p.val[D606_CY_TONE] * (2200.0f / 127.0f), kCym1) : D606SvfCoeff{};
+    D606SvfCoeff cCym2 = cymActive     ? makeSvfCoeff(5000.0f + (float) p.val[D606_CY_TONE] * (4600.0f / 127.0f), kCym2) : D606SvfCoeff{};
     D606SvfCoeff cSdHp = sdNoiseActive ? makeSvfCoeff(1400.0f + (float) p.val[D606_SD_SNAPPY] * (1800.0f / 127.0f), 0.9f) : D606SvfCoeff{};
     D606SvfCoeff cCpBp = cpActive      ? makeSvfCoeff(850.0f + (float) p.val[D606_CP_TONE] * (1400.0f / 127.0f), 0.38f) : D606SvfCoeff{};
+
+    // DR-110 BALANCE pot: 0 = Drums only, 64 = neutral (1.0/1.0), 127 = Metals (Hats/Cymbal) only
+    const float balNorm = ((float) p.val[D606_KIT_BALANCE] - 64.0f) * (1.0f / 63.0f);
+    float drumBal  = 1.0f;
+    float metalBal = 1.0f;
+    if (balNorm < 0.0f) {
+        drumBal  = 1.0f - 0.45f * balNorm;
+        metalBal = 1.0f + balNorm;
+        if (metalBal < 0.0f) metalBal = 0.0f;
+    } else if (balNorm > 0.0f) {
+        metalBal = 1.0f + 0.45f * balNorm;
+        drumBal  = 1.0f - balNorm;
+        if (drumBal < 0.0f) drumBal = 0.0f;
+    }
 
     const float driveAmt = 1.0f + (float) p.val[D606_KIT_DRIVE] * (2.5f / 127.0f);
     const bool  hasDrive = (driveAmt > 1.01f);
@@ -460,10 +500,14 @@ uint8_t drum606RenderBlock(int timbre, float *outStereo, float volumeGain) {
     const float sdInc1   = slot.sdFreq1 * kInvSr;
     const float sdInc2   = slot.sdFreq2 * kInvSr;
 
+    const bool needNoise = anyMetal || cpActive || sdNoiseActive || (slot.bdClickEnv > 1e-3f);
+
     float *out = outStereo;
     for (int i = 0; i < BLOCK_SIZE; ++i) {
         float mixL = 0.0f;
         float mixR = 0.0f;
+        // Single shared DR-110 18-stage 1-bit LFSR feeding all percussion noise paths
+        const float lfsrNoise = needNoise ? stepDr110Lfsr(slot.rng) : 0.0f;
 
         // 1. Bass Drum (center)
         if (slot.bdAmpEnv > 1e-4f) {
@@ -478,9 +522,7 @@ uint8_t drum606RenderBlock(int timbre, float *outStereo, float volumeGain) {
             // Short LP-filtered noise burst (~1.6 kHz, 2..6 ms) for organic beater attack
             float clickSig = 0.0f;
             if (slot.bdClickEnv > 1e-3f) {
-                slot.rng = 1664525u * slot.rng + 1013904223u;
-                float nz = ((float) ((int32_t) slot.rng >> 16)) * (1.0f / 32768.0f);
-                slot.bdClickLp += 0.18f * (nz - slot.bdClickLp);
+                slot.bdClickLp += 0.18f * (lfsrNoise - slot.bdClickLp);
                 clickSig = slot.bdClickLp * slot.bdClickEnv * 0.85f;
                 slot.bdClickEnv *= slot.bdClickMul;
             } else {
@@ -518,10 +560,8 @@ uint8_t drum606RenderBlock(int timbre, float *outStereo, float volumeGain) {
             }
             float snap = 0.0f;
             if (slot.sdNoiseEnv > 1e-4f) {
-                slot.rng = 1664525u * slot.rng + 1013904223u;
-                float wn = ((float) ((int32_t) slot.rng >> 16)) * (1.0f / 32768.0f);
                 float lp, bp, hp;
-                slot.sdHpf.step(wn, cSdHp, lp, bp, hp);
+                slot.sdHpf.step(lfsrNoise, cSdHp, lp, bp, hp);
                 snap = (hp * 0.65f + bp * 0.45f) * slot.sdNoiseEnv * slot.sdSnappy;
                 slot.sdNoiseEnv *= slot.sdNoiseMul;
             } else {
@@ -545,10 +585,8 @@ uint8_t drum606RenderBlock(int timbre, float *outStereo, float volumeGain) {
                     }
                 }
             }
-            slot.rng = 1664525u * slot.rng + 1013904223u;
-            float wn = ((float) ((int32_t) slot.rng >> 16)) * (1.0f / 32768.0f);
             float lp, bp, hp;
-            slot.cpBpf.step(wn, cCpBp, lp, bp, hp);
+            slot.cpBpf.step(lfsrNoise, cCpBp, lp, bp, hp);
             float cpEnv = slot.cpBurstEnv * 0.85f + slot.cpTailEnv * 0.65f;
             float smp = bp * cpEnv * slot.cpGain;
             mixL += smp * 0.94f;
@@ -575,9 +613,13 @@ uint8_t drum606RenderBlock(int timbre, float *outStereo, float volumeGain) {
             }
         }
 
-        // 4. Shared 4-oscillator PolyBLEP DR-110 metallic bank + 1/3 white noise -> CH / OH / CY
+        mixL *= drumBal;
+        mixR *= drumBal;
+
+        // 4. Shared 4-oscillator PolyBLEP DR-110 metallic bank + CMOS intermod + S&H noise -> CH / OH / CY
         if (anyMetal) {
-            float metal = 0.0f;
+            float sqOsc[4];
+            float metalSum = 0.0f;
             for (int m = 0; m < 4; ++m) {
                 float ph = slot.metalPhase[m] + metalInc[m];
                 if (ph >= 1.0f) ph -= 1.0f;
@@ -587,59 +629,75 @@ uint8_t drum606RenderBlock(int timbre, float *outStereo, float volumeGain) {
                 float ph2 = ph + 0.5f;
                 if (ph2 >= 1.0f) ph2 -= 1.0f;
                 sq -= 0.25f * polyBlep(ph2, metalInc[m]);
-                metal += sq;
+                sqOsc[m] = sq;
+                metalSum += sq;
             }
-            // Gentle CMOS resistor-summing compression
-            metal = softClip(metal * 1.45f);
-            // CD4006-style S&H noise clocked at 1/3 sample rate (~16 kHz) for sandy grain
-            if (slot.metalNoiseDiv == 0u) {
-                slot.rng = 1664525u * slot.rng + 1013904223u;
-                slot.metalNoiseHold = ((float) ((int32_t) slot.rng >> 16)) * (1.0f / 32768.0f);
-                slot.metalNoiseDiv = 2u;
-            } else {
-                slot.metalNoiseDiv--;
-            }
-            float mNoise = slot.metalNoiseHold;
+            // Non-linear CMOS diode/resistor summing generates dense sum/difference sidebands
+            float xmod = (sqOsc[0] * sqOsc[3] + sqOsc[1] * sqOsc[2]) * 2.4f;
+            float metal = softClip(metalSum * 1.25f + xmod);
+            float mNoise = lfsrNoise;
 
-            if (slot.chEnv > 1e-4f || slot.ohEnv > 1e-4f) {
+            if (slot.hatEnv > 1e-4f) {
                 float lp, bp, hp;
                 float hatIn = metal * (1.0f - hatNoise * 0.35f) + mNoise * hatNoise;
-                slot.hatFlt.step(hatIn, cHat, lp, bp, hp);
-                float hatSrc = hp * 0.72f + bp * 0.45f;
-                float hatSmp = 0.0f;
-                if (slot.chEnv > 1e-4f) {
-                    hatSmp += hatSrc * slot.chEnv * slot.chGain;
-                    slot.chEnv *= slot.chMul;
-                } else {
-                    slot.chEnv = 0.0f;
-                }
-                if (slot.ohEnv > 1e-4f) {
-                    hatSmp += hatSrc * slot.ohEnv * slot.ohGain;
-                    slot.ohEnv *= slot.ohMul;
-                } else {
-                    slot.ohEnv = 0.0f;
-                }
+                // Single-BJT pre-filter VCA: Vbe conduction knee + asymmetric transient crunch
+                float vca = slot.hatEnv * (0.38f + 0.62f * slot.hatEnv);
+                float pre = hatIn * vca;
+                float vcaOut = softClip(pre * 1.55f + 0.22f * pre * pre);
+                // 2-stage RC coupling HPF (~3.0 kHz): strips square fundamentals & pings Bridged-T
+                slot.hatHpLp1 += 0.30f * (vcaOut - slot.hatHpLp1);
+                float hp1 = vcaOut - slot.hatHpLp1;
+                slot.hatHpLp2 += 0.30f * (hp1 - slot.hatHpLp2);
+                float hpCoupled = hp1 - slot.hatHpLp2;
+                // High-Metal Bridged-T (~7.07 kHz) excited by pre-filtered VCA burst
+                slot.hatFlt.step(hpCoupled, cHat, lp, bp, hp);
+                float hatSmp = (bp * 0.82f + hp * 0.52f) * slot.hatGain * metalBal;
+                slot.hatEnv *= slot.hatMul;
                 mixL += hatSmp * 0.90f;
                 mixR += hatSmp * 1.10f;
+            } else {
+                slot.hatEnv = 0.0f;
             }
 
             if (slot.cySlowEnv > 1e-4f) {
                 float lp1, bp1, hp1, lp2, bp2, hp2;
-                float cymIn = metal * (1.0f - cymNoise * 0.35f) + mNoise * cymNoise;
-                slot.cymBp1.step(cymIn, cCym1, lp1, bp1, hp1);
-                slot.cymBp2.step(cymIn, cCym2, lp2, bp2, hp2);
-                // DR-110 Cymbal: 60 ms High-Metal ping + 10% tail on High Metal + long Low-Metal body
-                float loBand = bp1 * (1.0f - cymHiMix * 0.45f) * slot.cySlowEnv;
-                float hiBand = (bp2 * 0.80f + hp2 * 0.45f) * (0.45f + cymHiMix * 0.85f)
-                             * (slot.cyFastEnv + 0.10f * slot.cySlowEnv);
-                float cySmp = (loBand + hiBand) * slot.cyGain;
+                float cymIn = metal * (1.0f - cymNoise * 0.30f) + mNoise * cymNoise;
+                // 2-stage RC coupling HPF (~3.2 kHz, -12 dB/oct): completely kills 318..1149 Hz fundamentals
+                slot.cyHpLp1 += 0.32f * (cymIn - slot.cyHpLp1);
+                float chp1 = cymIn - slot.cyHpLp1;
+                slot.cyHpLp2 += 0.32f * (chp1 - slot.cyHpLp2);
+                float cymHi = chp1 - slot.cyHpLp2;
+
+                if (slot.cyBodyAtk < 1.0f) {
+                    slot.cyBodyAtk += 0.0032f; // ~6.5 ms body swell clears space for HF retrigger
+                    if (slot.cyBodyAtk > 1.0f) slot.cyBodyAtk = 1.0f;
+                }
+                // Filter FIRST through Low-Metal (~3.4 kHz) & High-Metal (~7.1 kHz) Bridged-T resonators
+                slot.cymBp1.step(cymHi, cCym1, lp1, bp1, hp1);
+                slot.cymBp2.step(cymHi, cCym2, lp2, bp2, hp2);
+
+                // Smooth C1-continuous post-filter Swing-BJT VCA on 7.1 kHz Bridged-T band-pass (avoids raw 1-bit hp2 grit)
+                float hiRaw = bp2 * 0.92f + hp2 * 0.24f;
+                float hiEnv = slot.cyFastEnv * 1.15f + slot.cySparkEnv * 0.95f + 0.16f * slot.cySlowEnv;
+                float swingDrive = 1.0f + 1.50f * (slot.cyFastEnv * 0.50f + slot.cySparkEnv);
+                float vIn = hiRaw * swingDrive;
+                float asym = softClip(vIn + 0.24f * vIn * vIn);
+                float hiVcaOut = asym * hiEnv;
+                // Output RC coupling capacitor (~3.5 kHz HPF) strips rectified envelope DC thump
+                slot.cyOutHpLp += 0.34f * (hiVcaOut - slot.cyOutHpLp);
+                float hiBand = (hiVcaOut - slot.cyOutHpLp) * (0.68f + cymHiMix * 0.80f);
+
+                float loBand = (bp1 * 0.52f + hp1 * 0.10f) * (1.0f - cymHiMix * 0.42f) * slot.cySlowEnv * slot.cyBodyAtk;
+                float cySmp = (loBand + hiBand) * slot.cyGain * metalBal;
                 mixL += cySmp * 1.10f;
                 mixR += cySmp * 0.90f;
-                slot.cyFastEnv *= slot.cyFastMul;
-                slot.cySlowEnv *= slot.cySlowMul;
+                slot.cySparkEnv *= slot.cySparkMul;
+                slot.cyFastEnv  *= slot.cyFastMul;
+                slot.cySlowEnv  *= slot.cySlowMul;
             } else {
-                slot.cyFastEnv = 0.0f;
-                slot.cySlowEnv = 0.0f;
+                slot.cySparkEnv = 0.0f;
+                slot.cyFastEnv  = 0.0f;
+                slot.cySlowEnv  = 0.0f;
             }
         }
 

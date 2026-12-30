@@ -56,6 +56,8 @@ enum Drum606ParamId {
     D606_CP_DECAY,
     D606_CP_SPREAD,
 
+    D606_KIT_BALANCE,
+
     D606_PARAM_COUNT
 };
 

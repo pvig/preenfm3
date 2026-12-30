@@ -404,16 +404,25 @@ bool engineStorageUnpackSlot(const char *slot1024, int timbre, struct OneSynthPa
         if (isValidNameField16(s + sizeof(Drum606Params)) || hasValidSharedPrefixAt(s, (int) sizeof(Drum606Params))) {
             paramSize = sizeof(Drum606Params);
             drum606CopyParamsIn(timbre, slot1024);
+        } else if (isValidNameField16(s + 38u) || hasValidSharedPrefixAt(s, 38)) {
+            // Migrate 38-byte Drum606Params (before DR-110 Balance)
+            paramSize = 38u;
+            Drum606Params migrated;
+            memset(&migrated, 0, sizeof(migrated));
+            memcpy(&migrated, slot1024, 38u);
+            migrated.val[D606_KIT_BALANCE] = 64;
+            drum606CopyParamsIn(timbre, &migrated);
         } else {
-            // Migrate legacy 34-byte Drum606Params (before DR-110 Clap)
+            // Migrate legacy 34-byte Drum606Params (before DR-110 Clap & Balance)
             paramSize = 34u;
             Drum606Params migrated;
             memset(&migrated, 0, sizeof(migrated));
             memcpy(&migrated, slot1024, 34u);
-            migrated.val[D606_CP_LEVEL]  = 104;
-            migrated.val[D606_CP_TONE]   = 64;
-            migrated.val[D606_CP_DECAY]  = 56;
-            migrated.val[D606_CP_SPREAD] = 56;
+            migrated.val[D606_CP_LEVEL]    = 104;
+            migrated.val[D606_CP_TONE]     = 64;
+            migrated.val[D606_CP_DECAY]    = 56;
+            migrated.val[D606_CP_SPREAD]   = 56;
+            migrated.val[D606_KIT_BALANCE] = 64;
             drum606CopyParamsIn(timbre, &migrated);
         }
         break;

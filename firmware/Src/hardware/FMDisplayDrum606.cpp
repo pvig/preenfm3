@@ -18,7 +18,8 @@ static const char *const kD606ParamNames[D606_PARAM_COUNT] = {
     "Level", "Decay", "Tone", "Reso", "Noise",
     "Level", "Decay", "Tone", "Reso", "Mix", "Noise",
     "Accnt", "Metal", "Drive", "Sprd",
-    "Level", "Tone", "Decay", "Sprd"
+    "Level", "Tone", "Decay", "Sprd",
+    "Bal"
 };
 
 struct D606PageDef {
@@ -47,7 +48,7 @@ static const D606PageDef kPagesHats[2] = {
     { "Open Hat",   { D606_OH_LEVEL, D606_OH_DECAY, D606_OH_TONE, D606_OH_RESO, D606_OH_NOISE, -1 }, 46 }
 };
 static const D606PageDef kPagesCym[1]  = { { "Cymbal",     { D606_CY_LEVEL, D606_CY_DECAY, D606_CY_TONE, D606_CY_RESO, D606_CY_MIX, D606_CY_NOISE }, 49 } };
-static const D606PageDef kPagesKit[1]  = { { "Kit Global", { D606_KIT_ACCENT, D606_KIT_METAL, D606_KIT_DRIVE, D606_KIT_SPREAD, -1, -1 }, 36 } };
+static const D606PageDef kPagesKit[1]  = { { "Kit Global", { D606_KIT_ACCENT, D606_KIT_METAL, D606_KIT_DRIVE, D606_KIT_SPREAD, D606_KIT_BALANCE, -1 }, 36 } };
 
 static const D606BtnDef kPartsBtns[6] = {
     { "BD",   1, kPagesBd   },
@@ -178,10 +179,28 @@ static void drawD606Cell(FirmwareTftDisplay *tft, int timbre, const D606PageDef 
     tft->setCursorInPixel(x, valY);
     if (paramId >= 0 && paramId < D606_PARAM_COUNT) {
         int val = (int) drum606GetParam(timbre, paramId);
-        tft->print(val);
-        int digits = 1;
-        for (int v = val; v >= 10; v /= 10) ++digits;
-        for (int i = digits; i < 5; ++i) tft->print(' ');
+        if (paramId == D606_KIT_BALANCE) {
+            int b = val - 64;
+            int printed = 0;
+            if (b > 0) {
+                tft->print('+');
+                ++printed;
+            } else if (b < 0) {
+                tft->print('-');
+                ++printed;
+                b = -b;
+            }
+            tft->print(b);
+            int digits = 1;
+            for (int v = b; v >= 10; v /= 10) ++digits;
+            printed += digits;
+            for (int i = printed; i < 5; ++i) tft->print(' ');
+        } else {
+            tft->print(val);
+            int digits = 1;
+            for (int v = val; v >= 10; v /= 10) ++digits;
+            for (int i = digits; i < 5; ++i) tft->print(' ');
+        }
     } else {
         tft->print("     ");
     }
