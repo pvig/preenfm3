@@ -38,7 +38,7 @@ static inline float fastSin01(float p) {
 
 __attribute__((noinline))
 static float fastExp2(float x) {
-    if (x < -8.0f) x = -8.0f;
+    if (!(x >= -8.0f)) x = -8.0f; // NaN-safe
     if (x > 8.0f)  x = 8.0f;
     float xi = floorf(x);
     float f = x - xi;
@@ -60,7 +60,8 @@ static inline float softClip(float x) {
 }
 
 static inline float clampf(float x, float lo, float hi) {
-    return (x < lo) ? lo : ((x > hi) ? hi : x);
+    if (!(x >= lo)) return lo; // NaN-safe
+    return (x > hi) ? hi : x;
 }
 
 static inline float nextRandBipolar(uint32_t &s) {
@@ -410,6 +411,18 @@ static void startArticulation(SyrinxKitSlot &k, const SyrinxParams &p, SyrinxVoi
         vs.clickRate = (24.0f + nextRand01(k.rng) * 60.0f) * kInvSynthSr;
     }
 
+    // Apply per-voice patch overrides (0 = Auto from archetype)
+    if (p.envOverride[a] >= 1u && p.envOverride[a] <= 4u) {
+        vs.envType = (uint8_t)(p.envOverride[a] - 1u);
+    }
+    if (p.rModeOverride[a] >= 1u && p.rModeOverride[a] <= 3u) {
+        vs.rMode = (uint8_t)(p.rModeOverride[a] - 1u);
+        if (vs.rMode == 1u) {
+            float trillNorm = (float)vp.trill * (1.0f / 127.0f);
+            vs.clickRate = (110.0f + 520.0f * (0.25f * nextRand01(k.rng) + 0.75f * trillNorm)) * kInvSynthSr;
+        }
+    }
+
     vs.fStartL = clampf(f0, kMinFreqHz, kMaxWhistleHz);
     float fEndClamped = clampf(f1, kMinFreqHz, kMaxWhistleHz);
     vs.fEndL = log2f(fEndClamped / vs.fStartL);
@@ -418,9 +431,9 @@ static void startArticulation(SyrinxKitSlot &k, const SyrinxParams &p, SyrinxVoi
         vs.fCurR = (t.bicameral != 0) ? vs.fTgtR : vs.fStartL * 1.004f;
     }
 
-    // Atomic one-shot articulation duration (no internal Phrase Engine!)
-    float baseMs = 26.0f + ((float)vp.decay * (1.0f / 127.0f)) * 310.0f;
-    float segMs  = clampf(baseMs * durMul * (0.74f + 0.36f * velNorm), 20.0f, 520.0f);
+    // Atomic one-shot articulation duration (20 ms .. 1600 ms for long whales/howls/pads)
+    float baseMs = 20.0f * fastExp2(((float)vp.decay * (1.0f / 127.0f)) * 6.32f);
+    float segMs  = clampf(baseMs * durMul * (0.74f + 0.36f * velNorm), 18.0f, 1800.0f);
     vs.segInc    = 1.0f / (segMs * 0.001f * kSynthSr);
     vs.segProg   = 0.0f;
 
@@ -454,7 +467,9 @@ static void triggerVoice(int timbre, uint8_t note, uint8_t velocity, float overr
     }
 
     SyrinxVoiceState &vs = k.voices[vIdx];
-    bool wasActive = (vs.active != 0 && vs.env > 0.01f);
+    bool wasActive = (vs.active != 0 && vs.env > 0.01f
+                      && isfinite(vs.fCurL) && isfinite(vs.env)
+                      && isfinite(vs.f1s1) && isfinite(vs.f2s1));
 
     vs.active      = 1;
     vs.arch        = arch;
@@ -524,6 +539,12 @@ uint8_t syrinxRenderBlock(int timbre, float *outStereo, float volumeGain) {
 
     SyrinxKitSlot &k = syrinxPool[s];
     const SyrinxParams &p = syrinxParams[timbre];
+
+    if (!isfinite(k.smCcContour)) k.smCcContour = 0.0f;
+    if (!isfinite(k.smCcTrill))   k.smCcTrill   = 0.0f;
+    if (!isfinite(k.smCcRough))   k.smCcRough   = 0.0f;
+    if (!isfinite(k.smCcPhrase))  k.smCcPhrase  = 0.5f;
+    if (!isfinite(k.smModWheel))  k.smModWheel  = 0.5f;
 
     // Smooth MIDI / SeqGen controls once per block
     k.smCcContour += (k.rawCcContour - k.smCcContour) * 0.14f; // UserCC1: Gesture
@@ -635,6 +656,8 @@ uint8_t syrinxRenderBlock(int timbre, float *outStereo, float volumeGain) {
 
         // Preserve pure whistle clarity at Feral=0; open resonant vowel cavity as Feral & velocity rise
         const float formantMix = clampf(0.10f + effFeral * 0.72f + velNorm * 0.12f, 0.10f, 0.90f);
+        const float fenixDrive = 1.0f + effFeral * 1.85f;
+        const float fenixFold  = effFeral * 0.45f;
 
         const float panNorm = ((float)vp.pan - 64.0f) * (1.0f / 63.0f);
         const float lvlGain = ((float)vp.level * (1.0f / 127.0f)) * vs.vel;
@@ -723,14 +746,18 @@ uint8_t syrinxRenderBlock(int timbre, float *outStereo, float volumeGain) {
             float outR = outL;
             if (splitR && effFeral > 0.08f) {
                 if (vs.rMode == 1u) {
-                    // Dry impulses / Click trains with cubic exponential amplitude distribution (r * r * r)
-                    cPh += cRate * (0.85f + 0.45f * velNorm);
+                    // Stochastic Poisson impulses with refractory period (aperiodic organic bursts)
+                    float stepR = cRate * (0.85f + 0.45f * velNorm);
+                    cPh += stepR;
                     float clk = 0.0f;
-                    if (cPh >= 1.0f) {
-                        cPh -= 1.0f;
-                        float r = nextRand01(rng);
-                        float expAmp = 0.22f + 2.45f * (r * r * r);
-                        clk = ((nextRand01(rng) > 0.18f) ? expAmp : -expAmp);
+                    if (cPh >= 0.35f) {
+                        float prob = stepR * (0.65f + 1.35f * (0.5f + 0.5f * tSin)) * (0.75f + 0.75f * env) * 1.45f;
+                        if (nextRand01(rng) < prob || cPh >= 2.2f) {
+                            cPh = 0.0f;
+                            float r = nextRand01(rng);
+                            float expAmp = 0.22f + 2.45f * (r * r * r);
+                            clk = ((nextRand01(rng) > 0.25f) ? expAmp : -expAmp);
+                        }
                     }
                     float rhp = (clk - rRG * rs1 - rs2) * rH;
                     float rbp = rG * rhp + rs1; rs1 = rG * rhp + rbp;
@@ -765,6 +792,12 @@ uint8_t syrinxRenderBlock(int timbre, float *outStereo, float volumeGain) {
             float rawR = outR * (0.5f + sep) + outL * (0.5f - sep);
             float vIn  = 0.5f * (rawL + rawR);
             float side = 0.5f * (rawL - rawR);
+            if (effFeral > 0.03f) {
+                // Fenix-inspired pre-formant drive & subtle wavefolder driven by Feral
+                float drv = softClip(vIn * fenixDrive);
+                float fld = fastSin01(vIn * (0.35f + fenixFold));
+                vIn = drv + (fld - drv) * fenixFold;
+            }
 
             float hp1 = (vIn - f1RG * f1s1 - f1s2) * f1H;
             float bp1 = f1G * hp1 + f1s1; f1s1 = f1G * hp1 + bp1;
@@ -801,10 +834,11 @@ uint8_t syrinxRenderBlock(int timbre, float *outStereo, float volumeGain) {
     k.rng = rng;
 
     // 2x linear upsampling to 47916 Hz (16 -> 32 stereo interleaved frames)
-    float prevL = k.prevOutL, prevR = k.prevOutR;
+    float prevL = isfinite(k.prevOutL) ? k.prevOutL : 0.0f;
+    float prevR = isfinite(k.prevOutR) ? k.prevOutR : 0.0f;
     for (int n = 0; n < kHalfBlock; ++n) {
-        float l = accL[n];
-        float r = accR[n];
+        float l = isfinite(accL[n]) ? accL[n] : 0.0f;
+        float r = isfinite(accR[n]) ? accR[n] : 0.0f;
 
         if (drv > 0.01f) {
             l = l * (1.0f - drv) + softClip(l * drvGain) * drv;

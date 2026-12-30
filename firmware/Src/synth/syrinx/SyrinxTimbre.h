@@ -104,7 +104,8 @@ struct SyrinxParams {
     uint8_t drive;
     uint8_t kitLevel;
     uint8_t presetId;
-    uint8_t reserved[16];
+    uint8_t envOverride[SYRINX_NUM_VOICES];   // 0=Auto(Arch), 1=Ballistic, 2=Spindle, 3=Ramp, 4=Plosive
+    uint8_t rModeOverride[SYRINX_NUM_VOICES]; // 0=Auto(Arch), 1=FM/Ring, 2=StochClicks, 3=Breath
 }; // 120 bytes total
 
 void    syrinxInit();
