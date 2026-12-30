@@ -46,6 +46,9 @@ FMDisplaySequencer::FMDisplaySequencer() {
     seqUi.ccSelectedLayer = 0;
     seqUi.editingSub = -1;
     seqUi.editingStep = 0;
+    seqUi.editingTools = 0;
+    seqUi.toolsShiftAcc = 0;
+    seqUi.toolsTrpAcc = 0;
     seqUi.viewingTrack = 0;
     seqUi.cursorOnSubCache = 0;
     seqUi.parentStepCursor = 0;
@@ -69,6 +72,7 @@ void FMDisplaySequencer::setSequencer(Sequencer *sequencer) {
 void FMDisplaySequencer::newTimbre(int instrument, int &refreshStatus, int &endRefreshStatus) {
     seqUi.editingSub = -1;
     seqUi.editingStep = 0;
+    seqUi.editingTools = 0;
     seqUi.stepPlayheadCache = 0xFF;
     sequencer_->setLiveStepRecording(0, false);
     if (seqMode_ == SEQ_MODE_SCENE) {
@@ -192,6 +196,8 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
         return;
     }
     bool flashB0 = (btn == 0 && seqUi.btnFlashIdx == 0 && seqUi.btnFlashTicks > 0u);
+    bool flashB1 = (btn == 1 && seqUi.btnFlashIdx == 1 && seqUi.btnFlashTicks > 0u);
+    bool flashB2 = (btn == 2 && seqUi.btnFlashIdx == 2 && seqUi.btnFlashTicks > 0u);
     bool flashB3 = (btn == 3 && seqUi.btnFlashIdx == 3 && seqUi.btnFlashTicks > 0u);
     bool flashB4 = (btn == 4 && seqUi.btnFlashIdx == 4 && seqUi.btnFlashTicks > 0u);
     switch (btn) {
@@ -200,9 +206,9 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
                 tft_->drawSimpleButton(seqUi.viewingTrack ? "Perf" : "Scene", 270, 29, 0, COLOR_BLACK, COLOR_GOLD);
                 drawHoldHintMark(tft_, 0);
             } else if (seqMode_ == SEQ_MODE_STEP) {
-                if (seqUi.editingStep || seqUi.editingSub >= 0) {
+                if (seqUi.editingTools || seqUi.editingStep || seqUi.editingSub >= 0) {
                     tft_->drawSimpleButton("Back", 270, 29, 0, COLOR_BLACK, COLOR_GOLD);
-                    if (!seqUi.editingStep) {
+                    if (!seqUi.editingStep && !seqUi.editingTools) {
                         drawHoldHintMark(tft_, 0);
                     }
                 } else {
@@ -221,7 +227,13 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
             break;
         case 1:
             if (seqMode_ == SEQ_MODE_STEP) {
-                if (seqUi.editingStep) {
+                if (seqUi.editingTools) {
+                    bool canCommit = (sequencer_->getTrackQuantGrid((uint8_t) instrument) > 0u
+                        && sequencer_->getTrackQuantStrength((uint8_t) instrument) > 0u);
+                    tft_->drawSimpleButton(flashB1 ? "Baked!" : "Commit", 270, 29, 1,
+                        flashB1 ? COLOR_BLACK : (canCommit ? COLOR_CYAN : COLOR_GRAY),
+                        flashB1 ? COLOR_YELLOW : (canCommit ? COLOR_DARK_YELLOW : COLOR_BLACK));
+                } else if (seqUi.editingStep) {
                     tft_->drawSimpleButton("Step+", 270, 29, 1, COLOR_GOLD, COLOR_DARK_YELLOW);
                 } else if (seqUi.editingSub >= 0) {
                     tft_->drawSimpleButton("Edit", 270, 29, 1, COLOR_BLACK, COLOR_GOLD);
@@ -239,10 +251,15 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
             if (seqMode_ == SEQ_MODE_CC) {
                 tft_->drawSimpleButton("Perf", 270, 29, 2, COLOR_BLACK, COLOR_GOLD);
             } else if (seqMode_ == SEQ_MODE_STEP) {
-                if (seqUi.editingStep || seqUi.editingSub >= 0) {
+                if (seqUi.editingTools) {
+                    tft_->drawSimpleButton(flashB2 ? "SclQ!" : "ScaleQ", 270, 29, 2,
+                        flashB2 ? COLOR_BLACK : COLOR_GOLD,
+                        flashB2 ? COLOR_YELLOW : COLOR_DARK_YELLOW);
+                } else if (seqUi.editingStep || seqUi.editingSub >= 0) {
                     tft_->drawSimpleButton("", 270, 29, 2, COLOR_BLACK, COLOR_BLACK);
                 } else {
-                    tft_->drawSimpleButton("Track", 270, 29, 2, COLOR_BLACK, COLOR_GOLD);
+                    tft_->drawSimpleButton("Tools", 270, 29, 2, COLOR_BLACK, COLOR_GOLD);
+                    drawHoldHintMark(tft_, 2);
                 }
             } else {
                 bool isNormal = (seqMode_ == SEQ_MODE_NORMAL);
@@ -253,12 +270,18 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
             break;
         case 3:
             if (seqMode_ == SEQ_MODE_STEP) {
-                bool liveRec = sequencer_->isLiveStepRecording();
-                tft_->drawSimpleButton(flashB3 ? "Dup!" : "Rec", 270, 29, 3,
-                    flashB3 ? COLOR_BLACK : (liveRec ? COLOR_WHITE : COLOR_RED),
-                    flashB3 ? COLOR_YELLOW : (liveRec ? COLOR_RED : COLOR_DARK_YELLOW));
-                if (!seqUi.editingStep) {
-                    drawHoldHintMark(tft_, 3);
+                if (seqUi.editingTools) {
+                    tft_->drawSimpleButton(flashB3 ? "Hum!" : "Human", 270, 29, 3,
+                        flashB3 ? COLOR_BLACK : COLOR_GOLD,
+                        flashB3 ? COLOR_YELLOW : COLOR_DARK_YELLOW);
+                } else {
+                    bool liveRec = sequencer_->isLiveStepRecording();
+                    tft_->drawSimpleButton(flashB3 ? "Dup!" : "Rec", 270, 29, 3,
+                        flashB3 ? COLOR_BLACK : (liveRec ? COLOR_WHITE : COLOR_RED),
+                        flashB3 ? COLOR_YELLOW : (liveRec ? COLOR_RED : COLOR_DARK_YELLOW));
+                    if (!seqUi.editingStep) {
+                        drawHoldHintMark(tft_, 3);
+                    }
                 }
             } else if (seqMode_ == SEQ_MODE_CC) {
                 seqDrawRecButton(tft_, sequencer_, instrument, 3);
@@ -275,9 +298,16 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
             break;
         case 4:
             if (seqMode_ == SEQ_MODE_STEP) {
-                tft_->drawSimpleButton("ClrSt", 270, 29, 4,
-                    flashB4 ? COLOR_BLACK : COLOR_GOLD,
-                    flashB4 ? COLOR_YELLOW : COLOR_DARK_YELLOW);
+                if (seqUi.editingTools) {
+                    bool hasUndo = sequencer_->hasStepToolsUndo(instrument, seqUi.editingSub);
+                    tft_->drawSimpleButton(flashB4 ? "Undo!" : "Undo", 270, 29, 4,
+                        flashB4 ? COLOR_BLACK : (hasUndo ? COLOR_CYAN : COLOR_GRAY),
+                        flashB4 ? COLOR_YELLOW : (hasUndo ? COLOR_DARK_YELLOW : COLOR_BLACK));
+                } else {
+                    tft_->drawSimpleButton("ClrSt", 270, 29, 4,
+                        flashB4 ? COLOR_BLACK : COLOR_GOLD,
+                        flashB4 ? COLOR_YELLOW : COLOR_DARK_YELLOW);
+                }
             } else if (seqMode_ == SEQ_MODE_CC) {
                 tft_->drawSimpleButton("ClrCC", 270, 29, 4,
                     flashB4 ? COLOR_BLACK : COLOR_GOLD,
@@ -328,6 +358,9 @@ static SeqPageTheme resolveSeqPageTheme(SequencerButtonMode mode, const SeqUiSta
             return {3, COLOR_DARK_YELLOW, isRec ? COLOR_RED : COLOR_DARK_YELLOW, "CC"};
         }
         case SEQ_MODE_STEP: {
+            if (ui.editingTools) {
+                return {13, COLOR_DARK_YELLOW, COLOR_CYAN, "TLS"};
+            }
             if (ui.editingStep) {
                 // Level 2 (Sub -> Edit) = WHITE, Level 1 (Step -> Edit) = YELLOW
                 return {4, COLOR_DARK_YELLOW, (ui.editingSub >= 0) ? COLOR_WHITE : COLOR_YELLOW, "EDT"};
@@ -359,6 +392,7 @@ static void drawBannerTrackBadge(TftDisplay *tft, uint8_t inst) {
 void FMDisplaySequencer::enterScreen(SequencerButtonMode mode, uint8_t viewingTrack) {
     seqUi.editingSub = -1;
     seqUi.editingStep = 0;
+    seqUi.editingTools = 0;
     seqUi.viewingTrack = (mode == SEQ_MODE_NORMAL) ? viewingTrack : 0u;
     seqMode_ = mode;
     sequencer_->setStepMode(mode == SEQ_MODE_STEP);
@@ -551,7 +585,7 @@ void FMDisplaySequencer::displayBeat() {
 
 void FMDisplaySequencer::encoderTurned(int instrument, int encoder, int ticks) {
     // Enc 3 (encoder == 2): Clock Divider (1..32) on Step grid and Sub grid (Perf uses Enc 3 for Scale Root, Track uses Enc 3 for KTrp)
-    if (encoder == 2 && seqMode_ == SEQ_MODE_STEP && !seqUi.editingStep) {
+    if (encoder == 2 && seqMode_ == SEQ_MODE_STEP && !seqUi.editingStep && !seqUi.editingTools) {
         if (seqMode_ == SEQ_MODE_STEP && seqUi.editingSub >= 0) {
             int div = (int) sequencer_->getSubClockDiv(seqUi.editingSub) + (ticks > 0 ? 1 : -1);
             if (div < 1) div = 1;
@@ -687,6 +721,12 @@ void FMDisplaySequencer::buttonLongPressed(int instrument, int button) {
                 enterScreen(SEQ_MODE_NORMAL, seqUi.viewingTrack ? 0 : 1);
             }
             break;
+        case BUTTON_PFM3_3:
+            if (seqMode_ == SEQ_MODE_STEP && !seqUi.editingStep && !seqUi.editingTools && seqUi.editingSub < 0) {
+                // Long press B3 on Step root: jump to Perf Track detail
+                enterScreen(SEQ_MODE_NORMAL, 1);
+            }
+            break;
         case BUTTON_PFM3_4:
             if (seqMode_ == SEQ_MODE_NORMAL) {
                 // Long press B4 (Mute) on Perf/Track: open Mute 1..6 overlay
@@ -732,6 +772,12 @@ void FMDisplaySequencer::buttonPressed(int instrument, int button) {
     if (button == BUTTON_PFM3_SEQUENCER) {
         if (seqMode_ == SEQ_MODE_NORMAL && seqUi.viewingTrack) {
             enterScreen(SEQ_MODE_NORMAL);
+            return;
+        }
+        if (seqMode_ == SEQ_MODE_STEP && seqUi.editingTools) {
+            seqUi.editingTools = 0;
+            seqUi.editingSub = -1;
+            refresh(16, 0);
             return;
         }
         if (seqMode_ == SEQ_MODE_STEP && seqUi.editingStep) {

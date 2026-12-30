@@ -240,7 +240,119 @@ void FMDisplaySequencer::refreshStepDetailByStep(int instrument, int &refreshSta
     }
 }
 
+static const char * const seqQuantGridLabels[7] = {
+    "Off", "1/4", "1/8", "1/16", "1/32", "1/8T", "1/16T"
+};
+
+static void drawToolsCell(TftDisplay *tft, int x, int y, const char *label, const char *valStr, TFT_COLOR valCol) {
+    tft->fillArea(x, y, 72, 38, COLOR_BLACK);
+    tft->setCharBackgroundColor(COLOR_BLACK);
+    tft->setCursorInPixel(x, y);
+    tft->setCharColor(COLOR_LIGHT_GRAY);
+    seqPrintSmallStr(tft, label);
+    tft->setCursorInPixel(x, y + 14);
+    tft->setCharColor(valCol);
+    tft->print(valStr);
+}
+
+static void drawToolsIntCell(TftDisplay *tft, int x, int y, const char *label, int val, const char *suffix, bool showSign, TFT_COLOR valCol) {
+    tft->fillArea(x, y, 72, 38, COLOR_BLACK);
+    tft->setCharBackgroundColor(COLOR_BLACK);
+    tft->setCursorInPixel(x, y);
+    tft->setCharColor(COLOR_LIGHT_GRAY);
+    seqPrintSmallStr(tft, label);
+    tft->setCursorInPixel(x, y + 14);
+    tft->setCharColor(valCol);
+    if (showSign && val > 0) {
+        tft->print('+');
+    }
+    tft->print(val);
+    if (suffix != 0 && suffix[0] != '\0') {
+        tft->print(suffix);
+    }
+}
+
+void FMDisplaySequencer::refreshStepToolsByStep(int instrument, int &refreshStatus, int &endRefreshStatus) {
+    bool subMode = isEditingSub();
+
+    switch (refreshStatus) {
+        case 16:
+            tft_->fillArea(2, Y_START_SEQ + 2, 236, 166, COLOR_BLACK);
+            seqUi.stepPlayheadCache = 0xFF;
+            tft_->fillArea(6, Y_START_SEQ + 20, 228, 1, COLOR_CYAN);
+            break;
+        case 15:
+            tft_->fillArea(2, Y_START_SEQ + 2, 236, 16, COLOR_BLACK);
+            tft_->setCharBackgroundColor(COLOR_BLACK);
+            drawStepHeaderTitle(tft_, synthState_, instrument, subMode, false);
+            stepCurrentInstrument_ = instrument;
+
+            tft_->setCursorInPixel(112, Y_START_SEQ + 4);
+            tft_->setCharColor(COLOR_CYAN);
+            seqPrintSmallStr(tft_, "Tools");
+
+            if (sequencer_->getTrackQuantGrid((uint8_t) instrument) > 0u) {
+                tft_->setCursorInPixel(176, Y_START_SEQ + 4);
+                tft_->setCharColor(COLOR_YELLOW);
+                seqPrintSmallStr(tft_, "LiveQ");
+            }
+            break;
+        case 14:
+            break;
+        case 13: {
+            uint8_t qGrid = sequencer_->getTrackQuantGrid((uint8_t) instrument);
+            uint8_t qStr  = sequencer_->getTrackQuantStrength((uint8_t) instrument);
+            drawToolsCell(tft_, 6, Y_START_SEQ + 32, "Grid",
+                seqQuantGridLabels[qGrid < 7u ? qGrid : 0u],
+                qGrid > 0u ? COLOR_CYAN : COLOR_GRAY);
+            drawToolsIntCell(tft_, 86, Y_START_SEQ + 32, "Strength", (int) qStr, "%", false,
+                qGrid > 0u ? COLOR_WHITE : COLOR_GRAY);
+            drawToolsIntCell(tft_, 166, Y_START_SEQ + 32, "Shift", (int) seqUi.toolsShiftAcc, "", true,
+                seqUi.toolsShiftAcc != 0 ? COLOR_YELLOW : COLOR_LIGHT_GRAY);
+            break;
+        }
+        case 12: {
+            uint8_t swing = sequencer_->getGlobalSwing();
+            drawToolsIntCell(tft_, 6, Y_START_SEQ + 90, "Transp", (int) seqUi.toolsTrpAcc, "", true,
+                seqUi.toolsTrpAcc != 0 ? COLOR_YELLOW : COLOR_LIGHT_GRAY);
+            drawToolsIntCell(tft_, 86, Y_START_SEQ + 90, "Swing", (int) swing, "%", false,
+                swing > 50u ? COLOR_GOLD : COLOR_WHITE);
+            char modeLbl[8];
+            if (subMode) {
+                modeLbl[0] = 'S'; modeLbl[1] = 'u'; modeLbl[2] = 'b'; modeLbl[3] = ' ';
+                modeLbl[4] = (char) ('1' + seqUi.editingSub);
+                modeLbl[5] = '\0';
+            } else {
+                modeLbl[0] = 'T'; modeLbl[1] = 'r'; modeLbl[2] = 'a'; modeLbl[3] = 'c';
+                modeLbl[4] = 'k'; modeLbl[5] = '\0';
+            }
+            drawToolsCell(tft_, 166, Y_START_SEQ + 90, "Mode",
+                modeLbl, subMode ? COLOR_GOLD : COLOR_WHITE);
+            break;
+        }
+        case 11: {
+            tft_->fillArea(6, Y_START_SEQ + 148, 228, 14, COLOR_BLACK);
+            tft_->setCharBackgroundColor(COLOR_BLACK);
+            tft_->setCursorInPixel(6, Y_START_SEQ + 150);
+            tft_->setCharColor(COLOR_LIGHT_GRAY);
+            seqPrintSmallStr(tft_, "B1:Back B2:Commit B5:Undo");
+            break;
+        }
+        default:
+            break;
+    }
+
+    if (refreshStatus == endRefreshStatus) {
+        endRefreshStatus = 0;
+        refreshStatus = 0;
+    }
+}
+
 void FMDisplaySequencer::refreshStepSequencerByStep(int instrument, int &refreshStatus, int &endRefreshStatus) {
+    if (seqUi.editingTools) {
+        refreshStepToolsByStep(instrument, refreshStatus, endRefreshStatus);
+        return;
+    }
     if (seqUi.editingStep) {
         refreshStepDetailByStep(instrument, refreshStatus, endRefreshStatus);
         return;
@@ -623,6 +735,56 @@ bool FMDisplaySequencer::resizeStepCursor(int instrument, int ticks) {
 }
 
 void FMDisplaySequencer::encoderTurnedStep(int instrument, int encoder, int ticks) {
+    if (seqUi.editingTools) {
+        if (encoder == 0) {
+            int g = (int) sequencer_->getTrackQuantGrid((uint8_t) instrument) + (ticks > 0 ? 1 : -1);
+            if (g < 0) g = 0;
+            else if (g > 6) g = 6;
+            sequencer_->setTrackQuantGrid((uint8_t) instrument, (uint8_t) g);
+            refresh(15, 13);
+            refresh(5, 4);
+        } else if (encoder == 1) {
+            int s = (int) sequencer_->getTrackQuantStrength((uint8_t) instrument) + ticks * 5;
+            if (s < 0) s = 0;
+            else if (s > 100) s = 100;
+            sequencer_->setTrackQuantStrength((uint8_t) instrument, (uint8_t) s);
+            refresh(13, 13);
+            refresh(5, 4);
+        } else if (encoder == 2) {
+            sequencer_->rotateStepSequence(instrument, seqUi.editingSub, ticks);
+            int acc = (int) seqUi.toolsShiftAcc + ticks;
+            if (acc > 64) acc = 64;
+            else if (acc < -64) acc = -64;
+            seqUi.toolsShiftAcc = (int8_t) acc;
+            refresh(13, 13);
+        } else if (encoder == 3) {
+            sequencer_->transposeStepSequence(instrument, seqUi.editingSub, ticks);
+            int acc = (int) seqUi.toolsTrpAcc + ticks;
+            if (acc > 48) acc = 48;
+            else if (acc < -48) acc = -48;
+            seqUi.toolsTrpAcc = (int8_t) acc;
+            refresh(12, 12);
+        } else if (encoder == 4) {
+            int sw = (int) sequencer_->getGlobalSwing() + ticks;
+            if (sw < 50) sw = 50;
+            else if (sw > 75) sw = 75;
+            sequencer_->setGlobalSwing((uint8_t) sw);
+            refresh(12, 12);
+        } else if (encoder == 5) {
+            int m = (int) seqUi.editingSub + (ticks > 0 ? 1 : -1);
+            if (m < -1) m = -1;
+            else if (m >= SEQ_SUB_COUNT) m = SEQ_SUB_COUNT - 1;
+            if (m != (int) seqUi.editingSub) {
+                seqUi.editingSub = (int8_t) m;
+                sequencer_->captureStepToolsUndo(instrument, seqUi.editingSub);
+                seqUi.toolsShiftAcc = 0;
+                seqUi.toolsTrpAcc = 0;
+                refresh(15, 12);
+                refresh(4, 4);
+            }
+        }
+        return;
+    }
     if (seqUi.editingStep) {
         if (encoder >= 0 && encoder <= 4) {
             sequencer_->changeStepNoteSlot(instrument, seqUi.editingSub, stepCursor_, stepSize_, encoder, ticks);
@@ -720,7 +882,7 @@ void FMDisplaySequencer::updateCurrentData() {
 }
 
 void FMDisplaySequencer::tempoClickStep(int instrument) {
-    if (isEditingSub() || seqUi.editingStep) {
+    if (isEditingSub() || seqUi.editingStep || seqUi.editingTools) {
         return;
     }
     if (sequencer_->consumeLiveStepDirty()) {
@@ -744,6 +906,47 @@ void FMDisplaySequencer::tempoClickStep(int instrument) {
 }
 
 bool FMDisplaySequencer::buttonPressedStep(int instrument, int button) {
+    if (seqUi.editingTools) {
+        switch (button) {
+            case BUTTON_PFM3_1:
+                seqUi.editingTools = 0;
+                seqUi.editingSub = -1;
+                refresh(16, 0);
+                return true;
+            case BUTTON_PFM3_2:
+                if (sequencer_->getTrackQuantGrid((uint8_t) instrument) > 0u
+                    && sequencer_->getTrackQuantStrength((uint8_t) instrument) > 0u) {
+                    sequencer_->commitGridQuantize(instrument, seqUi.editingSub);
+                    seqUi.btnFlashIdx = 1;
+                    seqUi.btnFlashTicks = 2;
+                    refresh(15, 0);
+                }
+                return true;
+            case BUTTON_PFM3_3:
+                sequencer_->scaleQuantizeStepSequence(instrument, seqUi.editingSub);
+                seqUi.btnFlashIdx = 2;
+                seqUi.btnFlashTicks = 2;
+                refresh(15, 0);
+                return true;
+            case BUTTON_PFM3_4:
+                sequencer_->humanizeStepSequenceVelocity(instrument, seqUi.editingSub);
+                seqUi.btnFlashIdx = 3;
+                seqUi.btnFlashTicks = 2;
+                refresh(15, 0);
+                return true;
+            case BUTTON_PFM3_5:
+                if (sequencer_->restoreStepToolsUndo(instrument, seqUi.editingSub)) {
+                    seqUi.toolsShiftAcc = 0;
+                    seqUi.toolsTrpAcc = 0;
+                    seqUi.btnFlashIdx = 4;
+                    seqUi.btnFlashTicks = 2;
+                    refresh(15, 0);
+                }
+                return true;
+            default:
+                return false;
+        }
+    }
     switch (button) {
         case BUTTON_PFM3_1:
             if (seqUi.editingStep) {
@@ -783,7 +986,12 @@ bool FMDisplaySequencer::buttonPressedStep(int instrument, int button) {
             if (seqUi.editingStep || seqUi.editingSub >= 0) {
                 return true;
             }
-            enterScreen(SEQ_MODE_NORMAL, 1);
+            sequencer_->setLiveStepRecording(0, false);
+            sequencer_->captureStepToolsUndo(instrument, seqUi.editingSub);
+            seqUi.toolsShiftAcc = 0;
+            seqUi.toolsTrpAcc = 0;
+            seqUi.editingTools = 1;
+            refresh(16, 0);
             return true;
         case BUTTON_PFM3_4:
             sequencer_->setLiveStepRecording((uint8_t) instrument, !sequencer_->isLiveStepRecording());

@@ -278,14 +278,100 @@ void Sequencer::processStepTrack(int instrument, uint16_t endTimer) {
     if (currentIndex == 0u && prevIndex > 0u && prevIndex < 255u) {
         notifyTrackLoopWrap((uint8_t) instrument);
     }
-    uint16_t newUnique = stepNotes[seqNumber][currentIndex].unique;
     const bool fillOn = (seqExtra.fillActive != 0u && isTrackSceneFollow((uint8_t) instrument));
     const uint16_t barPos = (uint16_t) (seqExtra.absTick & 1023u);
     const uint8_t sub = (uint8_t) (currentIndex & 3u);
 
+    StepSeqValue effCell;
+    uint16_t newUnique;
+    if (tr.quantGrid != 0u && tr.quantStrength > 0u) {
+        int maxSub = (int) getNoteSteps(instrument) * 4;
+        if (maxSub < 1) maxSub = 1;
+        if (maxSub > 256) maxSub = 256;
+        int srcIdx = -1;
+        // Resolve quantized event index in [-8..+8] window around currentIndex
+        int bestAbs = 999;
+        for (int delta = -8; delta <= 8; ++delta) {
+            int cand = ((int) currentIndex + delta) % maxSub;
+            if (cand < 0) cand += maxSub;
+            const StepSeqValue &c = stepNotes[seqNumber][cand];
+            if (c.values[2] == 0u && !(c.values[3] >= SEQ_STEP_SUB_BASE && c.values[3] < SEQ_STEP_SUB_BASE + SEQ_SUB_COUNT)) {
+                continue;
+            }
+            // Find run start (up to 16 substeps back) so note gate shifts with attack
+            int runStart = cand;
+            uint16_t u = c.unique;
+            for (int b = 0; b < 16; ++b) {
+                int prev = runStart - 1;
+                if (prev < 0) break;
+                if (stepNotes[seqNumber][prev].unique != u) break;
+                runStart = prev;
+            }
+            // Compute target grid position for runStart
+            int q = runStart;
+            switch (tr.quantGrid) {
+                case 1: q = ((runStart + 8) / 16) * 16; break;
+                case 2: q = ((runStart + 4) / 8) * 8; break;
+                case 3: q = ((runStart + 2) / 4) * 4; break;
+                case 4: q = ((runStart + 1) / 2) * 2; break;
+                case 5: { // 1/8T
+                    static const uint8_t t8[4] = {0, 5, 11, 16};
+                    int beat = runStart & ~15;
+                    int inB = runStart & 15;
+                    int bestD = 99, bestP = 0;
+                    for (int k = 0; k < 4; ++k) {
+                        int d = inB - (int) t8[k];
+                        if (d < 0) d = -d;
+                        if (d < bestD) { bestD = d; bestP = (int) t8[k]; }
+                    }
+                    q = beat + bestP;
+                    break;
+                }
+                case 6: { // 1/16T
+                    static const uint8_t t16[7] = {0, 3, 5, 8, 11, 13, 16};
+                    int beat = runStart & ~15;
+                    int inB = runStart & 15;
+                    int bestD = 99, bestP = 0;
+                    for (int k = 0; k < 7; ++k) {
+                        int d = inB - (int) t16[k];
+                        if (d < 0) d = -d;
+                        if (d < bestD) { bestD = d; bestP = (int) t16[k]; }
+                    }
+                    q = beat + bestP;
+                    break;
+                }
+                default: break;
+            }
+            if (q >= maxSub) q %= maxSub;
+            int sd = q - runStart;
+            if (sd > maxSub / 2) sd -= maxSub;
+            else if (sd < -maxSub / 2) sd += maxSub;
+            int shift = (sd * (int) tr.quantStrength + (sd >= 0 ? 50 : -50)) / 100;
+            int eff = (cand + shift) % maxSub;
+            if (eff < 0) eff += maxSub;
+            if (eff == (int) currentIndex) {
+                int ad = delta < 0 ? -delta : delta;
+                if (ad < bestAbs) {
+                    bestAbs = ad;
+                    srcIdx = cand;
+                }
+            }
+        }
+        if (srcIdx >= 0) {
+            effCell = stepNotes[seqNumber][srcIdx];
+            newUnique = effCell.unique;
+        } else {
+            effCell.full = 0;
+            newUnique = 0;
+        }
+    } else {
+        effCell = stepNotes[seqNumber][currentIndex];
+        newUnique = effCell.unique;
+    }
+
     if (instrumentStepLastUnique_[instrument] == newUnique && currentIndex != 0) {
         if (unlikely(fillOn)) {
-            const StepSeqValue &curCell = stepNotes[seqNumber][currentIndex];
+            const StepSeqValue &curCell = effCell;
             if (curCell.values[2] > 0u && curCell.values[3] < SEQ_STEP_SUB_BASE) {
                 bool retrigger = false;
                 int8_t fillTrp = 0;
@@ -331,7 +417,7 @@ void Sequencer::processStepTrack(int instrument, uint16_t endTimer) {
     // Release exactly the notes previously emitted by this track
     emitTrackNoteOff((uint8_t) instrument);
 
-    const StepSeqValue &cell = stepNotes[seqNumber][currentIndex];
+    const StepSeqValue &cell = effCell;
     uint8_t v3 = cell.values[3];
     if (v3 >= SEQ_STEP_SUB_BASE && v3 < (SEQ_STEP_SUB_BASE + SEQ_SUB_COUNT)) {
         // Hyperstep: trigger Sub 1..6 looping over this parent step's duration
@@ -973,5 +1059,274 @@ void Sequencer::changeStepVelocity(int instrument, int subIdx, int stepCursor, i
     for (int s = stepCursor; (s < (stepCursor + stepSize)) && (s < 256); s++) {
         stepNotes[seqSlot][s].values[2] = (uint8_t) newVel;
     }
+    displaySequencer_->updateCurrentData();
+}
+
+// =============================================================================
+// Non-destructive Grid Quantizer & Step Tools (0 bytes DTCMRAM)
+// =============================================================================
+
+static StepSeqValue seqToolsUndoBuf[256]    __attribute__((section(".ram_d1")));
+static StepSeqValue seqToolsScratchBuf[256] __attribute__((section(".ram_d1")));
+static uint8_t      seqToolsUndoSlot = 0xFFu;
+static uint16_t     seqToolsUndoLen  = 0u;
+static uint8_t      seqToolsUndoQuantGrid = 0u;
+static uint8_t      seqToolsUndoQuantStr  = 100u;
+
+static inline int getToolsSeqSlotAndLen(const Sequencer *seq, int instrument, int subIdx, int &outMaxSub) {
+    if (subIdx >= 0 && subIdx < SEQ_SUB_COUNT) {
+        outMaxSub = (int) seq->getSubSteps(subIdx) * 4;
+        if (outMaxSub < 1) outMaxSub = 1;
+        if (outMaxSub > 256) outMaxSub = 256;
+        return NUMBER_OF_TIMBRES + subIdx;
+    }
+    outMaxSub = (int) seq->getNoteSteps(instrument) * 4;
+    if (outMaxSub < 1) outMaxSub = 1;
+    if (outMaxSub > 256) outMaxSub = 256;
+    return -1; // caller uses instrumentStepSeq_[instrument]
+}
+
+static inline int quantTargetSubIndex(int rawIdx, uint8_t gridMode, int maxSub) {
+    int q = rawIdx;
+    switch (gridMode) {
+        case 1: q = ((rawIdx + 8) / 16) * 16; break;
+        case 2: q = ((rawIdx + 4) / 8) * 8; break;
+        case 3: q = ((rawIdx + 2) / 4) * 4; break;
+        case 4: q = ((rawIdx + 1) / 2) * 2; break;
+        case 5: {
+            static const uint8_t t8[4] = {0, 5, 11, 16};
+            int beat = rawIdx & ~15;
+            int inB = rawIdx & 15;
+            int bestD = 99, bestP = 0;
+            for (int k = 0; k < 4; ++k) {
+                int d = inB - (int) t8[k];
+                if (d < 0) d = -d;
+                if (d < bestD) { bestD = d; bestP = (int) t8[k]; }
+            }
+            q = beat + bestP;
+            break;
+        }
+        case 6: {
+            static const uint8_t t16[7] = {0, 3, 5, 8, 11, 13, 16};
+            int beat = rawIdx & ~15;
+            int inB = rawIdx & 15;
+            int bestD = 99, bestP = 0;
+            for (int k = 0; k < 7; ++k) {
+                int d = inB - (int) t16[k];
+                if (d < 0) d = -d;
+                if (d < bestD) { bestD = d; bestP = (int) t16[k]; }
+            }
+            q = beat + bestP;
+            break;
+        }
+        default: break;
+    }
+    if (q >= maxSub) q %= maxSub;
+    return q;
+}
+
+uint8_t Sequencer::getTrackQuantGrid(uint8_t instrument) const {
+    if (instrument >= NUMBER_OF_TIMBRES) return 0u;
+    return seqExtra.tracks[instrument].quantGrid;
+}
+
+void Sequencer::setTrackQuantGrid(uint8_t instrument, uint8_t gridMode) {
+    if (instrument >= NUMBER_OF_TIMBRES) return;
+    if (gridMode > 6u) gridMode = 6u;
+    seqExtra.tracks[instrument].quantGrid = gridMode;
+}
+
+uint8_t Sequencer::getTrackQuantStrength(uint8_t instrument) const {
+    if (instrument >= NUMBER_OF_TIMBRES) return 100u;
+    return seqExtra.tracks[instrument].quantStrength;
+}
+
+void Sequencer::setTrackQuantStrength(uint8_t instrument, uint8_t strengthPct) {
+    if (instrument >= NUMBER_OF_TIMBRES) return;
+    if (strengthPct > 100u) strengthPct = 100u;
+    seqExtra.tracks[instrument].quantStrength = strengthPct;
+}
+
+void Sequencer::captureStepToolsUndo(int instrument, int subIdx) {
+    int maxSub = 0;
+    int slot = getToolsSeqSlotAndLen(this, instrument, subIdx, maxSub);
+    if (slot < 0) slot = instrumentStepSeq_[instrument];
+    for (int i = 0; i < maxSub; ++i) {
+        seqToolsUndoBuf[i] = stepNotes[slot][i];
+    }
+    seqToolsUndoSlot = (uint8_t) slot;
+    seqToolsUndoLen  = (uint16_t) maxSub;
+    if (instrument >= 0 && instrument < NUMBER_OF_TIMBRES) {
+        seqToolsUndoQuantGrid = seqExtra.tracks[instrument].quantGrid;
+        seqToolsUndoQuantStr  = seqExtra.tracks[instrument].quantStrength;
+    }
+}
+
+bool Sequencer::hasStepToolsUndo(int instrument, int subIdx) const {
+    int maxSub = 0;
+    int slot = getToolsSeqSlotAndLen(this, instrument, subIdx, maxSub);
+    if (slot < 0) slot = instrumentStepSeq_[instrument];
+    return (seqToolsUndoSlot == (uint8_t) slot && seqToolsUndoLen == (uint16_t) maxSub);
+}
+
+bool Sequencer::restoreStepToolsUndo(int instrument, int subIdx) {
+    if (!hasStepToolsUndo(instrument, subIdx)) {
+        return false;
+    }
+    int slot = (int) seqToolsUndoSlot;
+    for (int i = 0; i < (int) seqToolsUndoLen; ++i) {
+        stepNotes[slot][i] = seqToolsUndoBuf[i];
+    }
+    if (instrument >= 0 && instrument < NUMBER_OF_TIMBRES) {
+        seqExtra.tracks[instrument].quantGrid     = seqToolsUndoQuantGrid;
+        seqExtra.tracks[instrument].quantStrength = seqToolsUndoQuantStr;
+        markTrackAnchorDirty(instrument);
+    }
+    displaySequencer_->updateCurrentData();
+    return true;
+}
+
+void Sequencer::commitGridQuantize(int instrument, int subIdx) {
+    if (instrument < 0 || instrument >= NUMBER_OF_TIMBRES) return;
+    uint8_t grid = seqExtra.tracks[instrument].quantGrid;
+    uint8_t str  = seqExtra.tracks[instrument].quantStrength;
+    if (grid == 0u || str == 0u) return;
+
+    int maxSub = 0;
+    int slot = getToolsSeqSlotAndLen(this, instrument, subIdx, maxSub);
+    if (slot < 0) slot = instrumentStepSeq_[instrument];
+
+    // Snapshot into shared scratch before committing
+    for (int i = 0; i < maxSub; ++i) {
+        seqToolsScratchBuf[i].full = 0;
+    }
+
+    int i = 0;
+    while (i < maxSub) {
+        const StepSeqValue &c = stepNotes[slot][i];
+        bool isEvt = (c.values[2] > 0u) || (c.values[3] >= SEQ_STEP_SUB_BASE && c.values[3] < SEQ_STEP_SUB_BASE + SEQ_SUB_COUNT);
+        if (!isEvt) {
+            i++;
+            continue;
+        }
+        uint16_t u = c.unique;
+        int runEnd = i + 1;
+        while (runEnd < maxSub && stepNotes[slot][runEnd].unique == u) {
+            runEnd++;
+        }
+        int runLen = runEnd - i;
+        int q = quantTargetSubIndex(i, grid, maxSub);
+        int sd = q - i;
+        if (sd > maxSub / 2) sd -= maxSub;
+        else if (sd < -maxSub / 2) sd += maxSub;
+        int shift = (sd * (int) str + (sd >= 0 ? 50 : -50)) / 100;
+        int uidIdx = (subIdx >= 0 && subIdx < SEQ_SUB_COUNT) ? subIdx : instrument;
+        uint16_t newU = stepUniqueValue_[uidIdx]++;
+        if (newU == 0u) newU = stepUniqueValue_[uidIdx]++;
+        for (int k = 0; k < runLen; ++k) {
+            int dst = (i + shift + k) % maxSub;
+            if (dst < 0) dst += maxSub;
+            seqToolsScratchBuf[dst] = stepNotes[slot][i + k];
+            seqToolsScratchBuf[dst].unique = newU;
+        }
+        i = runEnd;
+    }
+    for (int k = 0; k < maxSub; ++k) {
+        stepNotes[slot][k] = seqToolsScratchBuf[k];
+    }
+    seqExtra.tracks[instrument].quantGrid = 0u;
+    if (subIdx < 0) markTrackAnchorDirty(instrument);
+    displaySequencer_->updateCurrentData();
+}
+
+void Sequencer::rotateStepSequence(int instrument, int subIdx, int deltaSubSteps) {
+    if (deltaSubSteps == 0) return;
+    int maxSub = 0;
+    int slot = getToolsSeqSlotAndLen(this, instrument, subIdx, maxSub);
+    if (slot < 0) slot = instrumentStepSeq_[instrument];
+
+    for (int i = 0; i < maxSub; ++i) {
+        int dst = (i + deltaSubSteps) % maxSub;
+        if (dst < 0) dst += maxSub;
+        seqToolsScratchBuf[dst] = stepNotes[slot][i];
+    }
+    for (int i = 0; i < maxSub; ++i) {
+        stepNotes[slot][i] = seqToolsScratchBuf[i];
+    }
+    if (subIdx < 0) markTrackAnchorDirty(instrument);
+    displaySequencer_->updateCurrentData();
+}
+
+void Sequencer::transposeStepSequence(int instrument, int subIdx, int deltaSemitones) {
+    if (deltaSemitones == 0) return;
+    int maxSub = 0;
+    int slot = getToolsSeqSlotAndLen(this, instrument, subIdx, maxSub);
+    if (slot < 0) slot = instrumentStepSeq_[instrument];
+
+    for (int i = 0; i < maxSub; ++i) {
+        StepSeqValue &c = stepNotes[slot][i];
+        if (c.values[2] == 0u) continue;
+        for (int n = 0; n < 5; ++n) {
+            uint8_t p = c.values[3 + n];
+            if (p > 0u && p < SEQ_STEP_SUB_BASE) {
+                int np = (int) p + deltaSemitones;
+                if (np < 1) np = 1;
+                else if (np > 120) np = 120;
+                c.values[3 + n] = (uint8_t) np;
+            }
+        }
+    }
+    if (subIdx < 0) markTrackAnchorDirty(instrument);
+    displaySequencer_->updateCurrentData();
+}
+
+void Sequencer::scaleQuantizeStepSequence(int instrument, int subIdx) {
+    if (instrument < 0 || instrument >= NUMBER_OF_TIMBRES) return;
+    int maxSub = 0;
+    int slot = getToolsSeqSlotAndLen(this, instrument, subIdx, maxSub);
+    if (slot < 0) slot = instrumentStepSeq_[instrument];
+
+    for (int i = 0; i < maxSub; ++i) {
+        StepSeqValue &c = stepNotes[slot][i];
+        if (c.values[2] == 0u) continue;
+        for (int n = 0; n < 5; ++n) {
+            uint8_t p = c.values[3 + n];
+            if (p > 0u && p < SEQ_STEP_SUB_BASE) {
+                c.values[3 + n] = quantizeNoteToScale((uint8_t) instrument, (int16_t) p);
+            }
+        }
+    }
+    if (subIdx < 0) markTrackAnchorDirty(instrument);
+    displaySequencer_->updateCurrentData();
+}
+
+void Sequencer::humanizeStepSequenceVelocity(int instrument, int subIdx) {
+    int maxSub = 0;
+    int slot = getToolsSeqSlotAndLen(this, instrument, subIdx, maxSub);
+    if (slot < 0) slot = instrumentStepSeq_[instrument];
+
+    static uint32_t humRng = 0x9E3779B9u;
+    int i = 0;
+    while (i < maxSub) {
+        StepSeqValue &c = stepNotes[slot][i];
+        bool hasNote = (c.values[2] > 0u) && (c.values[3] > 0u && c.values[3] < SEQ_STEP_SUB_BASE);
+        uint16_t u = c.unique;
+        int runEnd = i + 1;
+        while (runEnd < maxSub && stepNotes[slot][runEnd].unique == u) {
+            runEnd++;
+        }
+        if (hasNote) {
+            humRng = 1664525u * humRng + 1013904223u;
+            int delta = (int) ((humRng >> 24) % 21u) - 10; // -10 .. +10
+            int nv = (int) c.values[2] + delta;
+            if (nv < 12) nv = 12;
+            else if (nv > 127) nv = 127;
+            for (int k = i; k < runEnd; ++k) {
+                stepNotes[slot][k].values[2] = (uint8_t) nv;
+            }
+        }
+        i = runEnd;
+    }
+    if (subIdx < 0) markTrackAnchorDirty(instrument);
     displaySequencer_->updateCurrentData();
 }

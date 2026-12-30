@@ -71,6 +71,8 @@ struct SeqTrackExtra {
     volatile uint8_t evolveReqCount; // SPSC lock-free: written ONLY by ISR
     uint8_t  evolveAckCount;       // SPSC lock-free: written ONLY by main loop
     uint8_t  anchorDirty;          // Set on manual Step edit so Orbit recaptures new anchor
+    uint8_t  quantGrid;            // Non-destructive grid quantizer: 0=Off, 1=1/4, 2=1/8, 3=1/16, 4=1/32, 5=1/8T, 6=1/16T
+    uint8_t  quantStrength;        // 0..100 (%)
     StepSeqValue lastPlayedCell;   // Cached last note cell for beat-4 1-Bar Fill pickup rolls
 };
 

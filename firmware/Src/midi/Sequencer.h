@@ -323,6 +323,20 @@ public:
     bool isTrackSceneFollow(uint8_t instrument) const;
     void setTrackSceneFollow(uint8_t instrument, bool enable);
 
+    // Non-destructive Grid Quantizer & Step Tools (0 bytes DTCMRAM — .ram_d3 / .ram_d2b)
+    uint8_t getTrackQuantGrid(uint8_t instrument) const;
+    void    setTrackQuantGrid(uint8_t instrument, uint8_t gridMode);
+    uint8_t getTrackQuantStrength(uint8_t instrument) const;
+    void    setTrackQuantStrength(uint8_t instrument, uint8_t strengthPct);
+    void    captureStepToolsUndo(int instrument, int subIdx);
+    bool    hasStepToolsUndo(int instrument, int subIdx) const;
+    bool    restoreStepToolsUndo(int instrument, int subIdx);
+    void    commitGridQuantize(int instrument, int subIdx);
+    void    rotateStepSequence(int instrument, int subIdx, int deltaSubSteps);
+    void    transposeStepSequence(int instrument, int subIdx, int deltaSemitones);
+    void    scaleQuantizeStepSequence(int instrument, int subIdx);
+    void    humanizeStepSequenceVelocity(int instrument, int subIdx);
+
     // Global performance modifiers & scenes (0 bytes DTCMRAM — stored in .ram_d3)
     int8_t  getGlobalTranspose() const;
     void    setGlobalTranspose(int8_t trp);

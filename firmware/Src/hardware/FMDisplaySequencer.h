@@ -120,6 +120,7 @@ private:
     void refreshSceneScreenByStep(int &refreshStatus, int &endRefreshStatus);
     void refreshStepSequencerByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
     void refreshStepDetailByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
+    void refreshStepToolsByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
     void refreshCCSequencerByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
     void encoderTurnedPerf(int instrument, int encoder, int ticks);
     void encoderTurnedScene(int encoder, int ticks);

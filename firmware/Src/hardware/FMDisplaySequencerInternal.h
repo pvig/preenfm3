@@ -33,6 +33,9 @@ struct SeqUiState {
     uint8_t voiceUiCache;         // Cached (cptPart << 4) | cptRule for live CC screen refresh
     int8_t  editingSub;           // -1 = normal track Step screen, 0..5 = editing Hyperstep Sub1..Sub6
     uint8_t editingStep;          // 0 = Step grid, 1 = Step Detail (5 notes + Velocity)
+    uint8_t editingTools;         // 0 = Step Detail, 1 = Step Tools (Grid Quantize, Shift, Trp, ScaleQ, Human, Undo)
+    int8_t  toolsShiftAcc;        // Accumulated Shift display in Tools
+    int8_t  toolsTrpAcc;          // Accumulated Transpose display in Tools
     uint8_t viewingTrack;         // 0 = Perf 6-track overview, 1 = Track Detail (6-box page)
     uint8_t cursorOnSubCache;     // Cached flag so B2 flips smoothly between Edit and Sub>
     int     parentStepCursor;     // Saved cursor position when entering Sub editor
