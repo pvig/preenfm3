@@ -17,7 +17,8 @@ static const char *const kD606ParamNames[D606_PARAM_COUNT] = {
     "Level", "Decay", "Tone", "Reso", "Noise",
     "Level", "Decay", "Tone", "Reso", "Noise",
     "Level", "Decay", "Tone", "Reso", "Mix", "Noise",
-    "Accnt", "Metal", "Drive", "Sprd"
+    "Accnt", "Metal", "Drive", "Sprd",
+    "Level", "Tone", "Decay", "Sprd"
 };
 
 struct D606PageDef {
@@ -33,7 +34,10 @@ struct D606BtnDef {
 };
 
 static const D606PageDef kPagesBd[1]   = { { "Bass Drum",  { D606_BD_LEVEL, D606_BD_TUNE, D606_BD_DECAY, D606_BD_CLICK, -1, -1 }, 36 } };
-static const D606PageDef kPagesSd[1]   = { { "Snare Drum", { D606_SD_LEVEL, D606_SD_TUNE, D606_SD_DECAY, D606_SD_SNAPPY, -1, -1 }, 38 } };
+static const D606PageDef kPagesSd[2]   = {
+    { "Snare Drum", { D606_SD_LEVEL, D606_SD_TUNE, D606_SD_DECAY, D606_SD_SNAPPY, -1, -1 }, 38 },
+    { "Hand Clap",  { D606_CP_LEVEL, D606_CP_TONE, D606_CP_DECAY, D606_CP_SPREAD, -1, -1 }, 39 }
+};
 static const D606PageDef kPagesToms[2] = {
     { "Low Tom",  { D606_LT_LEVEL, D606_LT_TUNE, D606_LT_DECAY, -1, -1, -1 }, 41 },
     { "High Tom", { D606_HT_LEVEL, D606_HT_TUNE, D606_HT_DECAY, -1, -1, -1 }, 48 }
@@ -47,7 +51,7 @@ static const D606PageDef kPagesKit[1]  = { { "Kit Global", { D606_KIT_ACCENT, D6
 
 static const D606BtnDef kPartsBtns[6] = {
     { "BD",   1, kPagesBd   },
-    { "SD",   1, kPagesSd   },
+    { "SD",   2, kPagesSd   },
     { "Toms", 2, kPagesToms },
     { "Hats", 2, kPagesHats },
     { "Cym",  1, kPagesCym  },

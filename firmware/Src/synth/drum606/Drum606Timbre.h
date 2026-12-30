@@ -51,6 +51,11 @@ enum Drum606ParamId {
     D606_KIT_DRIVE,
     D606_KIT_SPREAD,
 
+    D606_CP_LEVEL,
+    D606_CP_TONE,
+    D606_CP_DECAY,
+    D606_CP_SPREAD,
+
     D606_PARAM_COUNT
 };
 

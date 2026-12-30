@@ -399,10 +399,25 @@ bool engineStorageUnpackSlot(const char *slot1024, int timbre, struct OneSynthPa
         paramSize = (uint32_t) engineStorageDetectFminiNameOffset(slot1024);
         unpackFminiParamsWithMigration(timbre, slot1024, paramSize);
         break;
-    case TIMBRE_ENGINE_606:
-        paramSize = sizeof(Drum606Params);
-        drum606CopyParamsIn(timbre, slot1024);
+    case TIMBRE_ENGINE_606: {
+        const uint8_t *s = (const uint8_t *) slot1024;
+        if (isValidNameField16(s + sizeof(Drum606Params)) || hasValidSharedPrefixAt(s, (int) sizeof(Drum606Params))) {
+            paramSize = sizeof(Drum606Params);
+            drum606CopyParamsIn(timbre, slot1024);
+        } else {
+            // Migrate legacy 34-byte Drum606Params (before DR-110 Clap)
+            paramSize = 34u;
+            Drum606Params migrated;
+            memset(&migrated, 0, sizeof(migrated));
+            memcpy(&migrated, slot1024, 34u);
+            migrated.val[D606_CP_LEVEL]  = 104;
+            migrated.val[D606_CP_TONE]   = 64;
+            migrated.val[D606_CP_DECAY]  = 56;
+            migrated.val[D606_CP_SPREAD] = 56;
+            drum606CopyParamsIn(timbre, &migrated);
+        }
         break;
+    }
     case TIMBRE_ENGINE_EFM:
         paramSize = (uint32_t) engineStorageDetectEfmNameOffset(slot1024);
         unpackEfmParamsWithMigration(timbre, slot1024, paramSize);
