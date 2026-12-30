@@ -84,11 +84,21 @@ static inline float clampf(float x, float lo, float hi) {
     return (x < lo) ? lo : ((x > hi) ? hi : x);
 }
 
-static inline float tanhFast(float x) {
-    if (x < -3.0f) return -1.0f;
-    if (x >  3.0f) return  1.0f;
+static inline float softClip(float x) {
+    if (x < -1.5f) return -1.0f;
+    if (x >  1.5f) return  1.0f;
+    return x * (1.0f - 0.14814815f * x * x);
+}
+
+static inline float fastTan(float x) {
     float x2 = x * x;
-    return x * (27.0f + x2) / (27.0f + 9.0f * x2);
+    return x * (1.0f + x2 * (0.3333333f + x2 * 0.1333333f));
+}
+
+static inline float fastLog2(float x) {
+    union { float f; uint32_t u; } v = { x };
+    float y = (float)v.u * 1.1920928955078125e-7f;
+    return y - 126.94269504f;
 }
 
 static inline float fastExp2(float x) {
@@ -490,7 +500,7 @@ uint8_t sh101RenderBlock(int timbre, float *outStereo, float volumeGain) {
     const float sawLvl   = (float)p.val[SH101_P_SAW]     * (1.0f / 127.0f) * 0.52f;
     const float pulseLvl = (float)p.val[SH101_P_PULSE]   * (1.0f / 127.0f) * 0.52f;
     const float subLvl   = (float)p.val[SH101_P_SUB_LVL] * (1.0f / 127.0f) * 0.58f;
-    const float noiseLvl = (float)p.val[SH101_P_NOISE]   * (1.0f / 127.0f) * 0.38f;
+    const float noiseLvl = (float)p.val[SH101_P_NOISE]   * (1.0f / 127.0f) * 0.85f;
     const float subPw    = (p.val[SH101_P_SUB_MODE] == 2u) ? 0.25f : 0.50f;
     const float subMul   = (p.val[SH101_P_SUB_MODE] == 0u) ? 0.5f  : 0.25f;
 
@@ -529,8 +539,13 @@ uint8_t sh101RenderBlock(int timbre, float *outStereo, float volumeGain) {
     const float baseGain = volNorm * volNorm * 1.30f * volumeGain * polyHeadroom;
 
     const int maxV = s.polyMode ? kMaxPolyVoices : 1;
+    int activeInSlot = 0;
+    for (int vi = 0; vi < maxV; ++vi) {
+        if (s.voices[vi].active) activeInSlot++;
+    }
     const uint8_t qual = p.val[SH101_P_OVERSAMPLE];
-    const bool use2x = (qual == 2u) || (qual == 0u && !s.polyMode);
+    // Protect CPU budget: allow 2x for 1..2 active voices; fall back to 1x on 3+ poly voices
+    const bool use2x = (activeInSlot <= 2) && ((qual == 2u) || (qual == 0u && !s.polyMode));
     const float synthSr = use2x ? (kSh101Sr * 2.0f) : kSh101Sr;
     const float invSynthSr = 1.0f / synthSr;
     const float subRc = use2x ? 0.45f : 0.72f;
@@ -553,7 +568,7 @@ uint8_t sh101RenderBlock(int timbre, float *outStereo, float volumeGain) {
         const float dt    = instFreqHz * invSynthSr;
         const float subDt = dt * subMul;
 
-        float trackMul = fastExp2(ktrk * log2f(instFreqHz / 261.6256f));
+        float trackMul = fastExp2(ktrk * fastLog2(instFreqHz * (1.0f / 261.6256f)));
         float accCutOct = v.hitAccent * 1.45f;
         float envForCut = v.envVal;
         if (v.envStage == 1u) {
@@ -566,7 +581,7 @@ uint8_t sh101RenderBlock(int timbre, float *outStereo, float volumeGain) {
         float cutSlew = (targetCutHz > v.smCutHz) ? riseSlew : 0.45f;
         v.smCutHz += (targetCutHz - v.smCutHz) * cutSlew;
 
-        float g = tanf(3.14159265f * v.smCutHz * invSynthSr);
+        float g = fastTan(3.14159265f * v.smCutHz * invSynthSr);
         const float G  = g / (1.0f + g);
         const float G2 = G * G;
         const float G4 = G2 * G2;
@@ -617,7 +632,7 @@ uint8_t sh101RenderBlock(int timbre, float *outStereo, float volumeGain) {
             }
 
             float fmMod = mix * fmDepth;
-            mix = tanhFast(mix + 0.045f * mix * mix);
+            mix = softClip(mix + 0.045f * mix * mix);
 
             float Gloc  = clampf(G * (1.0f + fmMod), 0.001f, 0.96f);
             float Gloc2 = Gloc * Gloc;
@@ -625,7 +640,7 @@ uint8_t sh101RenderBlock(int timbre, float *outStereo, float volumeGain) {
             float invD  = invDenom * (1.0f - (4.0f * kEff * G4) * invDenom * fmMod);
 
             float S = Gloc3 * s0 + Gloc2 * s1 + Gloc * s2 + s3;
-            float fbIn = tanhFast(S + 0.05f * S * S);
+            float fbIn = softClip(S + 0.05f * S * S);
             fbLp += fbRc * (fbIn - fbLp);
             float u = (mix - kEff * fbLp) * invD;
 
@@ -658,7 +673,7 @@ uint8_t sh101RenderBlock(int timbre, float *outStereo, float volumeGain) {
             float vca = gateMode ? vcaG : env;
             float smp = y3 * vca;
             if (drvNorm > 0.01f) {
-                smp = tanhFast(smp * drvGain);
+                smp = softClip(smp * drvGain);
             }
             smp *= vGain;
 
