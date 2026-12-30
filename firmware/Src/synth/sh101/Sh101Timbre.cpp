@@ -159,6 +159,7 @@ static void initDefaultParams(Sh101Params &p) {
     p.val[SH101_P_VOLUME]     = 100;
     p.val[SH101_P_ENV_PWM]    = 0;
     p.val[SH101_P_FLT_SLEW]   = 36;
+    p.val[SH101_P_OVERSAMPLE] = 0; // Auto: 2x Mono / 1x Poly
 }
 
 static void clearVoice(Sh101Voice &v) {
@@ -528,6 +529,12 @@ uint8_t sh101RenderBlock(int timbre, float *outStereo, float volumeGain) {
     const float baseGain = volNorm * volNorm * 1.30f * volumeGain * polyHeadroom;
 
     const int maxV = s.polyMode ? kMaxPolyVoices : 1;
+    const uint8_t qual = p.val[SH101_P_OVERSAMPLE];
+    const bool use2x = (qual == 2u) || (qual == 0u && !s.polyMode);
+    const float synthSr = use2x ? (kSh101Sr * 2.0f) : kSh101Sr;
+    const float invSynthSr = 1.0f / synthSr;
+    const float subRc = use2x ? 0.45f : 0.72f;
+    const float fbRc  = use2x ? 0.50f : 0.72f;
     uint8_t activeCount = 0u;
     uint32_t rng = s.rng;
 
@@ -541,15 +548,13 @@ uint8_t sh101RenderBlock(int timbre, float *outStereo, float volumeGain) {
             v.curFreqHz = v.targetFreqHz;
         }
 
-        // Subtle per-voice analog pitch drift in poly mode (-3..+3 cents)
         float polyDrift = s.polyMode ? (((float)((int32_t)((v.age * 2654435761u) >> 29) - 4)) * 0.008f) : 0.0f;
         float instFreqHz = clampf(v.curFreqHz * fastExp2((basePitchSemis + polyDrift) * (1.0f / 12.0f)), 10.0f, 16000.0f);
-        const float dt    = instFreqHz * kInvSh101Sr;
+        const float dt    = instFreqHz * invSynthSr;
         const float subDt = dt * subMul;
 
         float trackMul = fastExp2(ktrk * log2f(instFreqHz / 261.6256f));
         float accCutOct = v.hitAccent * 1.45f;
-        // Peek ahead into block on fast attacks so Att=0 opens the VCF on block #1
         float envForCut = v.envVal;
         if (v.envStage == 1u) {
             float peek = v.envVal + atkInc * 16.0f;
@@ -561,14 +566,15 @@ uint8_t sh101RenderBlock(int timbre, float *outStereo, float volumeGain) {
         float cutSlew = (targetCutHz > v.smCutHz) ? riseSlew : 0.45f;
         v.smCutHz += (targetCutHz - v.smCutHz) * cutSlew;
 
-        float g = tanf(3.14159265f * v.smCutHz * kInvSh101Sr);
+        float g = tanf(3.14159265f * v.smCutHz * invSynthSr);
         const float G  = g / (1.0f + g);
         const float G2 = G * G;
         const float G4 = G2 * G2;
-        // Natural IR3109 high-frequency OTA rolloff: prevents metallic aliasing at high Cut + Res
-        float highRoll = clampf((v.smCutHz - 5500.0f) * (1.0f / 11000.0f), 0.0f, 1.0f);
-        const float kEff     = k * (1.0f - 0.34f * highRoll);
-        const float fmDepth  = 0.022f * (1.0f - 0.88f * highRoll);
+        float highRoll = use2x
+                       ? clampf((v.smCutHz - 13500.0f) * (1.0f / 10000.0f), 0.0f, 1.0f)
+                       : clampf((v.smCutHz - 5500.0f)  * (1.0f / 11000.0f), 0.0f, 1.0f);
+        const float kEff     = k * (1.0f - (use2x ? 0.16f : 0.34f) * highRoll);
+        const float fmDepth  = 0.022f * (1.0f - (use2x ? 0.50f : 0.88f) * highRoll);
         const float invDenom = 1.0f / (1.0f + kEff * G4);
         const float vGain = baseGain * v.velGain;
 
@@ -580,6 +586,55 @@ uint8_t sh101RenderBlock(int timbre, float *outStereo, float volumeGain) {
         uint8_t stage = v.envStage;
         float s0 = v.s0, s1 = v.s1, s2 = v.s2, s3 = v.s3, fbLp = v.fbLp;
         float *out = outStereo;
+
+        auto stepVcoVcf = [&](float curEnv) -> float {
+            oscPh += dt;    if (oscPh >= 1.0f) oscPh -= 1.0f;
+            subPh += subDt; if (subPh >= 1.0f) subPh -= 1.0f;
+
+            float mix = 0.0f;
+            if (sawLvl > 0.002f) {
+                float saw = (2.0f * oscPh - 1.0f) - polyBlep(oscPh, dt);
+                mix += saw * sawLvl;
+            }
+            if (pulseLvl > 0.002f) {
+                float pw = (envPwmAmt > 0.001f) ? clampf(pwStatic + curEnv * envPwmAmt, 0.06f, 0.94f) : clampf(pwStatic, 0.06f, 0.94f);
+                float pls = (oscPh < pw) ? 1.0f : -1.0f;
+                pls += polyBlep(oscPh, dt);
+                float t2 = oscPh + 1.0f - pw; if (t2 >= 1.0f) t2 -= 1.0f;
+                pls -= polyBlep(t2, dt);
+                mix += pls * pulseLvl;
+            }
+            if (subLvl > 0.002f) {
+                float sub = (subPh < subPw) ? 1.0f : -1.0f;
+                sub += polyBlep(subPh, subDt);
+                float t2 = subPh + 1.0f - subPw; if (t2 >= 1.0f) t2 -= 1.0f;
+                sub -= polyBlep(t2, subDt);
+                subLp += subRc * (sub - subLp);
+                mix += subLp * subLvl;
+            }
+            if (noiseLvl > 0.002f) {
+                mix += nextRandBipolar(rng) * noiseLvl;
+            }
+
+            float fmMod = mix * fmDepth;
+            mix = tanhFast(mix + 0.045f * mix * mix);
+
+            float Gloc  = clampf(G * (1.0f + fmMod), 0.001f, 0.96f);
+            float Gloc2 = Gloc * Gloc;
+            float Gloc3 = Gloc2 * Gloc;
+            float invD  = invDenom * (1.0f - (4.0f * kEff * G4) * invDenom * fmMod);
+
+            float S = Gloc3 * s0 + Gloc2 * s1 + Gloc * s2 + s3;
+            float fbIn = tanhFast(S + 0.05f * S * S);
+            fbLp += fbRc * (fbIn - fbLp);
+            float u = (mix - kEff * fbLp) * invD;
+
+            float f0 = (u - s0) * Gloc;  float y0 = f0 + s0; s0 = y0 + f0;
+            float f1 = (y0 - s1) * Gloc; float y1 = f1 + s1; s1 = y1 + f1;
+            float f2 = (y1 - s2) * Gloc; float y2 = f2 + s2; s2 = y2 + f2;
+            float f3 = (y2 - s3) * Gloc; float y3 = f3 + s3; s3 = y3 + f3;
+            return y3;
+        };
 
         for (int n = 0; n < BLOCK_SIZE; ++n) {
             if (stage == 1u) {
@@ -598,51 +653,7 @@ uint8_t sh101RenderBlock(int timbre, float *outStereo, float volumeGain) {
                 vcaG *= relMul;
             }
 
-            oscPh += dt;    if (oscPh >= 1.0f) oscPh -= 1.0f;
-            subPh += subDt; if (subPh >= 1.0f) subPh -= 1.0f;
-
-            float mix = 0.0f;
-            if (sawLvl > 0.002f) {
-                float saw = (2.0f * oscPh - 1.0f) - polyBlep(oscPh, dt);
-                mix += saw * sawLvl;
-            }
-            if (pulseLvl > 0.002f) {
-                float pw = (envPwmAmt > 0.001f) ? clampf(pwStatic + env * envPwmAmt, 0.06f, 0.94f) : clampf(pwStatic, 0.06f, 0.94f);
-                float pls = (oscPh < pw) ? 1.0f : -1.0f;
-                pls += polyBlep(oscPh, dt);
-                float t2 = oscPh + 1.0f - pw; if (t2 >= 1.0f) t2 -= 1.0f;
-                pls -= polyBlep(t2, dt);
-                mix += pls * pulseLvl;
-            }
-            if (subLvl > 0.002f) {
-                float sub = (subPh < subPw) ? 1.0f : -1.0f;
-                sub += polyBlep(subPh, subDt);
-                float t2 = subPh + 1.0f - subPw; if (t2 >= 1.0f) t2 -= 1.0f;
-                sub -= polyBlep(t2, subDt);
-                subLp += 0.72f * (sub - subLp);
-                mix += subLp * subLvl;
-            }
-            if (noiseLvl > 0.002f) {
-                mix += nextRandBipolar(rng) * noiseLvl;
-            }
-
-            float fmMod = mix * fmDepth;
-            mix = tanhFast(mix + 0.045f * mix * mix);
-
-            float Gloc  = clampf(G * (1.0f + fmMod), 0.001f, 0.96f);
-            float Gloc2 = Gloc * Gloc;
-            float Gloc3 = Gloc2 * Gloc;
-            float invD  = invDenom * (1.0f - (4.0f * kEff * G4) * invDenom * fmMod);
-
-            float S = Gloc3 * s0 + Gloc2 * s1 + Gloc * s2 + s3;
-            float fbIn = tanhFast(S + 0.05f * S * S);
-            fbLp += 0.72f * (fbIn - fbLp); // OTA HF compensation in feedback loop
-            float u = (mix - kEff * fbLp) * invD;
-
-            float f0 = (u - s0) * Gloc;  float y0 = f0 + s0; s0 = y0 + f0;
-            float f1 = (y0 - s1) * Gloc; float y1 = f1 + s1; s1 = y1 + f1;
-            float f2 = (y1 - s2) * Gloc; float y2 = f2 + s2; s2 = y2 + f2;
-            float f3 = (y2 - s3) * Gloc; float y3 = f3 + s3; s3 = y3 + f3;
+            float y3 = use2x ? 0.5f * (stepVcoVcf(env) + stepVcoVcf(env)) : stepVcoVcf(env);
 
             float vca = gateMode ? vcaG : env;
             float smp = y3 * vca;
@@ -683,6 +694,7 @@ void sh101SetParam(int timbre, int paramId, uint8_t value) {
     if (!sh101Initialized) sh101Init();
     if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || paramId < 0 || paramId >= SH101_P_COUNT) return;
     if (paramId == SH101_P_SUB_MODE && value > 2u) value = 2u;
+    else if (paramId == SH101_P_OVERSAMPLE && value > 2u) value = 2u;
     else if (paramId == SH101_P_VCA_MODE && value > 1u) value = 1u;
     else if (paramId == SH101_P_LFO_WAVE && value > 3u) value = 3u;
     else if (value > 127u) value = 127u;

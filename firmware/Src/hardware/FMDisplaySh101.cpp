@@ -21,12 +21,13 @@ static const Sh101ParamDesc kSh101Desc[SH101_P_COUNT] = {
     { "Cut ", 0, 127 }, { "Res ", 0, 127 }, { "EnvM", 0, 127 }, { "LfoM", 0, 127 }, { "KTrk", 0, 127 }, { "Drv ", 0, 127 },
     { "Att ", 0, 127 }, { "Dec ", 0, 127 }, { "Sus ", 0, 127 }, { "Rel ", 0, 127 }, { "VCA ", 0, 1 },   { "Vel ", 0, 127 },
     { "LfoR", 0, 127 }, { "LfoT", 0, 3 },   { "LfoP", 0, 127 }, { "LfoW", 0, 127 }, { "Glid", 0, 127 }, { "Vol ", 0, 127 },
-    { "EnvW", 0, 127 }, { "Sqch", 0, 127 }
+    { "EnvW", 0, 127 }, { "Sqch", 0, 127 }, { "Qual", 0, 2 }
 };
 
 static const char *const kSh101SubModeNames[3] = { "-1Sq ", "-2Sq ", "-2Pl " };
 static const char *const kSh101VcaNames[2]     = { "Env  ", "Gate " };
 static const char *const kSh101LfoWaveNames[4] = { "Tri  ", "Sqr  ", "S&H  ", "Nois " };
+static const char *const kSh101QualNames[3]    = { "Auto ", "1x   ", "2x   " };
 
 struct Sh101PageDef {
     const char *label;
@@ -38,7 +39,7 @@ static const Sh101PageDef kSh101Pages[5] = {
     { "VCF", { SH101_P_CUTOFF,   SH101_P_RESO,     SH101_P_ENV_MOD,   SH101_P_LFO_MOD,  SH101_P_KEYTRACK, SH101_P_DRIVE } },
     { "ENV", { SH101_P_ATTACK,   SH101_P_DECAY,    SH101_P_SUSTAIN,   SH101_P_RELEASE,  SH101_P_VCA_MODE, SH101_P_VEL_ACCENT } },
     { "MOD", { SH101_P_LFO_RATE, SH101_P_LFO_WAVE, SH101_P_LFO_PITCH, SH101_P_LFO_PWM,  SH101_P_GLIDE,    SH101_P_VOLUME } },
-    { "OPT", { SH101_P_ENV_PWM,  SH101_P_FLT_SLEW, -1,                -1,               -1,               -1 } }
+    { "OPT", { SH101_P_ENV_PWM,  SH101_P_FLT_SLEW, SH101_P_OVERSAMPLE, -1,             -1,               -1 } }
 };
 
 static const char *const kSh101RootLabels[6] = {
@@ -130,6 +131,8 @@ static void drawSh101Cell(FirmwareTftDisplay *tft, int timbre, int pageIdx, int 
             tft->print(kSh101VcaNames[(val == 1) ? 1 : 0]);
         } else if (paramId == SH101_P_LFO_WAVE) {
             tft->print(kSh101LfoWaveNames[(val >= 0 && val <= 3) ? val : 0]);
+        } else if (paramId == SH101_P_OVERSAMPLE) {
+            tft->print(kSh101QualNames[(val >= 0 && val <= 2) ? val : 0]);
         } else {
             tft->print(val);
             int chars = 1;
