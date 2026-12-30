@@ -21,7 +21,7 @@
 #include "Timbre.h"
 #include "Voice.h"
 #include "Drum909Timbre.h"
-#include "Tb303Timbre.h"
+#include "Sh101Timbre.h"
 #include "FminiTimbre.h"
 #include "Drum606Timbre.h"
 #include "EfmTimbre.h"
@@ -451,9 +451,9 @@ void Timbre::preenNoteOn(char note, char velocity, bool restored) {
     if (unlikely(eng == TIMBRE_ENGINE_303)) {
         if (numberOfVoices_ > 0) {
             uint8_t n7 = (uint8_t) (note & 0x7f);
-            const float *scaleFreqs = mixerState_->instrumentState_[timbreNumber_].scaleFrequencies;
-            if (scaleFreqs[n7] > 0.0f) {
-                tb303NoteOnScale(timbreNumber_, n7, (uint8_t) velocity, scaleFreqs);
+            float f = mixerState_->instrumentState_[timbreNumber_].scaleFrequencies[n7];
+            if (f > 0.0f) {
+                sh101NoteOnFreq(timbreNumber_, n7, (uint8_t) velocity, f);
             }
         }
         return;
@@ -612,7 +612,7 @@ void Timbre::preenNoteOff(char note, bool restoreNotes) {
         return;
     }
     if (unlikely(eng == TIMBRE_ENGINE_303)) {
-        tb303NoteOff(timbreNumber_, (uint8_t) (note & 0x7f));
+        sh101NoteOff(timbreNumber_, (uint8_t) (note & 0x7f));
         return;
     }
     if (unlikely(eng == TIMBRE_ENGINE_FMINI)) {
@@ -973,16 +973,16 @@ uint8_t Timbre::renderDrum909Block(float volumeGain) {
     return drum909RenderBlock(timbreNumber_, sampleBlock_, volumeGain);
 }
 
-uint8_t Timbre::renderTb303Block(float volumeGain) {
+uint8_t Timbre::renderSh101Block(float volumeGain) {
     if (params_.effect1.type != FILTER_OFF && numberOfVoices_ > 0 && voiceNumber_[0] >= 0) {
         Voice *v0 = voices_[voiceNumber_[0]];
         float *vBuf = v0->getSampleBlock();
-        uint8_t active = tb303RenderBlock(timbreNumber_, vBuf, volumeGain);
+        uint8_t active = sh101RenderBlock(timbreNumber_, vBuf, volumeGain);
         v0->fxAfterBlock();
         memcpy(sampleBlock_, vBuf, sizeof(float) * BLOCK_SIZE * 2);
         return active;
     }
-    return tb303RenderBlock(timbreNumber_, sampleBlock_, volumeGain);
+    return sh101RenderBlock(timbreNumber_, sampleBlock_, volumeGain);
 }
 
 uint8_t Timbre::renderFminiBlock(float volumeGain) {
@@ -2328,6 +2328,8 @@ void Timbre::setMatrixSource(enum SourceEnum source, float newValue) {
         syrinxSetModSource(timbreNumber_, (int) source, newValue);
     } else if (unlikely(mixerState_ != 0 && mixerState_->instrumentState_[timbreNumber_].engineType == TIMBRE_ENGINE_FMINI)) {
         fminiSetModSource(timbreNumber_, (int) source, newValue);
+    } else if (unlikely(mixerState_ != 0 && mixerState_->instrumentState_[timbreNumber_].engineType == TIMBRE_ENGINE_303)) {
+        sh101SetModSource(timbreNumber_, (int) source, newValue);
     }
     for (int k = 0; k < numberOfVoices_; k++) {
         voices_[voiceNumber_[k]]->matrix.setSource(source, newValue);

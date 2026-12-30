@@ -19,7 +19,7 @@
 #include <FirmwareTftDisplay.h>
 #include "FMDisplayEditor.h"
 #include "FMDisplayDrum909.h"
-#include "FMDisplayTb303.h"
+#include "FMDisplaySh101.h"
 #include "FMDisplayFmini.h"
 #include "FMDisplayDrum606.h"
 #include "FMDisplayEfm.h"
@@ -3738,7 +3738,7 @@ void FMDisplayEditor::refreshEditorByStep(int &refreshStatus, int &endRefreshSta
         return;
     }
     if (eng == TIMBRE_ENGINE_303 && synthState_->fullState.mainPage != 4) {
-        tb303EditorRefresh(tft_, synthState_, currentTimbre_, refreshStatus, endRefreshStatus);
+        sh101EditorRefresh(tft_, synthState_, currentTimbre_, refreshStatus, endRefreshStatus);
         return;
     }
     if (eng == TIMBRE_ENGINE_FMINI && synthState_->fullState.mainPage != 4) {
@@ -4476,7 +4476,7 @@ void FMDisplayEditor::encoderTurnedPfm3(int encoder6, int ticks) {
         return;
     }
     if (eng == TIMBRE_ENGINE_303 && synthState_->fullState.mainPage != 4) {
-        tb303EditorEncoder(tft_, synthState_, currentTimbre_, encoder6, ticks);
+        sh101EditorEncoder(tft_, synthState_, currentTimbre_, encoder6, ticks);
         return;
     }
     if (eng == TIMBRE_ENGINE_FMINI && synthState_->fullState.mainPage != 4) {
@@ -4928,7 +4928,7 @@ void FMDisplayEditor::buttonPressed(int button) {
         return;
     }
     if (eng == TIMBRE_ENGINE_303 && synthState_->fullState.mainPage != 4) {
-        tb303EditorButton(synthState_, currentTimbre_, button);
+        sh101EditorButton(synthState_, currentTimbre_, button);
         return;
     }
     if (eng == TIMBRE_ENGINE_FMINI && synthState_->fullState.mainPage != 4) {
@@ -5031,7 +5031,7 @@ void FMDisplayEditor::buttonLongPressed(int instrument, int button) {
         return;
     }
     if (eng == TIMBRE_ENGINE_303 && synthState_->fullState.mainPage != 4) {
-        tb303EditorButtonLong(synthState_, currentTimbre_, button);
+        sh101EditorButtonLong(synthState_, currentTimbre_, button);
         return;
     }
     if (eng == TIMBRE_ENGINE_FMINI && synthState_->fullState.mainPage != 4) {

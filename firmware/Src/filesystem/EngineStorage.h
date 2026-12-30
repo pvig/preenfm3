@@ -15,7 +15,7 @@
 #include "Common.h"
 
 constexpr uint32_t DRUM909_PRESET_MAGIC = 0x44393039u; // "D909"
-constexpr uint32_t TB303_PRESET_MAGIC   = 0x54333033u; // "T303"
+constexpr uint32_t SH101_PRESET_MAGIC   = 0x53313031u; // "S101"
 constexpr uint32_t FMINI_PRESET_MAGIC   = 0x464D4E31u; // "FMN1"
 constexpr uint32_t DRUM606_PRESET_MAGIC = 0x44363036u; // "D606"
 constexpr uint32_t EFM_PRESET_MAGIC     = 0x45464D31u; // "EFM1"

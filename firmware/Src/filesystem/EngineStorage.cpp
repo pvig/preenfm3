@@ -9,8 +9,8 @@
 #include "PreenFMFileType.h"
 #include "SynthState.h"
 #include "Drum909Timbre.h"
-#include "Tb303Params.h"
-#include "Tb303Timbre.h"
+#include "Sh101Params.h"
+#include "Sh101Timbre.h"
 #include "FminiParams.h"
 #include "FminiTimbre.h"
 #include "Drum606Timbre.h"
@@ -259,7 +259,7 @@ static void sanitizeArpParams(struct EngineArp1 &a1, struct EngineArp2 &a2) {
 int engineStorageNameOffset(uint32_t magic) {
     switch (magic) {
     case DRUM909_PRESET_MAGIC: return (int) sizeof(Drum909Params);
-    case TB303_PRESET_MAGIC:   return (int) sizeof(Tb303Params);
+    case SH101_PRESET_MAGIC:   return (int) sizeof(Sh101Params);
     case FMINI_PRESET_MAGIC:   return (int) sizeof(FminiParams);
     case DRUM606_PRESET_MAGIC: return (int) sizeof(Drum606Params);
     case EFM_PRESET_MAGIC:
@@ -273,7 +273,7 @@ int engineStorageNameOffset(uint32_t magic) {
 uint8_t engineStorageMagicToEngine(uint32_t magic) {
     switch (magic) {
     case DRUM909_PRESET_MAGIC: return TIMBRE_ENGINE_909;
-    case TB303_PRESET_MAGIC:   return TIMBRE_ENGINE_303;
+    case SH101_PRESET_MAGIC:   return TIMBRE_ENGINE_303;
     case FMINI_PRESET_MAGIC:   return TIMBRE_ENGINE_FMINI;
     case DRUM606_PRESET_MAGIC: return TIMBRE_ENGINE_606;
     case EFM_PRESET_MAGIC:
@@ -305,9 +305,9 @@ bool engineStoragePackSlot(uint8_t engineType, int timbre, const struct OneSynth
         break;
     }
     case TIMBRE_ENGINE_303:
-        paramSize = sizeof(Tb303Params);
-        magic = TB303_PRESET_MAGIC;
-        tb303CopyParamsOut(timbre, slot1024);
+        paramSize = sizeof(Sh101Params);
+        magic = SH101_PRESET_MAGIC;
+        sh101CopyParamsOut(timbre, slot1024);
         break;
     case TIMBRE_ENGINE_FMINI:
         paramSize = sizeof(FminiParams);
@@ -392,8 +392,8 @@ bool engineStorageUnpackSlot(const char *slot1024, int timbre, struct OneSynthPa
         break;
     }
     case TIMBRE_ENGINE_303:
-        paramSize = sizeof(Tb303Params);
-        tb303CopyParamsIn(timbre, slot1024);
+        paramSize = sizeof(Sh101Params);
+        sh101CopyParamsIn(timbre, slot1024);
         break;
     case TIMBRE_ENGINE_FMINI:
         paramSize = (uint32_t) engineStorageDetectFminiNameOffset(slot1024);
