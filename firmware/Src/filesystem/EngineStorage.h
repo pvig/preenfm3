@@ -27,6 +27,7 @@ int engineStorageNameOffset(uint32_t magic);
 
 // Detects legacy (96 B / 128 B) vs current (136 B) EFM slot layout and returns the name offset.
 int engineStorageDetectEfmNameOffset(const char *slot1024);
+int engineStorageDetectFminiNameOffset(const char *slot1024);
 
 // Maps a 32-bit slot magic to TimbreEngineType (returns TIMBRE_ENGINE_FM for FM magics).
 uint8_t engineStorageMagicToEngine(uint32_t magic);

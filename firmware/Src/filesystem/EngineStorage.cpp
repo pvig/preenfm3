@@ -91,6 +91,37 @@ int engineStorageDetectEfmNameOffset(const char *slot1024) {
     return (int) sizeof(EfmParams);
 }
 
+int engineStorageDetectFminiNameOffset(const char *slot1024) {
+    if (slot1024 == nullptr) return (int) sizeof(FminiParams);
+    const uint8_t *s = (const uint8_t *) slot1024;
+    // 1. Current 40-byte FminiParams (20 x int16_t)
+    if (isValidNameField16(s + 40) || hasValidSharedPrefixAt(s, 40)) {
+        return 40;
+    }
+    // 2. Legacy 28-byte FminiParams (14 x int16_t)
+    if (isValidNameField16(s + 28) || hasValidSharedPrefixAt(s, 28)) {
+        return 28;
+    }
+    return (int) sizeof(FminiParams);
+}
+
+static void unpackFminiParamsWithMigration(int timbre, const char *slot1024, uint32_t detectedSize) {
+    if (detectedSize == sizeof(FminiParams)) {
+        fminiCopyParamsIn(timbre, slot1024);
+        return;
+    }
+    FminiParams migrated;
+    memset(&migrated, 0, sizeof(migrated));
+    memcpy(&migrated, slot1024, 28u);
+    migrated.shape    = 64;
+    migrated.glide    = 0;
+    migrated.lfoRate  = 48;
+    migrated.lfoDepth = 0;
+    migrated.lfoDest  = 2;
+    migrated.velCut   = 48;
+    fminiCopyParamsIn(timbre, &migrated);
+}
+
 static void unpackEfmParamsWithMigration(int timbre, const char *slot1024, uint32_t detectedSize) {
     const uint8_t *s = (const uint8_t *) slot1024;
     if (detectedSize == sizeof(EfmParams)) {
@@ -365,8 +396,8 @@ bool engineStorageUnpackSlot(const char *slot1024, int timbre, struct OneSynthPa
         tb303CopyParamsIn(timbre, slot1024);
         break;
     case TIMBRE_ENGINE_FMINI:
-        paramSize = sizeof(FminiParams);
-        fminiCopyParamsIn(timbre, slot1024);
+        paramSize = (uint32_t) engineStorageDetectFminiNameOffset(slot1024);
+        unpackFminiParamsWithMigration(timbre, slot1024, paramSize);
         break;
     case TIMBRE_ENGINE_606:
         paramSize = sizeof(Drum606Params);

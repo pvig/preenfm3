@@ -224,11 +224,15 @@ void FMDisplayMenu::encoderTurned(int currentTimbre, int encoder, int ticks) {
                 if (changePresetSelect(&fullState->preenFMBankNumber, ticks, (int) fullState->currentMenuItem->maxValue - 1)) {
                     fullState->preenFMPresetNumber = 0;
                     fullState->preenFMBank = synthState_->getStorage()->getPatchBank()->getFile(fullState->preenFMBankNumber);
-                    synthState_->loadPreset(currentTimbre, fullState->preenFMBank, fullState->preenFMPresetNumber, synthState_->params);
+                    if (fullState->preenFMBank != nullptr && fullState->preenFMBank->fileType != FILE_EMPTY) {
+                        synthState_->loadPreset(currentTimbre, fullState->preenFMBank, fullState->preenFMPresetNumber, synthState_->params);
+                    }
                 }
             } else if (encoder == 3) {
                 if (changePresetSelect(&fullState->preenFMPresetNumber, ticks, 127)) {
-                    synthState_->loadPreset(currentTimbre, fullState->preenFMBank, fullState->preenFMPresetNumber, synthState_->params);
+                    if (fullState->preenFMBank != nullptr && fullState->preenFMBank->fileType != FILE_EMPTY) {
+                        synthState_->loadPreset(currentTimbre, fullState->preenFMBank, fullState->preenFMPresetNumber, synthState_->params);
+                    }
                 }
             }
             break;

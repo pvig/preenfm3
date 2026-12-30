@@ -12,6 +12,7 @@ void fminiAllNotesOff(int timbre);
 void fminiNoteOn(int timbre, uint8_t note, uint8_t velocity, uint8_t maxVoices);
 void fminiNoteOnFreq(int timbre, uint8_t note, uint8_t velocity, uint8_t maxVoices, float freqHz);
 void fminiNoteOff(int timbre, uint8_t note);
+void fminiSetModSource(int timbre, int source, float value);
 
 // Renders BLOCK_SIZE (32) stereo interleaved samples into outStereo (64 floats),
 // scaled by volumeGain. Returns count of sounding voices.

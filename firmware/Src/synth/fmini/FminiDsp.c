@@ -45,7 +45,26 @@ struct track {
     int32_t relCoef; /* Q16, one-pole towards zero */
     int32_t sus;     /* Q24 */
     int16_t fenv;    /* filter envelope amount, -64..63 */
+    int16_t shape;   /* 0..127 (64 = center) */
+    int16_t glide;   /* 0..127 */
+    int16_t lfoRate; /* 0..127 */
+    int16_t lfoDepth;/* 0..127 */
+    int16_t lfoDest; /* 0..4 */
+    int16_t velCut;  /* 0..127 */
     uint32_t vage;   /* voice age seed for the engine's noise */
+    int32_t lastPitch16;
+
+    /* Real-time modulation & LFO state (block-rate) */
+    float modWheel;
+    float pitchBend;
+    float ccCut;
+    float ccShape;
+    float ccLfoRate;
+    float ccGlide;
+    float lfoPhase;
+    float pwmPhase;
+    float lfoVal;
+    float pwmVal;
 };
 
 typedef struct track track_t;
@@ -83,6 +102,12 @@ void fminiSetParams(struct track* track, const int16_t params[FMINI_P_COUNT]) {
     track->p[P_E7] = params[FMINI_P_KTR];
     track->p[P_FTYPE] = params[FMINI_P_FTYPE];
     track->fenv = params[FMINI_P_FENV];
+    track->shape    = params[FMINI_P_SHAPE];
+    track->glide    = params[FMINI_P_GLIDE];
+    track->lfoRate  = params[FMINI_P_LFO_RATE];
+    track->lfoDepth = params[FMINI_P_LFO_DEPTH];
+    track->lfoDest  = params[FMINI_P_LFO_DEST];
+    track->velCut   = params[FMINI_P_VEL_CUT];
 
     const float blocksPerSecond = (float)FS / (float)CTL;
 
@@ -168,7 +193,17 @@ void fminiNoteOnPitch16(struct track* track, int voice, int note, int velocity, 
     v->active = 1;
     v->stage = 1;
     v->age = ++track->vage;
-    v->pitch16 = v->pitch_cur = pitch16;
+    v->pitch16 = pitch16;
+    float effGlide = (float)track->glide * (1.0f / 127.0f);
+    if (track->ccGlide > effGlide) effGlide = track->ccGlide;
+    if (effGlide > 0.01f && track->lastPitch16 > 0) {
+        if (!sounding) {
+            v->pitch_cur = track->lastPitch16;
+        }
+    } else {
+        v->pitch_cur = pitch16;
+    }
+    track->lastPitch16 = pitch16;
     v->fine = 0;
     if (!sounding) {
         v->env = v->env_out = 0;
@@ -218,6 +253,32 @@ void fminiKillVoice(struct track* track, int voice) {
     memset(v->s, 0, sizeof(v->s));
 }
 
+void fminiSetTrackMod(struct track* track, float modWheel, float pitchBend,
+                      float ccCut, float ccShape, float ccLfoRate, float ccGlide) {
+    track->modWheel  = modWheel;
+    track->pitchBend = pitchBend;
+    track->ccCut     = ccCut;
+    track->ccShape   = ccShape;
+    track->ccLfoRate = ccLfoRate;
+    track->ccGlide   = ccGlide;
+}
+
+void fminiTickTrackLfo(struct track* track) {
+    const float blocksPerSec = (float)FS / (float)CTL;
+    float rateNorm = (float)track->lfoRate * (1.0f / 127.0f);
+    float rateHz = 0.20f * powf(90.0f, rateNorm) * powf(2.0f, track->ccLfoRate * 1.5f);
+    if (rateHz < 0.15f) rateHz = 0.15f;
+    if (rateHz > 20.0f) rateHz = 20.0f;
+
+    track->lfoPhase += rateHz / blocksPerSec;
+    if (track->lfoPhase >= 1.0f) track->lfoPhase -= 1.0f;
+    track->lfoVal = sinf(track->lfoPhase * 6.2831853f);
+
+    track->pwmPhase += 0.55f / blocksPerSec;
+    if (track->pwmPhase >= 1.0f) track->pwmPhase -= 1.0f;
+    track->pwmVal = sinf(track->pwmPhase * 6.2831853f);
+}
+
 int fminiRenderVoice(struct track* track, int voice, int32_t* out, int n) {
     int i;
     if (voice < 0 || voice >= NVOICE || n <= 0) {
@@ -239,17 +300,59 @@ int fminiRenderVoice(struct track* track, int voice, int32_t* out, int n) {
 
     int32_t env = envTick(track, v);
 
+    /* Glide / Portamento on pitch_cur -> pitch16 */
+    float effGlide = (float)track->glide * (1.0f / 127.0f);
+    if (track->ccGlide > effGlide) effGlide = track->ccGlide;
+    if (v->pitch_cur != v->pitch16) {
+        if (effGlide <= 0.01f) {
+            v->pitch_cur = v->pitch16;
+        } else {
+            int32_t diff = v->pitch16 - v->pitch_cur;
+            int32_t shift = 2 + (int32_t)(effGlide * 5.0f); /* 2..7 */
+            int32_t step = diff >> shift;
+            if (step == 0) step = (diff > 0) ? 1 : -1;
+            v->pitch_cur += step;
+        }
+    }
+
+    float lfoAmt = (float)track->lfoDepth * (1.0f / 127.0f);
+    int lfoDest = (int)track->lfoDest;
+    float lfoPitchCents = (lfoDest == 1 || lfoDest == 4) ? (track->lfoVal * lfoAmt * 65.0f) : 0.0f;
+    float lfoPwmMod     = (lfoDest == 2 || lfoDest == 4) ? (track->lfoVal * lfoAmt * (float)(52 << 8)) : 0.0f;
+    float lfoCutMod     = (lfoDest == 3 || lfoDest == 4) ? (track->lfoVal * lfoAmt * 8500.0f) : 0.0f;
+
+    /* Fine pitch: PitchBend (±200 cents) + LFO Pitch + ModWheel Vibrato (±38 cents) + per-voice Analog Drift (±4 cents) */
+    int32_t driftCents = (int32_t)((v->age * 2654435761u) >> 29) - 4; /* -4..+3 cents */
+    float fineCentsF = track->pitchBend * 200.0f
+                     + lfoPitchCents
+                     + track->lfoVal * track->modWheel * 38.0f
+                     + (float)driftCents;
+    int32_t fineCents = (int32_t)lroundf(fineCentsF);
+    int32_t p16Mod = clamp(v->pitch_cur + (int32_t)lroundf(fineCentsF * (16.0f / 100.0f)), 0, 2047);
+
     vmod_t m;
     memset(&m, 0, sizeof(m));
     m.envq15 = env;
     m.amp1 = mulq15(env, v->vel * 258);
     m.amp0 = v->env_out;
     v->env_out = m.amp1;
-    m.pitch16 = v->pitch_cur;
-    m.inc = pitch_inc((uint32_t)m.pitch16);
-    m.fine = 0;
-    m.cutoff = (env * (int32_t)track->fenv) >> 7;
-    m.shape = 64 << 8;
+    m.pitch16 = p16Mod;
+    m.inc = cents_inc(v->pitch_cur, fineCents, 0);
+    m.fine = (int16_t)fineCents;
+
+    /* Filter cutoff: Env + Velocity + LFO + UserCC1 + ModWheel */
+    int32_t velCut = ((int32_t)v->vel - 64) * (int32_t)track->velCut;
+    int32_t modCut = (int32_t)(lfoCutMod + track->ccCut * 9000.0f + track->modWheel * 3200.0f);
+    m.cutoff = ((env * (int32_t)track->fenv) >> 7) + velCut + modCut;
+
+    /* PWM / Sync Shape: base Shape + LFO PWM + subtle analog drift + UserCC2 + ModWheel */
+    int32_t baseShape = clamp((int32_t)track->shape, 0, 127) << 8;
+    int32_t shapeMod = baseShape
+                     + (int32_t)lfoPwmMod
+                     + (int32_t)(track->pwmVal * (float)(14 << 8))
+                     + (int32_t)(track->ccShape * (float)(44 << 8))
+                     + (int32_t)(track->lfoVal * track->modWheel * (float)(22 << 8));
+    m.shape = clamp(shapeMod, 6 << 8, 122 << 8);
 
     for (i = 0; i < n; i++) {
         out[i] = 0;

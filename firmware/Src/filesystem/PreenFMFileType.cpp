@@ -88,7 +88,7 @@ int PreenFMFileType::load(const char *fileName, int seek, void *bytes, int size)
     if (fatFSResult == FR_OK) {
 
         if (seek != 0) {
-            f_lseek(&file, seek);
+            fatFSResult = f_lseek(&file, seek);
         }
         if (fatFSResult == FR_OK) {
             UINT byteRead;
@@ -142,7 +142,7 @@ int PreenFMFileType::save(const char *fileName, int seek, void *bytes, int size)
     if (fatFSResult == FR_OK) {
 
         if (seek != 0) {
-            f_lseek(&file, seek);
+            fatFSResult = f_lseek(&file, seek);
         }
         if (fatFSResult == FR_OK) {
             UINT byteWritten;

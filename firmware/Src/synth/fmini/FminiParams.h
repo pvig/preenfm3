@@ -30,8 +30,14 @@ struct FminiParams {
     int16_t fenv;  // -64..63
     int16_t atk;   // 0..127
     int16_t dec;   // 0..127
-    int16_t sus;   // 0..127
-    int16_t rel;   // 0..127
+    int16_t sus;      // 0..127
+    int16_t rel;      // 0..127
+    int16_t shape;    // 0..127 (64 = center)
+    int16_t glide;    // 0..127
+    int16_t lfoRate;  // 0..127
+    int16_t lfoDepth; // 0..127
+    int16_t lfoDest;  // 0..4: Off, Pitch, PWM, Cutoff, All
+    int16_t velCut;   // 0..127
 };
 
 static_assert(sizeof(FminiParams) == FMINI_P_COUNT * sizeof(int16_t), "FminiParams must match FMINI_P_COUNT");

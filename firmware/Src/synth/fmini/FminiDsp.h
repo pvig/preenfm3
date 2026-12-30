@@ -45,6 +45,12 @@ enum FminiParamIndex {
     FMINI_P_DEC,
     FMINI_P_SUS,
     FMINI_P_REL,
+    FMINI_P_SHAPE,     // 0..127: PWM width / SYNC slave pitch (64 = center)
+    FMINI_P_GLIDE,     // 0..127: portamento / glide
+    FMINI_P_LFO_RATE,  // 0..127: LFO rate (0.2 .. 18 Hz)
+    FMINI_P_LFO_DEPTH, // 0..127: LFO depth
+    FMINI_P_LFO_DEST,  // 0..4: Off, Pitch, PWM, Cutoff, All
+    FMINI_P_VEL_CUT,   // 0..127: velocity -> filter cutoff
     FMINI_P_COUNT
 };
 
@@ -59,6 +65,11 @@ void fminiNoteOn(struct track* track, int voice, int note, int velocity);
 
 // Start or retrigger a voice with explicit pitch in 1/16th semitones (0..2047).
 void fminiNoteOnPitch16(struct track* track, int voice, int note, int velocity, int pitch16);
+
+// Update real-time modulation sources and advance track-rate LFO once per block.
+void fminiSetTrackMod(struct track* track, float modWheel, float pitchBend,
+                      float ccCut, float ccShape, float ccLfoRate, float ccGlide);
+void fminiTickTrackLfo(struct track* track);
 
 // Enter the release stage.
 void fminiNoteOff(struct track* track, int voice);

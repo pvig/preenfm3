@@ -144,6 +144,13 @@ const char* PatchBank::loadPatchName(const struct PFM3File *bank, int patchNumbe
         presetName_[12] = 0;
         return presetName_;
     }
+    if (version == FMINI_PRESET_MAGIC) {
+        load(fullBankName, ALIGNED_PATCH_SIZE * patchNumber, (void*) storageBuffer, ALIGNED_PATCH_SIZE);
+        namePosition = engineStorageDetectFminiNameOffset(storageBuffer);
+        memcpy(presetName_, storageBuffer + namePosition, 12);
+        presetName_[12] = 0;
+        return presetName_;
+    }
     int engNameOff = engineStorageNameOffset(version);
     if (engNameOff >= 0) {
         namePosition = engNameOff;

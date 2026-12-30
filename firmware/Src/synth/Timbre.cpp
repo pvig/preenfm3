@@ -2326,6 +2326,8 @@ void Timbre::setMatrixSource(enum SourceEnum source, float newValue) {
         orgSetModSource(timbreNumber_, (int) source, newValue);
     } else if (unlikely(mixerState_ != 0 && mixerState_->instrumentState_[timbreNumber_].engineType == TIMBRE_ENGINE_SYRINX)) {
         syrinxSetModSource(timbreNumber_, (int) source, newValue);
+    } else if (unlikely(mixerState_ != 0 && mixerState_->instrumentState_[timbreNumber_].engineType == TIMBRE_ENGINE_FMINI)) {
+        fminiSetModSource(timbreNumber_, (int) source, newValue);
     }
     for (int k = 0; k < numberOfVoices_; k++) {
         voices_[voiceNumber_[k]]->matrix.setSource(source, newValue);

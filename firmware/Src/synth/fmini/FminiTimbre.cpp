@@ -24,6 +24,7 @@ struct FminiTimbreState {
     FminiParams    params;
     FminiVoiceMeta voices[kFminiPoolVoices];
     uint32_t       ageCounter;
+    float          modWheel, pitchBend, ccCut, ccShape, ccLfoRate, ccGlide;
 };
 
 static FminiTimbreState fminiState[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d1")));
@@ -40,10 +41,16 @@ static void initDefaultParams(FminiParams &p) {
     p.ktr   = 48;
     p.ftype = 0;   // LP
     p.fenv  = 36;  // Classic punchy filter env
-    p.atk   = 4;
-    p.dec   = 48;
-    p.sus   = 72;
-    p.rel   = 32;
+    p.atk      = 4;
+    p.dec      = 48;
+    p.sus      = 72;
+    p.rel      = 32;
+    p.shape    = 64;
+    p.glide    = 0;
+    p.lfoRate  = 48;
+    p.lfoDepth = 0;
+    p.lfoDest  = 2;  // PWM
+    p.velCut   = 48;
 }
 
 void fminiInit() {
@@ -183,6 +190,8 @@ uint8_t fminiRenderBlock(int timbre, float *outStereo, float volumeGain) {
 
     FminiTimbreState &st = fminiState[timbre];
     struct track *tr = fminiTrack(timbre);
+    fminiSetTrackMod(tr, st.modWheel, st.pitchBend, st.ccCut, st.ccShape, st.ccLfoRate, st.ccGlide);
+    fminiTickTrackLfo(tr);
     int32_t vBuf[BLOCK_SIZE];
     uint8_t activeCount = 0u;
     // Scale int32 voice output to match FM/303 headroom
@@ -231,11 +240,36 @@ void fminiCopyParamsOut(int timbre, void *dst) {
     memcpy(dst, &fminiState[timbre].params, sizeof(FminiParams));
 }
 
+static inline int16_t clampI16(int16_t v, int16_t lo, int16_t hi) {
+    return (v < lo) ? lo : ((v > hi) ? hi : v);
+}
+
 void fminiCopyParamsIn(int timbre, const void *src) {
     if (!fminiInitialized) fminiInit();
     if (timbre < 0 || timbre >= NUMBER_OF_TIMBRES || src == nullptr) return;
-    memcpy(&fminiState[timbre].params, src, sizeof(FminiParams));
-    fminiSetParams(fminiTrack(timbre), (const int16_t *) &fminiState[timbre].params);
+    FminiParams &p = fminiState[timbre].params;
+    memcpy(&p, src, sizeof(FminiParams));
+    p.wave  = clampI16(p.wave,  0, 6);
+    p.dtn   = clampI16(p.dtn,   0, 127);
+    p.mix   = clampI16(p.mix,   0, 127);
+    p.nois  = clampI16(p.nois,  0, 127);
+    p.cut   = clampI16(p.cut,   0, 127);
+    p.res   = clampI16(p.res,   0, 127);
+    p.drv   = clampI16(p.drv,   0, 127);
+    p.ktr   = clampI16(p.ktr,   0, 127);
+    p.ftype = clampI16(p.ftype, 0, 2);
+    p.fenv  = clampI16(p.fenv,  -64, 63);
+    p.atk      = clampI16(p.atk,      0, 127);
+    p.dec      = clampI16(p.dec,      0, 127);
+    p.sus      = clampI16(p.sus,      0, 127);
+    p.rel      = clampI16(p.rel,      0, 127);
+    p.shape    = clampI16(p.shape,    0, 127);
+    p.glide    = clampI16(p.glide,    0, 127);
+    p.lfoRate  = clampI16(p.lfoRate,  0, 127);
+    p.lfoDepth = clampI16(p.lfoDepth, 0, 127);
+    p.lfoDest  = clampI16(p.lfoDest,  0, 4);
+    p.velCut   = clampI16(p.velCut,   0, 127);
+    fminiSetParams(fminiTrack(timbre), (const int16_t *) &p);
 }
 
 bool fminiHandleMidiCC(int timbre, uint8_t cc, uint8_t ccValue) {
@@ -254,4 +288,19 @@ bool fminiHandleMidiCC(int timbre, uint8_t cc, uint8_t ccValue) {
     }
     fminiSetParam(timbre, paramId, val);
     return true;
+}
+
+void fminiSetModSource(int timbre, int source, float value) {
+    if (!fminiInitialized || timbre < 0 || timbre >= NUMBER_OF_TIMBRES) return;
+    FminiTimbreState &st = fminiState[timbre];
+    auto clampF = [](float x, float lo, float hi) { return (x < lo) ? lo : ((x > hi) ? hi : x); };
+    switch (source) {
+    case MATRIX_SOURCE_MODWHEEL:  st.modWheel  = clampF(value, 0.0f, 1.0f);  break;
+    case MATRIX_SOURCE_PITCHBEND: st.pitchBend = clampF(value, -1.0f, 1.0f); break;
+    case MATRIX_SOURCE_USER_CC1:  st.ccCut     = clampF(value, -1.0f, 1.0f); break;
+    case MATRIX_SOURCE_USER_CC2:  st.ccShape   = clampF(value, -1.0f, 1.0f); break;
+    case MATRIX_SOURCE_USER_CC3:  st.ccLfoRate = clampF(value, -1.0f, 1.0f); break;
+    case MATRIX_SOURCE_USER_CC4:  st.ccGlide   = clampF(value, 0.0f, 1.0f);  break;
+    default: break;
+    }
 }

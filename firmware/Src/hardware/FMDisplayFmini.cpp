@@ -21,21 +21,25 @@ static const FminiParamDesc kFminiDesc[FMINI_P_COUNT] = {
     { "Wave", 0, 6 },    { "Detn", 0, 127 }, { "Mix",  0, 127 }, { "Nois", 0, 127 },
     { "Cut",  0, 127 },  { "Res",  0, 127 }, { "Drv",  0, 127 }, { "KTrk", 0, 127 },
     { "Type", 0, 2 },    { "EnvA", -64, 63 },
-    { "Att",  0, 127 },  { "Dec",  0, 127 }, { "Sus",  0, 127 }, { "Rel",  0, 127 }
+    { "Att",  0, 127 },  { "Dec",  0, 127 }, { "Sus",  0, 127 }, { "Rel",  0, 127 },
+    { "Shpe", 0, 127 },  { "Glid", 0, 127 },
+    { "LfoR", 0, 127 },  { "LfoD", 0, 127 }, { "LfoT", 0, 4 },   { "VelC", 0, 127 }
 };
 
-static const char *const kFminiWaveNames[7]   = { "Saw  ", "Squ  ", "Tri  ", "Sin  ", "PWM  ", "Syn  ", "Sub  " };
-static const char *const kFminiFilterNames[3] = { "LP   ", "BP   ", "HP   " };
+static const char *const kFminiWaveNames[7]    = { "Saw  ", "Squ  ", "Tri  ", "Sin  ", "PWM  ", "Syn  ", "Sub  " };
+static const char *const kFminiFilterNames[3]  = { "LP   ", "BP   ", "HP   " };
+static const char *const kFminiLfoDestNames[5] = { "Off  ", "Ptch ", "PWM  ", "Cut  ", "All  " };
 
 struct FminiPageDef {
     const char *label;
     int8_t      params[6]; // FminiParamIndex or -1
 };
 
-static const FminiPageDef kFminiPages[3] = {
-    { "OSC", { FMINI_P_WAVE, FMINI_P_DTN, FMINI_P_MIX, FMINI_P_NOIS, -1, -1 } },
+static const FminiPageDef kFminiPages[4] = {
+    { "OSC", { FMINI_P_WAVE, FMINI_P_DTN, FMINI_P_MIX, FMINI_P_NOIS, FMINI_P_SHAPE, FMINI_P_GLIDE } },
     { "FLT", { FMINI_P_FTYPE, FMINI_P_CUT, FMINI_P_RES, FMINI_P_DRV, FMINI_P_KTR, FMINI_P_FENV } },
-    { "ENV", { FMINI_P_ATK, FMINI_P_DEC, FMINI_P_SUS, FMINI_P_REL, -1, -1 } }
+    { "ENV", { FMINI_P_ATK, FMINI_P_DEC, FMINI_P_SUS, FMINI_P_REL, FMINI_P_VEL_CUT, -1 } },
+    { "MOD", { FMINI_P_LFO_RATE, FMINI_P_LFO_DEPTH, FMINI_P_LFO_DEST, -1, -1, -1 } }
 };
 
 static const char *const kFminiRootLabels[6] = {
@@ -133,6 +137,9 @@ static void drawFminiCell(FirmwareTftDisplay *tft, int timbre, int pageIdx, int 
         } else if (paramId == FMINI_P_FTYPE) {
             int idx = (val < 0) ? 0 : ((val > 2) ? 2 : val);
             tft->print(kFminiFilterNames[idx]);
+        } else if (paramId == FMINI_P_LFO_DEST) {
+            int idx = (val < 0) ? 0 : ((val > 4) ? 4 : val);
+            tft->print(kFminiLfoDestNames[idx]);
         } else {
             tft->print(val);
             int chars = (val < 0) ? 2 : 1;
@@ -187,7 +194,7 @@ void fminiEditorRefresh(FirmwareTftDisplay *tft, SynthState *synthState, int tim
             break;
         }
     } else {
-        uint8_t pg = (fminiCurPage < 3u) ? fminiCurPage : 0u;
+        uint8_t pg = (fminiCurPage < 4u) ? fminiCurPage : 0u;
         switch (refreshStatus) {
         case 21:
             tft->pauseRefresh();
@@ -215,7 +222,7 @@ void fminiEditorRefresh(FirmwareTftDisplay *tft, SynthState *synthState, int tim
         case 14:
         case 13: {
             int btn = 18 - refreshStatus;
-            if (btn < 3) {
+            if (btn < 4) {
                 drawFminiButton(tft, kFminiPages[btn].label, (uint8_t) btn, (btn == (int) pg), false, true);
             } else {
                 drawFminiButton(tft, "", (uint8_t) btn, false, false, false);
@@ -249,7 +256,7 @@ void fminiEditorEncoder(FirmwareTftDisplay *tft, SynthState *synthState, int tim
     if (encoder6 < 0 || encoder6 >= 6) return;
     if (synthState->fullState.mainPage != 0) return;
 
-    uint8_t pg = (fminiCurPage < 3u) ? fminiCurPage : 0u;
+    uint8_t pg = (fminiCurPage < 4u) ? fminiCurPage : 0u;
     int8_t paramId = kFminiPages[pg].params[encoder6];
     if (paramId < 0 || paramId >= FMINI_P_COUNT) return;
 
@@ -287,7 +294,7 @@ void fminiEditorButton(SynthState *synthState, int timbre, int button) {
         return;
     }
 
-    if (mainPage == 0 && button >= BUTTON_PFM3_1 && button <= BUTTON_PFM3_3) {
+    if (mainPage == 0 && button >= BUTTON_PFM3_1 && button <= BUTTON_PFM3_4) {
         fminiCurPage = (uint8_t) (button - BUTTON_PFM3_1);
         synthState->propagateNewPfm3Page();
     }
