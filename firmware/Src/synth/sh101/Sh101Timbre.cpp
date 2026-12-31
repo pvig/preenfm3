@@ -536,7 +536,7 @@ uint8_t sh101RenderBlock(int timbre, float *outStereo, float volumeGain) {
     const float drvGain = 1.0f + drvNorm * 2.6f;
     const float volNorm = (float)p.val[SH101_P_VOLUME] * (1.0f / 127.0f);
     const float polyHeadroom = s.polyMode ? 0.68f : 1.0f;
-    const float baseGain = volNorm * volNorm * 1.30f * volumeGain * polyHeadroom;
+    const float baseGain = volNorm * volNorm * 1.65f * volumeGain * polyHeadroom;
 
     const int maxV = s.polyMode ? kMaxPolyVoices : 1;
     int activeInSlot = 0;

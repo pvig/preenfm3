@@ -738,7 +738,7 @@ uint8_t tb303RenderBlock(int timbre, float *outStereo, float volumeGain) {
     const float toneAlpha = clampf(kTwoPi * toneFc * kInvSynthSr / (1.0f + kTwoPi * toneFc * kInvSynthSr), 0.1f, 0.85f);
     const float hp160A    = 0.0206f; // ~160 Hz 1-pole HPF @ 47916 Hz
     const float dcBlkA    = 0.0033f; // ~25 Hz DC blocker @ 47916 Hz
-    const float outScale  = s.ampScaler * volumeGain * 2.15f;
+    const float outScale  = s.ampScaler * volumeGain * 1.75f;
 
     // Block-rate analog thermal drift (~0.4 Hz) — computed once per block instead of 32x
     s.driftPhase += 0.0000083f * (float) BLOCK_SIZE;

@@ -524,7 +524,7 @@ uint8_t drum606RenderBlock(int timbre, float *outStereo, float volumeGain) {
     const bool  hasDrive = (drvNorm > 0.008f);
     const float invDrive = hasDrive ? (1.0f / (0.68f + 0.32f * driveAmt)) : 1.0f;
     const float lpBlend  = drvNorm * 0.65f; // gentle ~11 kHz smoothing scales with drive
-    const float gain     = volumeGain * 2.4f;
+    const float gain     = volumeGain * 1.85f;
     const float sdInc1   = slot.sdFreq1 * kInvSr;
     const float sdInc2   = slot.sdFreq2 * kInvSr;
 

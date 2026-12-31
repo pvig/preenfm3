@@ -730,42 +730,71 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
         }
     }
     /*
-     * Let's check the clipping (single load/store per sample in local registers)
+     * Master Bus conditioning (main stereo pair buffer1):
+     *   1. ~28 Hz sub-cleanup HPF (removes inaudible DC/rumble eating headroom)
+     *   2. ~130 Hz M/S Mono-Maker (recenters sub bass in mono)
+     *   3. Transparent console safety soft-clipper (linear below -1.7 dBFS, never hard-clips)
      */
+    static float masterHpLpL __attribute__((section(".ram_d2b_cached"))) = 0.0f;
+    static float masterHpLpR __attribute__((section(".ram_d2b_cached"))) = 0.0f;
+    static float masterSideLp __attribute__((section(".ram_d2b_cached"))) = 0.0f;
+    constexpr float kInv24 = 1.0f / 8388608.0f;
+    constexpr float kTo24  = 8388607.0f;
+    auto masterSoftClip = [](float x) -> float {
+        constexpr float thr = 0.82f;
+        constexpr float hr  = 0.179f;
+        if (unlikely(x > thr)) {
+            float d = (x - thr) * (1.0f / hr);
+            return thr + hr * (d / (1.0f + d));
+        }
+        if (unlikely(x < -thr)) {
+            float d = (-x - thr) * (1.0f / hr);
+            return -thr - hr * (d / (1.0f + d));
+        }
+        return x;
+    };
+
     cb1 = buffer1;
     cb2 = buffer2;
     cb3 = buffer3;
 
     while (cb1 < endcb1) {
-        int32_t v1 = *cb1;
-        if (unlikely(v1 > 0x7FFFFF)) {
-            v1 = 0x7FFFFF;
+        float l1 = (float) cb1[0] * kInv24;
+        float r1 = (float) cb1[1] * kInv24;
+        masterHpLpL += 0.00366f * (l1 - masterHpLpL);
+        masterHpLpR += 0.00366f * (r1 - masterHpLpR);
+        l1 -= masterHpLpL;
+        r1 -= masterHpLpR;
+        float mid  = 0.5f * (l1 + r1);
+        float side = 0.5f * (l1 - r1);
+        masterSideLp += 0.0168f * (side - masterSideLp);
+        side -= masterSideLp;
+        l1 = mid + side;
+        r1 = mid - side;
+        if (unlikely(l1 > 0.82f || l1 < -0.82f || r1 > 0.82f || r1 < -0.82f)) {
             outputSaturated |= 0b001;
-        } else if (unlikely(v1 < -0x7FFFFF)) {
-            v1 = -0x7FFFFF;
-            outputSaturated |= 0b001;
         }
-        *cb1++ = v1 << 8;
+        cb1[0] = ((int32_t) (masterSoftClip(l1) * kTo24)) << 8;
+        cb1[1] = ((int32_t) (masterSoftClip(r1) * kTo24)) << 8;
+        cb1 += 2;
 
-        int32_t v2 = *cb2;
-        if (unlikely(v2 > 0x7FFFFF)) {
-            v2 = 0x7FFFFF;
-            outputSaturated |= 0b010;
-        } else if (unlikely(v2 < -0x7FFFFF)) {
-            v2 = -0x7FFFFF;
+        float v2a = (float) cb2[0] * kInv24;
+        float v2b = (float) cb2[1] * kInv24;
+        if (unlikely(v2a > 0.82f || v2a < -0.82f || v2b > 0.82f || v2b < -0.82f)) {
             outputSaturated |= 0b010;
         }
-        *cb2++ = v2 << 8;
+        cb2[0] = ((int32_t) (masterSoftClip(v2a) * kTo24)) << 8;
+        cb2[1] = ((int32_t) (masterSoftClip(v2b) * kTo24)) << 8;
+        cb2 += 2;
 
-        int32_t v3 = *cb3;
-        if (unlikely(v3 > 0x7FFFFF)) {
-            v3 = 0x7FFFFF;
-            outputSaturated |= 0b100;
-        } else if (unlikely(v3 < -0x7FFFFF)) {
-            v3 = -0x7FFFFF;
+        float v3a = (float) cb3[0] * kInv24;
+        float v3b = (float) cb3[1] * kInv24;
+        if (unlikely(v3a > 0.82f || v3a < -0.82f || v3b > 0.82f || v3b < -0.82f)) {
             outputSaturated |= 0b100;
         }
-        *cb3++ = v3 << 8;
+        cb3[0] = ((int32_t) (masterSoftClip(v3a) * kTo24)) << 8;
+        cb3[1] = ((int32_t) (masterSoftClip(v3b) * kTo24)) << 8;
+        cb3 += 2;
     }
 
     CYCLE_MEASURE_END();

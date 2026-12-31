@@ -758,7 +758,7 @@ static void orgPrepareBlock(OrgKitSlot &k, const OrgParams &p, float volumeGain,
     float drv = (float)p.drive * (1.0f / 127.0f);
     plan.driveMix   = drv;
     plan.driveGain  = 1.0f + drv * 2.2f;
-    plan.masterGain = ((float)p.kitLevel * (1.0f / 127.0f)) * volumeGain * 1.35f;
+    plan.masterGain = ((float)p.kitLevel * (1.0f / 127.0f)) * volumeGain * 1.60f;
 }
 
 uint8_t orgRenderBlock(int timbre, float *outStereo, float volumeGain) {

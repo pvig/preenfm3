@@ -879,7 +879,7 @@ static void efmPrepareBlock(EfmKitSlot &k, const EfmParams &p, float volumeGain,
         plan.bdBusBypass = 0.0f;
     }
 
-    plan.masterGain = ((float)p.kitLevel * (1.0f / 127.0f)) * volumeGain * 1.50f;
+    plan.masterGain = ((float)p.kitLevel * (1.0f / 127.0f)) * volumeGain * 1.65f;
 }
 
 static inline float evalVoiceAlgo(uint8_t algo, float carPhase, float modArg,
