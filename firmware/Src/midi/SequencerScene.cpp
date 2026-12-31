@@ -367,10 +367,7 @@ void Sequencer::applySceneNow(uint8_t idx, bool synthOnly) {
                 continue;
             }
             if (!synthOnly) {
-                bool targetMute = ((sc.muteMask & (1u << t)) != 0);
-                if (muted_[t] != targetMute) {
-                    setMuted((uint8_t) t, targetMute);
-                }
+                // Preserve live track mute states when switching scenes
                 seqExtra.tracks[t].evolveBarCounter = 0u;
                 seqExtra.tracks[t].evolveAckCount = seqExtra.tracks[t].evolveReqCount;
             }

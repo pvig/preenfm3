@@ -38,7 +38,7 @@ static constexpr float kAccentAmpReleaseMs  = 50.0f;
 static constexpr float kFeedbackHpfHz       = 150.0f;
 static constexpr float kDecayMinMs          = 200.0f;
 static constexpr float kDecayMaxMs          = 2000.0f;
-static constexpr float kNomCutoffMinHz      = 313.8152786f;
+static constexpr float kNomCutoffMinHz      = 140.0f;
 static constexpr float kNomCutoffMaxHz      = 2394.4119868f;
 
 // =============================================================================
@@ -445,8 +445,11 @@ static void updateEnvModMapping(Tb303Slot &s) {
 
     float e = clampf(s.envMod, 0.0f, 1.0f);
     float c = clampf(log2f(s.cutoff / kNomCutoffMinHz) / log2f(kNomCutoffMaxHz / kNomCutoffMinHz), 0.0f, 1.0f);
-    float sLo = sLoF * e + sLoC;
-    float sHi = sHiF * e + sHiC;
+    // Intermediate taper: keeps a subtle 18% residual 303 pluck at EnvMod=0
+    // (stock Open303 = 100% floor, Devilfish = 0%), matching full Open303 curve above 20%
+    float envGate = (e < 0.20f) ? (0.18f + 0.82f * (e * 5.0f)) : 1.0f;
+    float sLo = (sLoF * e + sLoC) * envGate;
+    float sHi = (sHiF * e + sHiC) * envGate;
     s.envScaler = (1.0f - c) * sLo + c * sHi;
     s.envOffset = oF * c + oC;
 }
