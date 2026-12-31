@@ -36,9 +36,9 @@ static inline float polyBlep(float t, float dt) {
     return 0.0f;
 }
 
-// Boss DR-110 4-oscillator inharmonic metallic bank (Hz): 318, 465, 820, 1149
+// Boss DR-110 4-oscillator inharmonic metallic bank (Hz), shifted -1 semitone (x 2^(-1/12))
 static constexpr float kMetalBaseFreq[4] = {
-    318.0f, 465.0f, 820.0f, 1149.0f
+    300.2f, 438.9f, 774.0f, 1084.5f
 };
 
 struct D606SvfCoeff {
@@ -164,7 +164,7 @@ static void initDefaultParams(Drum606Params &p) {
     p.val[D606_CY_LEVEL]  = 86;
     p.val[D606_CY_DECAY]  = 84;
     p.val[D606_CY_TONE]   = 76;
-    p.val[D606_CY_RESO]   = 56;
+    p.val[D606_CY_RESO]   = 64; // Bipolar Impact: 0=Spark/Ping, 64=DR-110 default, 127=Swell
     p.val[D606_CY_MIX]    = 68;
     p.val[D606_CY_NOISE]  = 14;
 
@@ -466,11 +466,33 @@ uint8_t drum606RenderBlock(int timbre, float *outStereo, float volumeGain) {
     // Authentic DR-110 Bridged-T resonance (Q ~ 1.4 .. 5.0, ~2.2 at default Reso=48)
     const float kHat     = 0.72f - hatReso * (0.52f / 127.0f);
 
-    const float cymReso  = (float) p.val[D606_CY_RESO];
-    const float kCym1    = 0.82f - cymReso * (0.58f / 127.0f);
-    const float kCym2    = 0.74f - cymReso * (0.52f / 127.0f);
+    // Fixed DR-110 Bridged-T damping (equivalent to former Reso = 15)
+    const float kCym1    = 0.75f;
+    const float kCym2    = 0.68f;
     const float cymHiMix = (float) p.val[D606_CY_MIX] * (1.0f / 127.0f);
     const float cymNoise = 0.22f + (float) p.val[D606_CY_NOISE] * (0.75f / 127.0f);
+
+    // Bipolar Cymbal Impact (reuses D606_CY_RESO slot):
+    // 0 = sharp Spark/Ping, 64 = exact current DR-110 balance, 127 = smooth Swell
+    const float impNorm = ((float) p.val[D606_CY_RESO] - 64.0f) * (1.0f / 63.0f); // -1..+1
+    float cySparkScale, cyFastScale, cySwingDrive, cyBodyAtkInc, cyTailScale;
+    if (impNorm <= 0.0f) {
+        float u = -impNorm; // 0 (mid) -> 1 (max Spark/Ping)
+        cySparkScale = 0.95f + 0.85f * u;
+        cyFastScale  = 1.15f + 0.55f * u;
+        cySwingDrive = 1.50f + 1.15f * u;
+        cyBodyAtkInc = 0.0032f + 0.014f * u; // 6.5 ms -> ~1.2 ms
+        cyTailScale  = 0.16f;
+    } else {
+        float u = impNorm; // 0 (mid) -> 1 (max Swell)
+        cySparkScale = 0.95f * (1.0f - u);
+        cyFastScale  = 1.15f * (1.0f - 0.85f * u);
+        cySwingDrive = 1.50f * (1.0f - 0.90f * u);
+        // Quadratic swell curve: 6.5 ms -> ~240 ms fade-in on the cymbal body
+        float atkMs  = 6.5f + 233.5f * u * u;
+        cyBodyAtkInc = 1.0f / (atkMs * (kSr * 0.001f));
+        cyTailScale  = 0.16f + 0.24f * u;
+    }
 
     // DR-110 Bridged-T band-pass centers: High Metal ~7074 Hz, Low Metal ~3444 Hz at center tone
     D606SvfCoeff cHat  = hatActive     ? makeSvfCoeff(4800.0f + hatTone * (4600.0f / 127.0f), kHat) : D606SvfCoeff{};
@@ -669,17 +691,18 @@ uint8_t drum606RenderBlock(int timbre, float *outStereo, float volumeGain) {
                 float cymHi = chp1 - slot.cyHpLp2;
 
                 if (slot.cyBodyAtk < 1.0f) {
-                    slot.cyBodyAtk += 0.0032f; // ~6.5 ms body swell clears space for HF retrigger
+                    slot.cyBodyAtk += cyBodyAtkInc;
                     if (slot.cyBodyAtk > 1.0f) slot.cyBodyAtk = 1.0f;
                 }
                 // Filter FIRST through Low-Metal (~3.4 kHz) & High-Metal (~7.1 kHz) Bridged-T resonators
                 slot.cymBp1.step(cymHi, cCym1, lp1, bp1, hp1);
                 slot.cymBp2.step(cymHi, cCym2, lp2, bp2, hp2);
 
-                // Smooth C1-continuous post-filter Swing-BJT VCA on 7.1 kHz Bridged-T band-pass (avoids raw 1-bit hp2 grit)
+                // Smooth C1-continuous post-filter Swing-BJT VCA on 7.1 kHz Bridged-T band-pass
                 float hiRaw = bp2 * 0.92f + hp2 * 0.24f;
-                float hiEnv = slot.cyFastEnv * 1.15f + slot.cySparkEnv * 0.95f + 0.16f * slot.cySlowEnv;
-                float swingDrive = 1.0f + 1.50f * (slot.cyFastEnv * 0.50f + slot.cySparkEnv);
+                float hiEnv = slot.cyFastEnv * cyFastScale + slot.cySparkEnv * cySparkScale
+                            + (cyTailScale * slot.cySlowEnv * slot.cyBodyAtk);
+                float swingDrive = 1.0f + cySwingDrive * (slot.cyFastEnv * 0.50f + slot.cySparkEnv);
                 float vIn = hiRaw * swingDrive;
                 float asym = softClip(vIn + 0.24f * vIn * vIn);
                 float hiVcaOut = asym * hiEnv;

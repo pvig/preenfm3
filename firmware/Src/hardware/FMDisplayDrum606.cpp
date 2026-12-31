@@ -16,7 +16,7 @@ static const char *const kD606ParamNames[D606_PARAM_COUNT] = {
     "Level", "Tune", "Decay",
     "Level", "Decay", "Tone", "Reso", "Noise",
     "Level", "Decay", "Tone", "Reso", "Noise",
-    "Level", "Decay", "Tone", "Reso", "Mix", "Noise",
+    "Level", "Decay", "Tone", "Impct", "Mix", "Noise",
     "Accnt", "Metal", "Drive", "Sprd",
     "Level", "Tone", "Decay", "Sprd",
     "Bal"
@@ -179,7 +179,7 @@ static void drawD606Cell(FirmwareTftDisplay *tft, int timbre, const D606PageDef 
     tft->setCursorInPixel(x, valY);
     if (paramId >= 0 && paramId < D606_PARAM_COUNT) {
         int val = (int) drum606GetParam(timbre, paramId);
-        if (paramId == D606_KIT_BALANCE) {
+        if (paramId == D606_KIT_BALANCE || paramId == D606_CY_RESO) {
             int b = val - 64;
             int printed = 0;
             if (b > 0) {

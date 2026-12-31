@@ -42,7 +42,7 @@ enum Drum606ParamId {
     D606_CY_LEVEL,
     D606_CY_DECAY,
     D606_CY_TONE,
-    D606_CY_RESO,
+    D606_CY_RESO, // Repurposed as bipolar Impact (0=Spark/Ping, 64=DR-110, 127=Swell)
     D606_CY_MIX,
     D606_CY_NOISE,
 
