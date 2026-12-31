@@ -263,12 +263,18 @@ void Sequencer::processStepTrack(int instrument, uint16_t endTimer) {
         }
         return;
     }
-    if (!stepActivated_[instrumentStepSeq_[instrument]] || muted_[instrument]) {
+    if (!stepActivated_[instrumentStepSeq_[instrument]]) {
         return;
     }
     SeqTrackExtra &tr = seqExtra.tracks[instrument];
     uint16_t warpedTimer = applySwingToTimer(endTimer);
     uint8_t currentIndex = (uint8_t) (warpedTimer >> 4);
+    if (muted_[instrument]) {
+        // Keep step index locked to the transport clock while muted so unmuting
+        // mid-step never fires an off-grid note immediately.
+        instrumentStepIndex_[instrument] = currentIndex;
+        return;
+    }
     if (instrumentStepIndex_[instrument] == currentIndex) {
         return;
     }
