@@ -80,6 +80,8 @@ public:
     uint8_t reverbPreset_;
     uint8_t reverbOutput_;
     float reverbLevel_;
+    float scDuckDepth_;   // Global sidechain ducking depth (0..1 -> 0..-12 dB)
+    float scDuckRelease_; // Global sidechain release (0..1 -> 60..250 ms)
     struct MixerInstrumentState instrumentState_[NUMBER_OF_TIMBRES];
     uint8_t userCC_[4];
     uint8_t MPE_inst1_;

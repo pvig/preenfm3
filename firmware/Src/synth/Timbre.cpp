@@ -29,6 +29,8 @@
 #include "SyrinxTimbre.h"
 #include "Tb303Timbre.h"
 
+extern void synthTriggerSidechain(uint8_t velocity);
+
 #define INV127 .00787401574803149606f
 #define INV16 .0625
 
@@ -445,6 +447,7 @@ void Timbre::preenNoteOn(char note, char velocity, bool restored) {
             float f = mixerState_->instrumentState_[timbreNumber_].scaleFrequencies[n7];
             if (f > 0.0f) {
                 drum909NoteOnFreq(timbreNumber_, n7, (uint8_t) velocity, f);
+                if ((n7 == 35u || n7 == 36u) && velocity > 0) synthTriggerSidechain((uint8_t) velocity);
             }
         }
         return;
@@ -475,6 +478,7 @@ void Timbre::preenNoteOn(char note, char velocity, bool restored) {
             float f = mixerState_->instrumentState_[timbreNumber_].scaleFrequencies[n7];
             if (f > 0.0f) {
                 drum606NoteOnFreq(timbreNumber_, n7, (uint8_t) velocity, f);
+                if ((n7 == 35u || n7 == 36u) && velocity > 0) synthTriggerSidechain((uint8_t) velocity);
             }
         }
         return;
@@ -485,6 +489,7 @@ void Timbre::preenNoteOn(char note, char velocity, bool restored) {
             float f = mixerState_->instrumentState_[timbreNumber_].scaleFrequencies[n7];
             if (f > 0.0f) {
                 efmNoteOnFreq(timbreNumber_, n7, (uint8_t) velocity, f);
+                if ((n7 == 35u || n7 == 36u) && velocity > 0) synthTriggerSidechain((uint8_t) velocity);
             }
         }
         return;
@@ -495,6 +500,7 @@ void Timbre::preenNoteOn(char note, char velocity, bool restored) {
             float f = mixerState_->instrumentState_[timbreNumber_].scaleFrequencies[n7];
             if (f > 0.0f) {
                 orgNoteOnFreq(timbreNumber_, n7, (uint8_t) velocity, f);
+                if ((n7 == 35u || n7 == 36u) && velocity > 0) synthTriggerSidechain((uint8_t) velocity);
             }
         }
         return;

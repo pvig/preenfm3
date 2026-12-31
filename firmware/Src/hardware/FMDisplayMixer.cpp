@@ -448,6 +448,12 @@ void* FMDisplayMixer::getValuePointer(int valueType, int encoder) {
                  case 3:
                      valueP = (void*) &synthState_->mixerState.fxBus_.masterfxConfig[GLOBALFX_DECAY];
                      break;
+                 case 4:
+                     valueP = (void*) &synthState_->mixerState.scDuckDepth_;
+                     break;
+                 case 5:
+                     valueP = (void*) &synthState_->mixerState.scDuckRelease_;
+                     break;
             }
             break;
     }
@@ -784,6 +790,12 @@ void FMDisplayMixer::refreshMixerRowGlobalOptions(int page, int row) {
                     break;
                 case 3:
                     tft_->print("Decay");
+                    break;
+                case 4:
+                    tft_->print("SC Duck");
+                    break;
+                case 5:
+                    tft_->print("SC Release");
                     break;
             }
             break;

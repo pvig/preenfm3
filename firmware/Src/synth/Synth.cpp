@@ -245,6 +245,15 @@ bool Synth::isTimbreActive(uint8_t timbre) const {
             && synthState_->mixerState.instrumentState_[timbre].numberOfVoices > 0);
 }
 
+static float scDuckEnv __attribute__((section(".ram_d2b_cached"))) = 0.0f;
+
+void synthTriggerSidechain(uint8_t velocity) {
+    float v = (float) velocity * (1.0f / 127.0f);
+    if (v > scDuckEnv) {
+        scDuckEnv = v;
+    }
+}
+
 bool Synth::isTimbreDrum909(uint8_t timbre) const {
     return (timbre < NUMBER_OF_TIMBRES && synthState_ != 0
             && synthState_->mixerState.instrumentState_[timbre].engineType == TIMBRE_ENGINE_909);
@@ -553,6 +562,16 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
     fxBus->mixSumInit();
 
     bool timbreActive[NUMBER_OF_TIMBRES];
+    // Global velocity-weighted Kick Sidechain ducking (block-rate decay, 0 B DTCMRAM)
+    const float scDepth = synthState_->mixerState.scDuckDepth_;
+    const float scRelMs = 60.0f + synthState_->mixerState.scDuckRelease_ * 190.0f; // 60..250 ms
+    const float scDecay = expf(-4.6f * ((float) BLOCK_SIZE / ((float) PREENFM_FREQUENCY * 0.001f * scRelMs)));
+    const float scGain  = (scDepth > 0.005f && scDuckEnv > 0.002f)
+        ? (1.0f - (scDepth * 0.75f) * scDuckEnv)
+        : 1.0f;
+    scDuckEnv *= scDecay;
+    if (scDuckEnv < 0.001f) scDuckEnv = 0.0f;
+
     for (int timbre = 0; timbre < NUMBER_OF_TIMBRES; timbre++) {
         uint8_t eng = this->synthState_->mixerState.instrumentState_[timbre].engineType;
         bool isFadingOut = false;
@@ -663,6 +682,15 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
             case 5: FxBus::applyWarmSaturation(sampleFromTimbre, SATURATION_OVERDRIVE, timbre); break;
             case 6: FxBus::applyWarmSaturation(sampleFromTimbre, SATURATION_FUZZ, timbre); break;
             default: break;
+        }
+
+        // Apply global Kick Sidechain ducking to non-kit tracks before fxBus (so reverb breathes too)
+        if (scGain < 0.999f
+                && eng != TIMBRE_ENGINE_909 && eng != TIMBRE_ENGINE_606
+                && eng != TIMBRE_ENGINE_EFM && eng != TIMBRE_ENGINE_ORG) {
+            for (int k = 0; k < BLOCK_SIZE * 2; k++) {
+                sampleFromTimbre[k] *= scGain;
+            }
         }
 
         // Send to bus fx, to mix with other timbres

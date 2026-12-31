@@ -244,6 +244,8 @@ void MixerState::setDefaultValues() {
     MPE_inst1_ = 0;
 
     reverbPreset_ = 7;
+    scDuckDepth_ = 0.0f;
+    scDuckRelease_ = 0.32f; // ~120 ms
     reverbLevel_ = 1.0f;
     // Default output = 1&2
     reverbOutput_ = 0;
