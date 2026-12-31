@@ -28,8 +28,19 @@ struct Drum909KitSlot {
     uint32_t  ringHead;
     uint32_t  ringTail;
     float     phase;
+    // Analog Drum Bus Drive states (~110 Hz bass-preserving split + DC block + ~11 kHz air smooth)
+    float     busLowL, busLowR;
+    float     busDcL, busDcR;
+    float     busLpL, busLpR;
     int8_t    ownerTimbre; // 0..NUMBER_OF_TIMBRES-1 or -1 if free
 };
+
+static inline float d909SoftClip(float x) {
+    if (x > 3.0f) return 1.0f;
+    if (x < -3.0f) return -1.0f;
+    float x2 = x * x;
+    return x * (27.0f + x2) / (27.0f + 9.0f * x2);
+}
 
 static Drum909KitSlot drum909Pool[kMaxDrum909Kits] __attribute__((section(".ram_d2")));
 static Drum909Params  drum909Params[NUMBER_OF_TIMBRES] __attribute__((section(".ram_d2")));
@@ -262,6 +273,47 @@ uint8_t drum909RenderBlock(int timbre, float *outStereo, float gain) {
     const uint32_t whole = (uint32_t) advance;
     slot->phase = advance - (float) whole;
     slot->ringTail += whole;
+
+    // Bass-preserving analog Drum Bus Drive (shared architecture with TR-606)
+    const uint8_t busDrvRaw = drum909Params[timbre].pots[DR_KIT][2];
+    if (busDrvRaw > 0u) {
+        const float drvNorm  = (float) busDrvRaw * (1.0f / 127.0f);
+        const float driveAmt = 1.0f + drvNorm * 3.2f; // 1.0x .. 4.2x on >110 Hz bus
+        const float lowGlue  = 1.0f + drvNorm * 0.35f; // gentle sub glue only
+        const float invDrive = 1.0f / (0.68f + 0.32f * driveAmt);
+        const float lpBlend  = drvNorm * 0.65f;
+        const float invGain  = (gain > 1e-5f) ? (1.0f / gain) : 0.0f;
+        float *pOut = outStereo;
+        for (int o = 0; o < BLOCK_SIZE; o++) {
+            float mixL = pOut[0] * invGain;
+            float mixR = pOut[1] * invGain;
+
+            slot->busLowL += 0.0143f * (mixL - slot->busLowL);
+            slot->busLowR += 0.0143f * (mixR - slot->busLowR);
+            float hiL = mixL - slot->busLowL;
+            float hiR = mixR - slot->busLowR;
+
+            float loL = d909SoftClip(slot->busLowL * lowGlue);
+            float loR = d909SoftClip(slot->busLowR * lowGlue);
+
+            float dL = hiL * driveAmt;
+            float dR = hiR * driveAmt;
+            float satL = d909SoftClip(dL + 0.11f * dL * dL) * invDrive;
+            float satR = d909SoftClip(dR + 0.11f * dR * dR) * invDrive;
+            slot->busDcL += 0.0033f * (satL - slot->busDcL);
+            slot->busDcR += 0.0033f * (satR - slot->busDcR);
+            satL -= slot->busDcL;
+            satR -= slot->busDcR;
+
+            float outL = loL + satL;
+            float outR = loR + satR;
+            slot->busLpL += 0.59f * (outL - slot->busLpL);
+            slot->busLpR += 0.59f * (outR - slot->busLpR);
+            pOut[0] = (outL + lpBlend * (slot->busLpL - outL)) * gain;
+            pOut[1] = (outR + lpBlend * (slot->busLpR - outR)) * gain;
+            pOut += 2;
+        }
+    }
 
     return 1u;
 }

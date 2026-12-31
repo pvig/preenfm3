@@ -27,7 +27,7 @@ static inline float d9_diode20(float x) { return d9_tanh(2.0f * x) * D9_INV_TANH
 /* ===================================================================== */
 enum { CV_LIN, CV_EXP, CV_SW };
 enum { F_TUNE, F_ATTACK, F_DECAY, F_LEVEL, F_PDEPTH, F_PITCH, F_DRIVE, F_DIST, F_REV, F_DLY,
-       F_TONE, F_SNAPPY, F_TAIL, F_ACCENT, F_VEL, F_PAN };
+       F_TONE, F_SNAPPY, F_TAIL, F_ACCENT, F_VEL, F_PAN, F_BUSDRV };
 
 typedef struct {
     x0x_param_t ui;
@@ -88,7 +88,7 @@ static const d9_pspec_t d9_rd_p[] = {
     EXP("Tune", F_TUNE, 64, SMP_PITCH), LEVEL(42), EXP("Decay", F_DECAY, 108, CY_DECAY), DRIVE(0), DIST, SENDS, PAN,
 };
 static const d9_pspec_t d9_kit_p[] = {
-    LIN("Accent", F_ACCENT, 42, 1.0f, 4.0f), LIN("Veloc", F_VEL, 127, 0.0f, 1.0f),
+    LIN("Accent", F_ACCENT, 42, 1.0f, 4.0f), LIN("Veloc", F_VEL, 127, 0.0f, 1.0f), LIN("BusDrv", F_BUSDRV, 0, 0.0f, 1.0f),
 };
 
 #define NP(a) ((int)(sizeof(a) / sizeof(a[0])))
