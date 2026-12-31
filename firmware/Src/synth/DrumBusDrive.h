@@ -23,20 +23,24 @@ struct DrumBusDriveState {
     float lowL, lowR;
     float dcL, dcR;
     float lpL, lpR;
+    float envFast, envSlow; // Dual-envelope transient shaper ("Punch")
 
     void reset() {
         lowL = lowR = 0.0f;
         dcL = dcR = 0.0f;
         lpL = lpR = 0.0f;
+        envFast = envSlow = 0.0f;
     }
 
-    // Call once per block to compute loop coefficients; pass sampleRate48k = true for ~48 kHz, false for ~24 kHz.
+    // Call once per sample; pass sampleRate48k = true for ~48 kHz, false for ~24 kHz.
     inline void processStereo(float &mixL, float &mixR,
                               float driveAmt, float lowGlue, float invDrive, float lpBlend,
                               bool sampleRate48k) {
-        const float aLow = sampleRate48k ? 0.0143f : 0.0282f; // ~110 Hz
-        const float aDc  = sampleRate48k ? 0.0033f : 0.0065f; // ~25 Hz
-        const float aLp  = sampleRate48k ? 0.5900f : 0.7400f; // ~11 kHz / ~9 kHz air smooth
+        const float aLow  = sampleRate48k ? 0.0143f : 0.0282f; // ~110 Hz
+        const float aDc   = sampleRate48k ? 0.0033f : 0.0065f; // ~25 Hz
+        const float aLp   = sampleRate48k ? 0.5900f : 0.7400f; // ~11 kHz / ~9 kHz air smooth
+        const float aFast = sampleRate48k ? 0.0104f : 0.0206f; // ~2 ms attack detector
+        const float aSlow = sampleRate48k ? 0.0007f : 0.0014f; // ~30 ms sustain detector
 
         lowL += aLow * (mixL - lowL);
         lowR += aLow * (mixR - lowR);
@@ -59,8 +63,28 @@ struct DrumBusDriveState {
         float outR = loR + satR;
         lpL += aLp * (outL - lpL);
         lpR += aLp * (outR - lpR);
-        mixL = outL + lpBlend * (lpL - outL);
-        mixR = outR + lpBlend * (lpR - outR);
+        outL += lpBlend * (lpL - outL);
+        outR += lpBlend * (lpR - outR);
+
+        // SPL-style Transient Shaper ("Punch"): restores crisp attack snap lost in saturation
+        float absL = (outL < 0.0f) ? -outL : outL;
+        float absR = (outR < 0.0f) ? -outR : outR;
+        float envIn = 0.5f * (absL + absR);
+        envFast += aFast * (envIn - envFast);
+        envSlow += aSlow * (envIn - envSlow);
+        float diff = envFast - envSlow;
+        if (diff > 0.0f) {
+            float punchAmt = (driveAmt - 1.0f) * (1.0f / 3.2f);
+            if (punchAmt > 1.0f) punchAmt = 1.0f;
+            float dNorm = diff * 2.5f;
+            if (dNorm > 1.0f) dNorm = 1.0f;
+            float tGain = 1.0f + (0.25f + 0.65f * punchAmt) * dNorm;
+            outL *= tGain;
+            outR *= tGain;
+        }
+
+        mixL = outL;
+        mixR = outR;
     }
 };
 
