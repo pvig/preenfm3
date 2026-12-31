@@ -305,11 +305,16 @@ static void populateSubIfEmpty(Sequencer *seq, uint8_t subIdx, uint8_t style, ui
     seq->setSubClockDiv(subIdx, 1u);
 
     if (style == SEQ_GEN_STYLE_PERC) {
-        // 4-step crescendo percussive fill (vel 62 -> 82 -> 104 -> 124)
-        static const uint8_t fillVel[4] = { 62u, 82u, 104u, 124u };
-        static const uint8_t fillPitch[4] = { 48u, 50u, 48u, 52u };
+        // 4-step crescendo percussive fill using valid 606/909/GM drum voices (SD, CP, HT, LT, CH, CY)
+        static const uint8_t fillVel[4] = { 64u, 84u, 106u, 125u };
+        static const uint8_t fillPitches[3][4] = {
+            { 38u, 38u, 48u, 41u }, // Snare double -> High Tom -> Low Tom
+            { 42u, 39u, 48u, 41u }, // Hat -> DR-110 Clap -> High Tom -> Low Tom
+            { 38u, 39u, 41u, 49u }  // Snare -> Clap -> Low Tom -> Cymbal crash
+        };
+        uint8_t fSel = (uint8_t) ((subIdx + seqGenRandRange(3u)) % 3u);
         for (uint8_t k = 0; k < 4u; ++k) {
-            writeStepEvent(sbuf, (uint16_t) k * 4u, 2u, 16u, fillVel[k], &fillPitch[k], 1u);
+            writeStepEvent(sbuf, (uint16_t) k * 4u, 2u, 16u, fillVel[k], &fillPitches[fSel][k], 1u);
         }
         return;
     }
@@ -712,7 +717,9 @@ static void applyMusicalClockDiv(Sequencer *seq, uint8_t track, uint8_t style, b
     }
 }
 
-// Polyphonic multi-piece GM TR-909 (9W9) drum kit groove generator
+// Polyphonic multi-archetype drum kit groove generator (TR-606+DR-110, TR-909, EFM, ORG).
+// Exploits all 8 voices of Drum606 (36 BD, 38 SD, 39 CP, 41 LT, 48 HT, 42 CH, 46 OH, 49 CY)
+// with 8 distinct rhythmic styles, multi-bar phrasing, velocity accents, and 32nd-note ratchets.
 static void generateDrum909Track(Sequencer *seq, uint8_t track, uint8_t density, uint8_t spice) {
     if (seq == 0 || track >= NUMBER_OF_TIMBRES) {
         return;
@@ -727,65 +734,265 @@ static void generateDrum909Track(Sequencer *seq, uint8_t track, uint8_t density,
     StepSeqValue *buf = seq->stepGetSequence(track);
     clearTrackSteps(seq, track);
 
-    const bool fourOnFloor = (seqGenRandRange(100u) < (uint32_t) (75u - (spice / 3u)));
-    const bool useClap = (seqGenRandRange(100u) < 55u);
-    const bool useRide = (spice >= 65u && seqGenRandRange(100u) < 40u);
-    const bool hats16 = (density >= 65u);
-    const uint8_t kickAltStep = (seqGenRandRange(2u) == 0u) ? 6u : 10u;
+    const bool is606 = seq->isTimbreDrum606(track);
+    const uint8_t rideCymNote = is606 ? 49u : 51u; // 606 CY (49) vs 909 Ride (51)
+    const uint8_t midTomNote  = is606 ? 48u : 45u; // 606 uses HT(48)/LT(41); 909 adds MT(45)
+
+    // 8 distinct drum archetypes:
+    // 0=House/Techno 4x4, 1=80s Electro Break, 2=2-Step/Garage Shuffle, 3=Tribal/Acid Tom Groove,
+    // 4=DR-110 Synth-Pop/Motorik, 5=IDM/Micro-Funk Glitch, 6=Half-Time/Dub/Trap, 7=Cymbal-Drive Breakbeat
+    uint8_t arch;
+    uint32_t rArch = seqGenRandRange(100u);
+    if (spice < 25u) {
+        static const uint8_t kCalmArch[4] = { 0u, 1u, 4u, 2u };
+        arch = kCalmArch[rArch & 3u];
+    } else if (spice >= 70u) {
+        static const uint8_t kWildArch[6] = { 1u, 2u, 3u, 5u, 6u, 7u };
+        arch = kWildArch[rArch % 6u];
+    } else {
+        arch = (uint8_t) (rArch & 7u);
+    }
+
+    // Per-generation groove DNA for wide variety even within the same archetype
+    const uint8_t clapMode = (uint8_t) seqGenRandRange(4u); // 0=SD2/CP4, 1=SD+CP stack, 2=CP lead+SD ghost, 3=SD backbeat+CP syncopation
+    const uint8_t hatMode  = (uint8_t) seqGenRandRange(5u); // 0=8th+OH, 1=16th groove, 2=offbeat OH->CH choke, 3=syncopated, 4=Cymbal/Ride pulse
+    const uint8_t cymMode  = (uint8_t) seqGenRandRange(4u); // 0=downbeat crash, 1=half-bar crashes, 2=syncopated splashes, 3=retrig ride ostinato
+    const uint8_t tomRot   = (uint8_t) seqGenRandRange(8u);
+    const uint8_t eucKickRot = (uint8_t) seqGenRandRange(4u);
+
+    // Build a 16-step Euclidean kick mask for IDM/Glitch archetype
+    uint8_t idmKickMask[16];
+    {
+        uint8_t kPulses = (uint8_t) (3u + (density / 28u)); // 3..6 pulses
+        buildEuclideanMask(16u, kPulses, eucKickRot, idmKickMask);
+        idmKickMask[0] = 1u;
+    }
+    // Build a 16-step interlocking Tom clave/Euclidean mask
+    uint8_t tomMask[16];
+    {
+        uint8_t tPulses = (arch == 3u) ? (uint8_t) (4u + (density / 26u)) : (uint8_t) (2u + (spice / 36u));
+        if (tPulses > 7u) tPulses = 7u;
+        buildEuclideanMask(16u, tPulses, (uint8_t) (1u + (tomRot & 3u)), tomMask);
+        tomMask[0] = 0u; // Leave bar downbeat clean for Kick/Crash
+    }
 
     for (uint8_t st = 0u; st < steps; ++st) {
-        uint8_t s16 = st & 15u;
+        const uint8_t s16 = st & 15u;
+        const uint8_t barIdx = st >> 4;
+        const bool isOddBar = ((barIdx & 1u) != 0u);
+        const bool inTurnaround = (steps >= 16u && st >= (uint8_t) (steps - 4u));
+        const uint8_t turnIdx = inTurnaround ? (uint8_t) (st - (steps - 4u)) : 0u;
+
         uint8_t notes[5];
         uint8_t nCnt = 0u;
-        uint8_t vel = 96u;
+        uint8_t vel = 88u;
+        uint8_t ratchetNote = 0u;
 
-        // Kick (GM 36)
-        bool kick = fourOnFloor
-            ? ((s16 & 3u) == 0u)
-            : (s16 == 0u || s16 == kickAltStep || (density >= 55u && s16 == 14u));
-        if (!kick && density >= 50u && spice >= 45u && (s16 == 14u || s16 == 7u) && seqGenRandRange(100u) < 35u) {
-            kick = true;
+        auto pushNote = [&](uint8_t n, uint8_t v) {
+            for (uint8_t k = 0u; k < nCnt; ++k) {
+                if (notes[k] == n) {
+                    if (v > vel) vel = v;
+                    return;
+                }
+            }
+            if (nCnt < 5u) {
+                notes[nCnt++] = n;
+                if (nCnt == 1u || v > vel) vel = v;
+            }
+        };
+
+        // 1. KICK (36) by archetype + odd-bar / turnaround variations
+        bool kick = false;
+        uint8_t kickVel = (s16 == 0u) ? 124u : 112u;
+        switch (arch) {
+            case 0: // House / Techno 4x4
+                kick = ((s16 & 3u) == 0u) || (isOddBar && density >= 55u && s16 == 14u);
+                break;
+            case 1: // 80s Electro Break
+                kick = (s16 == 0u || s16 == 6u || s16 == 10u || (isOddBar && s16 == 14u && density >= 45u));
+                if (!isOddBar && (tomRot & 1u) != 0u && s16 == 3u) kick = true;
+                break;
+            case 2: // 2-Step / UK Garage
+                kick = (s16 == 0u || s16 == ((tomRot & 1u) ? 7u : 3u) || s16 == 10u || (isOddBar && s16 == 15u));
+                kickVel = (s16 == 0u || s16 == 10u) ? 122u : 94u;
+                break;
+            case 3: // Tribal / Acid Tom Groove
+                kick = ((tomRot & 1u) == 0u)
+                    ? ((s16 & 3u) == 0u)
+                    : (s16 == 0u || s16 == 6u || s16 == 8u || s16 == 14u);
+                break;
+            case 4: // DR-110 Synth-Pop / Motorik
+                kick = (s16 == 0u || (density >= 50u && s16 == 2u) || s16 == 8u || s16 == 10u);
+                break;
+            case 5: // IDM / Micro-Funk
+                kick = (idmKickMask[s16] != 0u);
+                if (isOddBar && s16 == 11u) kick = !kick;
+                kickVel = (s16 == 0u) ? 124u : (uint8_t) (92u + seqGenRandRange(28u));
+                break;
+            case 6: // Half-Time / Dub / Trap
+                kick = (s16 == 0u || (density >= 45u && s16 == 5u) || s16 == 11u || (isOddBar && s16 == 14u));
+                break;
+            case 7: // Cymbal-Drive Funky Breakbeat
+            default:
+                kick = (s16 == 0u || s16 == 2u || s16 == 10u || (isOddBar && density >= 60u && s16 == 7u));
+                kickVel = (s16 == 2u) ? 98u : 122u;
+                break;
         }
-        if (kick && nCnt < 5u) {
-            notes[nCnt++] = 36u;
-            vel = (s16 == 0u) ? 122u : 112u;
+        if (inTurnaround && turnIdx >= 2u && arch != 0u && seqGenRandRange(100u) < 55u) {
+            kick = false; // Leave air for end-of-phrase tom/snare fill
+        }
+        if (kick) {
+            pushNote(36u, kickVel);
         }
 
-        // Snare (GM 38) & Clap (GM 39) on backbeats
-        if (s16 == 4u || s16 == 12u) {
-            if (nCnt < 5u) notes[nCnt++] = useClap ? 39u : 38u;
-            if (density >= 70u && nCnt < 5u) notes[nCnt++] = useClap ? 38u : 39u;
-            if (vel < 114u) vel = 114u;
-        } else if (spice >= 45u && (s16 == 7u || s16 == 9u || s16 == 15u) && seqGenRandRange(100u) < (uint32_t) (density / 2u)) {
-            if (nCnt < 5u) notes[nCnt++] = 38u; // Ghost snare
-            if (nCnt == 1u) vel = 72u;
-        }
+        // 2. SNARE (38) & DR-110 HAND CLAP (39)
+        const bool isHalfTimeBackbeat = (arch == 6u);
+        const bool mainSnarePos = isHalfTimeBackbeat
+            ? (s16 == 8u)
+            : ((arch == 5u) ? (s16 == 4u || s16 == 13u) : (s16 == 4u || s16 == 12u));
 
-        // Hi-Hats (GM 42 CH, 46 OH) / Ride (GM 51)
-        if (hats16 || (s16 & 1u) == 0u) {
-            bool openHat = ((s16 & 3u) == 2u) && (density >= 35u) && (seqGenRandRange(100u) < 65u);
-            if (openHat) {
-                if (nCnt < 5u) notes[nCnt++] = 46u;
-            } else if (density >= 25u && (hats16 ? (seqGenRandRange(100u) < (uint32_t) (45u + density / 2u)) : true)) {
-                if (nCnt < 5u) notes[nCnt++] = useRide ? 51u : 42u;
+        if (mainSnarePos) {
+            uint8_t bVel = (uint8_t) (112u + seqGenRandRange(14u));
+            if (clapMode == 0u) {
+                pushNote((s16 == 4u) ? 38u : 39u, bVel);
+                if (isOddBar && s16 == 12u && density >= 50u) pushNote(38u, bVel);
+            } else if (clapMode == 1u) {
+                pushNote(38u, bVel);
+                if (s16 >= 8u || density >= 55u) pushNote(39u, bVel);
+            } else if (clapMode == 2u) {
+                pushNote(39u, bVel);
+                if (density >= 70u && s16 == 12u) pushNote(38u, 108u);
+            } else {
+                pushNote(38u, bVel);
+            }
+        } else {
+            // Signature DR-110 / Electro syncopated Claps (39)
+            bool syncClap = false;
+            if (arch == 4u && ((s16 == 14u && !inTurnaround) || (isOddBar && s16 == 6u))) {
+                syncClap = true; // Classic DR-110 double-clap on 4 & 4+
+            } else if ((clapMode == 3u || arch == 1u) && (s16 == 3u || s16 == 11u || s16 == 15u)
+                       && seqGenRandRange(100u) < (uint32_t) (22u + spice / 3u)) {
+                syncClap = true;
+            }
+            if (syncClap) {
+                pushNote(39u, (uint8_t) (92u + seqGenRandRange(26u)));
+                if (spice >= 65u && s16 == 15u && seqGenRandRange(100u) < 40u) {
+                    ratchetNote = 39u;
+                }
+            }
+
+            // Ghost Snares (38) — especially rich on Breakbeat, 2-Step, IDM
+            const bool ghostCand = (s16 == 7u || s16 == 9u || s16 == 15u || (arch == 5u && s16 == 2u));
+            uint32_t ghostProb = (arch == 7u || arch == 2u) ? (uint32_t) (42u + density / 3u) : (uint32_t) (spice / 2u);
+            if (ghostCand && density >= 30u && seqGenRandRange(100u) < ghostProb) {
+                pushNote(38u, (uint8_t) (48u + seqGenRandRange(24u)));
+                if (arch == 5u && spice >= 55u && seqGenRandRange(100u) < 35u) {
+                    ratchetNote = 38u;
+                }
             }
         }
 
-        // Rimshot (GM 37) syncopation & end-of-phrase Tom fills (GM 41/45/48)
-        if (spice >= 40u && (s16 == 3u || s16 == 11u) && seqGenRandRange(100u) < (uint32_t) (spice / 2u)) {
-            if (nCnt < 5u) notes[nCnt++] = 37u;
+        // 3. TOMS: High Tom (48) & Low Tom (41) (+ Mid Tom 45 on 909)
+        // Active both as syncopated groove elements AND end-of-phrase turnarounds!
+        if (inTurnaround && (density >= 40u || spice >= 35u)) {
+            if (turnIdx == 1u && seqGenRandRange(100u) < 65u) {
+                pushNote(48u, 106u); // High Tom lead-in
+            } else if (turnIdx == 2u && seqGenRandRange(100u) < 75u) {
+                pushNote(midTomNote, 112u);
+                if (spice >= 60u && seqGenRandRange(100u) < 35u) ratchetNote = 48u;
+            } else if (turnIdx == 3u && seqGenRandRange(100u) < 80u) {
+                pushNote(41u, 118u); // Low Tom resolution
+            }
+        } else if (tomMask[s16] != 0u && !mainSnarePos) {
+            uint32_t tomProb = (arch == 3u)
+                ? (uint32_t) (62u + density / 3u)
+                : (uint32_t) (16u + (spice * 2u) / 5u);
+            if (seqGenRandRange(100u) < tomProb) {
+                // Alternate High Tom (48) on earlier/upbeat positions & Low Tom (41) on answers
+                bool useHighTom = (((s16 + tomRot) & 2u) == 0u);
+                uint8_t tNote = useHighTom ? 48u : 41u;
+                if (!is606 && !useHighTom && (s16 & 1u) != 0u) tNote = 45u;
+                uint8_t tVel = (uint8_t) (78u + seqGenRandRange(38u));
+                pushNote(tNote, tVel);
+            }
         }
-        if (steps >= 16u && st >= (uint8_t) (steps - 3u) && spice >= 50u && seqGenRandRange(100u) < 60u) {
-            static const uint8_t toms[3] = { 48u, 45u, 41u };
-            if (nCnt < 5u) notes[nCnt++] = toms[st - (steps - 3u)];
+
+        // Non-606 Rimshot (37) spice (skipped on 606 where note 37 is unused)
+        if (!is606 && spice >= 40u && (s16 == 3u || s16 == 11u) && seqGenRandRange(100u) < (uint32_t) (spice / 3u)) {
+            pushNote(37u, 88u);
         }
-        // Crash (GM 49) on bar 1 downbeat when spice is high
-        if (st == 0u && spice >= 60u && nCnt < 5u) {
-            notes[nCnt++] = 49u;
+
+        // 4. HI-HATS (42 CH, 46 OH) & DR-110 CYMBAL (49 CY / 51 Ride)
+        const bool rideArchetype = (arch == 7u || hatMode == 4u || cymMode == 3u);
+        if (rideArchetype && density >= 30u) {
+            // Active Cymbal / Ride pattern (showcases DR-110 Cymbal HF retrigger surge!)
+            bool cymHit = (cymMode == 3u)
+                ? (s16 == 0u || s16 == 3u || s16 == 6u || s16 == 8u || s16 == 11u || s16 == 14u)
+                : ((s16 & 1u) == 0u);
+            if (cymHit && seqGenRandRange(100u) < (uint32_t) (58u + density / 3u)) {
+                uint8_t cVel = ((s16 & 3u) == 0u) ? 112u : (uint8_t) (74u + seqGenRandRange(28u));
+                pushNote(rideCymNote, cVel);
+            } else if ((s16 & 1u) != 0u && density >= 55u && seqGenRandRange(100u) < 50u) {
+                pushNote(42u, (uint8_t) (54u + seqGenRandRange(24u))); // Chick CH under Cymbal
+            }
+            if (s16 == 14u && spice >= 40u && seqGenRandRange(100u) < 50u) {
+                pushNote(46u, 96u); // Open hat lift at bar end
+            }
+        } else {
+            // Hi-Hat groove modes with authentic OH -> CH choke interplay
+            if (hatMode == 2u || arch == 0u) {
+                // Classic offbeat Open Hat (2, 6, 10, 14) choked by Closed Hat
+                if ((s16 & 3u) == 2u && density >= 25u) {
+                    pushNote(46u, (uint8_t) (96u + seqGenRandRange(22u)));
+                } else if (density >= 35u && ((s16 & 1u) == 0u || (density >= 60u && seqGenRandRange(100u) < (uint32_t) density))) {
+                    uint8_t hVel = ((s16 & 3u) == 3u) ? 92u : (uint8_t) (56u + seqGenRandRange(28u));
+                    pushNote(42u, hVel);
+                }
+            } else if (hatMode == 1u || arch == 1u || arch == 6u) {
+                // Driving 16th-note CH with accented dynamics + occasional 32nd Trap/Electro rolls + OH lift
+                if (s16 == 14u && density >= 35u && (isOddBar || seqGenRandRange(100u) < 60u)) {
+                    pushNote(46u, 104u);
+                } else if (density >= 25u && seqGenRandRange(100u) < (uint32_t) (42u + (density * 3u) / 5u)) {
+                    uint8_t hVel = ((s16 & 3u) == 0u) ? 104u : (((s16 & 1u) == 0u) ? 84u : (uint8_t) (50u + seqGenRandRange(24u)));
+                    pushNote(42u, hVel);
+                    if ((arch == 6u || arch == 5u) && spice >= 40u && (s16 == 7u || s16 == 13u || s16 == 15u)
+                        && ratchetNote == 0u && seqGenRandRange(100u) < (uint32_t) (25u + spice / 2u)) {
+                        ratchetNote = 42u;
+                    }
+                }
+            } else {
+                // Broken / syncopated 8th + 16th CH/OH shuffle
+                if ((s16 == 2u || s16 == 10u || (isOddBar && s16 == 14u)) && density >= 35u && seqGenRandRange(100u) < 55u) {
+                    pushNote(46u, (uint8_t) (88u + seqGenRandRange(24u)));
+                } else if (((s16 & 1u) == 0u || (s16 == 5u || s16 == 13u)) && density >= 20u
+                           && seqGenRandRange(100u) < (uint32_t) (48u + density / 2u)) {
+                    pushNote(42u, (uint8_t) (58u + seqGenRandRange(42u)));
+                }
+            }
+        }
+
+        // 5. CYMBAL CRASH / ACCENTS (49) — exploited across normal grooves too, not just spice >= 60!
+        if (!rideArchetype) {
+            bool crash = false;
+            if (st == 0u && (density >= 35u || spice >= 25u) && seqGenRandRange(100u) < 72u) {
+                crash = true; // Bar-1 downbeat crash
+            } else if (cymMode == 1u && s16 == 0u && barIdx > 0u && (barIdx & 1u) == 0u && density >= 50u) {
+                crash = true; // Bar-3 crash
+            } else if (cymMode == 2u && ((isOddBar && s16 == 12u) || (inTurnaround && turnIdx == 0u)) && spice >= 35u) {
+                crash = true; // Syncopated DR-110 cymbal accent / retrigger!
+            }
+            if (crash) {
+                pushNote(49u, (st == 0u) ? 116u : 98u);
+            }
         }
 
         if (nCnt > 0u) {
             writeStepEvent(buf, (uint16_t) st * 4u, 2u, limitSub, vel, notes, nCnt);
+            // Optional 32nd-note micro-ratchet/flam on sub+2 for living IDM/Electro/Trap detail
+            if (ratchetNote != 0u && ((uint16_t) st * 4u + 2u) < limitSub) {
+                uint8_t rVel = (vel > 18u) ? (uint8_t) (vel - 14u) : vel;
+                writeStepEvent(buf, (uint16_t) st * 4u + 2u, 2u, limitSub, rVel, &ratchetNote, 1u);
+            }
         }
     }
 
@@ -1137,7 +1344,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
             effDens = (uint8_t) ((density < 60u) ? 70u : density);
             break;
         case SEQ_GEN_STYLE_PERC:
-            minPitch = 48u; maxPitch = 60u;
+            minPitch = 36u; maxPitch = 76u;
             break;
         default:
             break;
@@ -1419,10 +1626,35 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
             }
             case SEQ_GEN_STYLE_PERC: {
                 seq->setTrackHarmFollow(track, false);
-                notes[0] = (uint8_t) (48u + ((s & 3u) == 0u ? 0u : (seqGenRandRange(3u) * 2u)));
-                vel = ((s & 3u) == 0u) ? (uint8_t) (112u + seqGenRandRange(15u)) : (uint8_t) (38u + seqGenRandRange(56u));
-                gateSub = 2u;
-                if (spice >= 50u && inTurnaround && seqGenRandRange(100u) < 40u) {
+                // Multi-register FM/Synth percussion palettes (low body, mid wood/snare, high metallic tick)
+                static const uint8_t kPercPalettes[4][5] = {
+                    { 36u, 43u, 48u, 60u, 67u }, // Kick/Tom + Wood + Bell tick
+                    { 38u, 45u, 52u, 64u, 74u }, // Electro Zap + Metallic Clicks
+                    { 41u, 48u, 53u, 58u, 65u }, // Tribal Tuned Conga/Bongo
+                    { 36u, 39u, 42u, 46u, 49u }  // GM/606 Drum-mapped pitches
+                };
+                uint8_t palIdx = (uint8_t) ((serialRow[0] + track) & 3u);
+                uint8_t s16 = s & 15u;
+                uint8_t tier;
+                if (s16 == 0u || (s16 == 8u && (serialRow[1] & 1u) == 0u)) {
+                    tier = 0u; // Low anchor
+                    vel = (uint8_t) (114u + seqGenRandRange(13u));
+                    gateSub = 2u;
+                } else if (s16 == 4u || s16 == 12u) {
+                    tier = (uint8_t) (1u + (seqGenRandRange(2u))); // Mid backbeat
+                    vel = (uint8_t) (102u + seqGenRandRange(22u));
+                    gateSub = 2u;
+                } else if ((s16 & 1u) != 0u) {
+                    tier = (uint8_t) (3u + seqGenRandRange(2u)); // High 16th tick/shaker
+                    vel = (uint8_t) (40u + seqGenRandRange(48u));
+                    gateSub = 1u;
+                } else {
+                    tier = (uint8_t) (1u + seqGenRandRange(4u)); // Offbeat tom/metal syncopation
+                    vel = (uint8_t) (68u + seqGenRandRange(46u));
+                    gateSub = (freeAfter >= 1u && seqGenRandRange(3u) == 0u) ? 3u : 2u;
+                }
+                notes[0] = kPercPalettes[palIdx][tier];
+                if (spice >= 40u && (inTurnaround || (s16 & 3u) == 3u) && seqGenRandRange(100u) < (uint32_t) (22u + spice / 3u)) {
                     doRatchet = true;
                 }
                 break;
@@ -1640,22 +1872,25 @@ static void mutateMotifTrack(StepSeqValue *buf, uint8_t steps, uint16_t limitSub
     }
 }
 
-// Simplifies / removes 32nd-note ratchets (and orphan sub+2 hits) when Spice is lowered
+// Simplifies / removes 32nd-note ratchets (and orphan sub+1/2/3 hits) when Spice is lowered
 static void pruneRatchetsInTrack(StepSeqValue *buf, uint8_t steps, uint16_t limitSub, uint8_t spice) {
     if (buf == 0 || spice >= 50u) return;
     for (uint8_t s = 0u; s < steps; ++s) {
         uint16_t idx = (uint16_t) s * 4u;
-        if (idx + 2u >= limitSub) break;
-        StepSeqValue &sub0 = buf[idx];
-        StepSeqValue &sub2 = buf[idx + 2u];
-        if (sub2.values[2] == 0u || sub2.values[3] >= SEQ_STEP_SUB_BASE) continue;
-        // Distinct event starting at sub+2 inside this 16th-note cell -> ratchet or orphan 32nd hit
-        if (sub0.values[2] == 0u || sub2.unique != sub0.unique) {
-            bool isOrphan = (sub0.values[2] == 0u);
-            if (isOrphan || spice < 30u || seqGenRandRange(100u) < 60u) {
-                uint16_t rUid = sub2.unique;
-                for (uint16_t k = idx + 2u; k < idx + 4u && k < limitSub && buf[k].unique == rUid; ++k) {
-                    buf[k].full = 0u;
+        if (idx >= limitSub) break;
+        const StepSeqValue &sub0 = buf[idx];
+        const bool sub0HasEvent = (sub0.values[2] != 0u);
+        for (uint16_t sub = 1u; sub < 4u && (idx + sub) < limitSub; ++sub) {
+            StepSeqValue &cell = buf[idx + sub];
+            if (cell.values[2] == 0u || cell.values[3] >= SEQ_STEP_SUB_BASE) continue;
+            // Distinct event starting inside this 16th-note cell -> ratchet / micro-hit
+            if (!sub0HasEvent || cell.unique != sub0.unique) {
+                bool isOrphan = !sub0HasEvent;
+                if (isOrphan || spice < 30u || seqGenRandRange(100u) < 60u) {
+                    uint16_t rUid = cell.unique;
+                    for (uint16_t k = idx + sub; k < idx + 4u && k < limitSub && buf[k].unique == rUid; ++k) {
+                        buf[k].full = 0u;
+                    }
                 }
             }
         }
@@ -1854,6 +2089,11 @@ static void mutateSingleTrack(Sequencer *seq, uint8_t track, uint8_t mutPct, uin
         mutateMotifTrack(buf, steps, limitSub, mutPct, spice, rhythmOnly);
         refreshTrackStepActivated(seq, track);
         return;
+    }
+
+    // Always prune ratchets across all non-motif families when Spice is lowered
+    if (prof.family != SEQ_TRK_FAM_MOTIF) {
+        pruneRatchetsInTrack(buf, steps, limitSub, spice);
     }
 
     // Collect active 16th-note step starts
@@ -2230,7 +2470,7 @@ bool seqGenChangeParam(Sequencer *seq, int encoder, int ticks) {
             if (next > 100) next = 100;
             if (next == (int) seqGen.spice) return false;
             seqGen.spice = (uint8_t) next;
-            // Immediately simplify ratchets on target track(s) when dialing Spice down below 50
+            // Immediately simplify ratchets on target track(s) AND saved anchors when dialing Spice down below 50
             if (seq != 0 && delta < 0 && seqGen.spice < 50u) {
                 uint8_t startT = (seqGen.target < NUMBER_OF_TIMBRES) ? seqGen.target : 0u;
                 uint8_t endT = (seqGen.target < NUMBER_OF_TIMBRES) ? (uint8_t) (seqGen.target + 1u) : NUMBER_OF_TIMBRES;
@@ -2239,6 +2479,9 @@ bool seqGenChangeParam(Sequencer *seq, int encoder, int ticks) {
                     uint16_t lim = (uint16_t) st * 4u;
                     if (lim > 256u) lim = 256u;
                     pruneRatchetsInTrack(seq->stepGetSequence(t), st, lim, seqGen.spice);
+                    if ((seqGen.anchorValidMask & (1u << t)) != 0u) {
+                        pruneRatchetsInTrack(seqGen.anchorSteps[t], st, lim, seqGen.spice);
+                    }
                 }
             }
             return true;
@@ -2771,6 +3014,12 @@ bool seqGenEvolveTrack(Sequencer *seq, uint8_t track, uint8_t mode, uint8_t mutP
     if (mode >= SEQ_EVO_ORBIT_1B) {
         // Orbit mode: restore anchor before applying fresh micro-mutation
         if ((seqGen.anchorValidMask & (1u << track)) != 0u) {
+            uint8_t st = seq->getNoteSteps(track);
+            uint16_t lim = (uint16_t) st * 4u;
+            if (lim > 256u) lim = 256u;
+            if (seqGen.spice < 50u) {
+                pruneRatchetsInTrack(seqGen.anchorSteps[track], st, lim, seqGen.spice);
+            }
             memcpy(seq->stepGetSequence(track), seqGen.anchorSteps[track], sizeof(StepSeqValue) * 256u);
         } else if (trackHasNotes(seq, track)) {
             saveAnchorTrack(seq, track);
