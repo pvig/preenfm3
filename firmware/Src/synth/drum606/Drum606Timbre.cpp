@@ -7,6 +7,7 @@
 #include <math.h>
 #include <string.h>
 #include "Common.h"
+#include "DrumBusDrive.h"
 
 static constexpr int   kMaxDrum606Kits = 2;
 static constexpr float kSr             = (float) PREENFM_FREQUENCY;
@@ -99,10 +100,8 @@ struct D606KitSlot {
     D606Svf hatFlt;
     D606Svf cymBp1;
     D606Svf cymBp2;
-    // Analog Drum Bus Drive states (~110 Hz bass-preserving split + DC block + ~11 kHz air smooth)
-    float busLowL, busLowR;
-    float busLpL, busLpR;
-    float busDcL, busDcR;
+    // Shared bass-preserving analog Drum Bus Drive state
+    DrumBusDriveState busDrive;
     // Shared 18-stage CD4006 1-bit LFSR state (feeds BD click, SD, CP, CH, OH, CY)
     uint32_t rng;
     int8_t   ownerTimbre;
@@ -732,35 +731,7 @@ uint8_t drum606RenderBlock(int timbre, float *outStereo, float volumeGain) {
         }
 
         if (hasDrive) {
-            // Bass-preserving analog Drum Bus Drive:
-            // Split ~110 Hz so kick sub stays tight without crushing hats/cymbals
-            slot.busLowL += 0.0143f * (mixL - slot.busLowL);
-            slot.busLowR += 0.0143f * (mixR - slot.busLowR);
-            float hiL = mixL - slot.busLowL;
-            float hiR = mixR - slot.busLowR;
-
-            // Gentle glue on sub (<110 Hz)
-            float loL = softClip(slot.busLowL * lowGlue);
-            float loR = softClip(slot.busLowR * lowGlue);
-
-            // Asymmetric console/tape saturation on >110 Hz (even+odd warmth) + DC block
-            float dL = hiL * driveAmt;
-            float dR = hiR * driveAmt;
-            float satL = softClip(dL + 0.11f * dL * dL) * invDrive;
-            float satR = softClip(dR + 0.11f * dR * dR) * invDrive;
-            slot.busDcL += 0.0033f * (satL - slot.busDcL);
-            slot.busDcR += 0.0033f * (satR - slot.busDcR);
-            satL -= slot.busDcL;
-            satR -= slot.busDcR;
-
-            float outL = loL + satL;
-            float outR = loR + satR;
-
-            // Subtle ~11 kHz post-drive smoothing keeps clipped cymbals silky
-            slot.busLpL += 0.59f * (outL - slot.busLpL);
-            slot.busLpR += 0.59f * (outR - slot.busLpR);
-            mixL = outL + lpBlend * (slot.busLpL - outL);
-            mixR = outR + lpBlend * (slot.busLpR - outR);
+            slot.busDrive.processStereo(mixL, mixR, driveAmt, lowGlue, invDrive, lpBlend, true);
         }
 
         *out++ = mixL * gain;

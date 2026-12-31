@@ -9,6 +9,7 @@
  */
 #include "OrgTimbre.h"
 #include "Common.h"
+#include "DrumBusDrive.h"
 #include <math.h>
 #include <string.h>
 
@@ -202,6 +203,7 @@ struct OrgKitSlot {
     float    smModWheel,  smPitchBend,  smCcRate,  smCcHuman,  smCcTune,  smCcDamp;
 
     float    svfIc1L, svfIc2L, svfIc1R, svfIc2R;
+    DrumBusDriveState busDrive;
     float    prevOutL;
     float    prevOutR;
 
@@ -775,6 +777,7 @@ uint8_t orgRenderBlock(int timbre, float *outStereo, float volumeGain) {
     orgPrepareBlock(k, orgParams[timbre], volumeGain, plan);
 
     if (plan.activeMask == 0) {
+        k.busDrive.reset();
         k.prevOutL = 0.0f;
         k.prevOutR = 0.0f;
         memset(outStereo, 0, sizeof(float) * kBlockSize * 2);
@@ -1160,6 +1163,9 @@ uint8_t orgRenderBlock(int timbre, float *outStereo, float volumeGain) {
 
     const float drvGain  = plan.driveGain;
     const float drvMix   = plan.driveMix;
+    const float lowGlue  = 1.0f + drvMix * 0.35f;
+    const float invDrive = 1.0f / (0.68f + 0.32f * drvGain);
+    const float lpBlend  = drvMix * 0.55f;
     const float mGain    = plan.masterGain;
     const bool  hasDrive = (drvMix > 0.01f);
     const uint8_t fltMode = plan.fltMode;
@@ -1175,8 +1181,9 @@ uint8_t orgRenderBlock(int timbre, float *outStereo, float volumeGain) {
         float r = accR[n];
 
         if (hasDrive) {
-            float dl = softClip(l * drvGain);
-            float dr = softClip(r * drvGain);
+            float dl = l;
+            float dr = r;
+            k.busDrive.processStereo(dl, dr, drvGain, lowGlue, invDrive, lpBlend, false);
             l = l * (1.0f - drvMix) + dl * drvMix;
             r = r * (1.0f - drvMix) + dr * drvMix;
         }

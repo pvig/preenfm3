@@ -4,6 +4,7 @@
  */
 #include "EfmTimbre.h"
 #include "Common.h"
+#include "DrumBusDrive.h"
 #include <math.h>
 #include <string.h>
 
@@ -224,6 +225,7 @@ struct EfmKitSlot {
     // Global 12 dB SVF filter, decimator, 4-osc metallic cluster & 2x upsampler state
     float    svfIc1L, svfIc2L, svfIc1R, svfIc2R;
     float    holdL, holdR;
+    DrumBusDriveState busDrive;
     float    prevOutL, prevOutR;
     float    prevPreL, prevPreR;
     float    decimPhase;
@@ -906,6 +908,7 @@ uint8_t efmRenderBlock(int timbre, float *outStereo, float volumeGain) {
     efmPrepareBlock(k, efmParams[timbre], volumeGain, plan);
 
     if (plan.activeMask == 0) {
+        k.busDrive.reset();
         k.prevOutL = 0.0f;
         k.prevOutR = 0.0f;
         memset(outStereo, 0, sizeof(float) * kBlockSize * 2);
@@ -1153,7 +1156,7 @@ uint8_t efmRenderBlock(int timbre, float *outStereo, float volumeGain) {
             r = (fltMode == 1) ? v2R : (r - svfK * v1R - v2R);
         }
 
-        // Re-inject protected sub-kick anchor cleanly before master soft-clipper
+        // Re-inject protected sub-kick anchor cleanly before shared Drum Bus Drive
         l += bdSubL[n];
         r += bdSubR[n];
 
@@ -1162,6 +1165,14 @@ uint8_t efmRenderBlock(int timbre, float *outStereo, float volumeGain) {
         float preR = r + (r - prevPreR) * 0.22f;
         prevPreL = l;
         prevPreR = r;
+
+        // Subtle bass-preserving analog Drum Bus glue scaled by Fold intensity
+        if (plan.foldNorm > 0.01f) {
+            float dAmt = 1.0f + plan.foldNorm * 2.2f;
+            float loGl = 1.0f + plan.foldNorm * 0.30f;
+            float invD = 1.0f / (0.72f + 0.28f * dAmt);
+            k.busDrive.processStereo(preL, preR, dAmt, loGl, invD, plan.foldNorm * 0.50f, false);
+        }
 
         float curL = softClip(preL * masterGain);
         float curR = softClip(preR * masterGain);
