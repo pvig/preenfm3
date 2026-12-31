@@ -97,7 +97,7 @@ const struct Pfm3MixerButtonState outButtonState = {
 };
 
 
-const char* engineDisplay[] = { "FM", "909", "101", "FMi", "606", "EFM", "Org", "SYR" };
+const char* engineDisplay[] = { "FM", "909", "101", "FMi", "606", "EFM", "Org", "SYR", "303" };
 
 const struct Pfm3MixerButtonState engineButtonState = {
       "Synth Engine", MIXER_VALUE_ENGINE,

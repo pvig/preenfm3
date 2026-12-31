@@ -29,6 +29,7 @@
 #include "EfmTimbre.h"
 #include "OrgTimbre.h"
 #include "SyrinxTimbre.h"
+#include "Tb303Timbre.h"
 #include "Menu.h"
 #include "Sequencer.h"
 #include "MidiDecoder.h"
@@ -220,6 +221,9 @@ void Synth::ccFromSequencer(uint8_t timbre, uint8_t cc, uint8_t value) {
         if (eng == TIMBRE_ENGINE_FMINI && fminiHandleMidiCC(timbre, cc, value)) {
             return;
         }
+        if (eng == TIMBRE_ENGINE_TB303 && tb303HandleMidiCC(timbre, cc, value)) {
+            return;
+        }
     }
     midiDecoder.applyCCFromSequencer(timbre, cc, value);
 }
@@ -247,8 +251,9 @@ bool Synth::isTimbreDrum909(uint8_t timbre) const {
 }
 
 bool Synth::isTimbreTb303(uint8_t timbre) const {
-    return (timbre < NUMBER_OF_TIMBRES && synthState_ != 0
-            && synthState_->mixerState.instrumentState_[timbre].engineType == TIMBRE_ENGINE_303);
+    if (timbre >= NUMBER_OF_TIMBRES || synthState_ == 0) return false;
+    uint8_t eng = synthState_->mixerState.instrumentState_[timbre].engineType;
+    return (eng == TIMBRE_ENGINE_303 || eng == TIMBRE_ENGINE_TB303);
 }
 
 bool Synth::isTimbreDrum606(uint8_t timbre) const {
@@ -511,7 +516,7 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
         // timbres_[t].cleanNextBlock();
         if (likely(this->synthState_->mixerState.instrumentState_[t].numberOfVoices > 0)) {
             uint8_t eng = this->synthState_->mixerState.instrumentState_[t].engineType;
-            if (eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303 || eng == TIMBRE_ENGINE_FMINI || eng == TIMBRE_ENGINE_606 || eng == TIMBRE_ENGINE_EFM || eng == TIMBRE_ENGINE_ORG || eng == TIMBRE_ENGINE_SYRINX) {
+            if (eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303 || eng == TIMBRE_ENGINE_FMINI || eng == TIMBRE_ENGINE_606 || eng == TIMBRE_ENGINE_EFM || eng == TIMBRE_ENGINE_ORG || eng == TIMBRE_ENGINE_SYRINX || eng == TIMBRE_ENGINE_TB303) {
                 timbres_[t].updateArpegiatorInternalClock();
                 continue;
             }
@@ -612,6 +617,10 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
             hasAudio = (act > 0u);
         } else if (eng == TIMBRE_ENGINE_SYRINX) {
             uint8_t act = timbres_[timbre].renderSyrinxBlock(volGain);
+            numberOfPlayingVoices_ += act;
+            hasAudio = (act > 0u);
+        } else if (eng == TIMBRE_ENGINE_TB303) {
+            uint8_t act = timbres_[timbre].renderTb303Block(volGain);
             numberOfPlayingVoices_ += act;
             hasAudio = (act > 0u);
         } else {
@@ -867,6 +876,8 @@ void Synth::afterNewMixerLoad() {
             orgReset(timbre);
         } else if (eng == TIMBRE_ENGINE_SYRINX) {
             syrinxReset(timbre);
+        } else if (eng == TIMBRE_ENGINE_TB303) {
+            tb303Reset(timbre);
         }
     }
 
@@ -1052,6 +1063,7 @@ void Synth::newMixerValue(uint8_t valueType, uint8_t timbre, float oldValue, flo
         case MIXER_VALUE_ENGINE:
             allNoteOffQuick(timbre);
             sh101AllNotesOff(timbre);
+            tb303AllNotesOff(timbre);
     fminiAllNotesOff(timbre);
             if ((int) newValue == TIMBRE_ENGINE_909) {
                 drum909Reset(timbre);
@@ -1067,6 +1079,8 @@ void Synth::newMixerValue(uint8_t valueType, uint8_t timbre, float oldValue, flo
                 orgReset(timbre);
             } else if ((int) newValue == TIMBRE_ENGINE_SYRINX) {
                 syrinxReset(timbre);
+            } else if ((int) newValue == TIMBRE_ENGINE_TB303) {
+                tb303Reset(timbre);
             }
             break;
         case MIXER_VALUE_NUMBER_OF_VOICES:

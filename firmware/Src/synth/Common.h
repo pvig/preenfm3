@@ -1307,7 +1307,8 @@ enum TimbreEngineType {
     TIMBRE_ENGINE_EFM = 5,
     TIMBRE_ENGINE_ORG = 6,
     TIMBRE_ENGINE_SYRINX = 7,
-    TIMBRE_ENGINE_COUNT = 8
+    TIMBRE_ENGINE_TB303 = 8,
+    TIMBRE_ENGINE_COUNT = 9
 };
 
 enum SeqValueType {

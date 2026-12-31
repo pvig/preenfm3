@@ -27,6 +27,7 @@
 #include "EfmTimbre.h"
 #include "OrgTimbre.h"
 #include "SyrinxTimbre.h"
+#include "Tb303Timbre.h"
 
 #define INV127 .00787401574803149606f
 #define INV16 .0625
@@ -361,7 +362,7 @@ void Timbre::initVoicePointer(int n, Voice *voice) {
 
 void Timbre::noteOn(char note, char velocity) {
     uint8_t eng = mixerState_->instrumentState_[timbreNumber_].engineType;
-    if (unlikely(eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303 || eng == TIMBRE_ENGINE_FMINI || eng == TIMBRE_ENGINE_606 || eng == TIMBRE_ENGINE_EFM || eng == TIMBRE_ENGINE_ORG || eng == TIMBRE_ENGINE_SYRINX)) {
+    if (unlikely(eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303 || eng == TIMBRE_ENGINE_FMINI || eng == TIMBRE_ENGINE_606 || eng == TIMBRE_ENGINE_EFM || eng == TIMBRE_ENGINE_ORG || eng == TIMBRE_ENGINE_SYRINX || eng == TIMBRE_ENGINE_TB303)) {
         if (params_.engineArp1.clock) {
             arpeggiatorNoteOn(note, velocity);
         } else {
@@ -386,7 +387,7 @@ void Timbre::noteOn(char note, char velocity) {
 
 void Timbre::noteOff(char note) {
     uint8_t eng = mixerState_->instrumentState_[timbreNumber_].engineType;
-    if (unlikely(eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303 || eng == TIMBRE_ENGINE_FMINI || eng == TIMBRE_ENGINE_606 || eng == TIMBRE_ENGINE_EFM || eng == TIMBRE_ENGINE_ORG || eng == TIMBRE_ENGINE_SYRINX)) {
+    if (unlikely(eng == TIMBRE_ENGINE_909 || eng == TIMBRE_ENGINE_303 || eng == TIMBRE_ENGINE_FMINI || eng == TIMBRE_ENGINE_606 || eng == TIMBRE_ENGINE_EFM || eng == TIMBRE_ENGINE_ORG || eng == TIMBRE_ENGINE_SYRINX || eng == TIMBRE_ENGINE_TB303)) {
         if (params_.engineArp1.clock) {
             arpeggiatorNoteOff(note);
         } else {
@@ -506,6 +507,18 @@ void Timbre::preenNoteOn(char note, char velocity, bool restored) {
         }
         return;
     }
+    if (unlikely(eng == TIMBRE_ENGINE_TB303)) {
+        if (numberOfVoices_ > 0) {
+            uint8_t n7 = (uint8_t) (note & 0x7f);
+            float f = mixerState_->instrumentState_[timbreNumber_].scaleFrequencies[n7];
+            if (f > 0.0f) {
+                tb303NoteOnFreq(timbreNumber_, n7, (uint8_t) velocity, f);
+            } else {
+                tb303NoteOn(timbreNumber_, n7, (uint8_t) velocity);
+            }
+        }
+        return;
+    }
     // NumberOfVoice = 0 or no mapping in scala frequencies
     if (unlikely(numberOfVoices_ == 0 || mixerState_->instrumentState_[timbreNumber_].scaleFrequencies[(int) note] == 0.0f)) {
         return;
@@ -621,6 +634,10 @@ void Timbre::preenNoteOff(char note, bool restoreNotes) {
     }
     if (unlikely(eng == TIMBRE_ENGINE_SYRINX)) {
         syrinxNoteOff(timbreNumber_, (uint8_t) (note & 0x7f));
+        return;
+    }
+    if (unlikely(eng == TIMBRE_ENGINE_TB303)) {
+        tb303NoteOff(timbreNumber_, (uint8_t) (note & 0x7f));
         return;
     }
     if (unlikely(numberOfVoices_ == 0)) {
@@ -1043,6 +1060,18 @@ uint8_t Timbre::renderSyrinxBlock(float volumeGain) {
         return active;
     }
     return syrinxRenderBlock(timbreNumber_, sampleBlock_, volumeGain);
+}
+
+uint8_t Timbre::renderTb303Block(float volumeGain) {
+    if (params_.effect1.type != FILTER_OFF && numberOfVoices_ > 0 && voiceNumber_[0] >= 0) {
+        Voice *v0 = voices_[voiceNumber_[0]];
+        float *vBuf = v0->getSampleBlock();
+        uint8_t active = tb303RenderBlock(timbreNumber_, vBuf, volumeGain);
+        v0->fxAfterBlock();
+        memcpy(sampleBlock_, vBuf, sizeof(float) * BLOCK_SIZE * 2);
+        return active;
+    }
+    return tb303RenderBlock(timbreNumber_, sampleBlock_, volumeGain);
 }
 
 bool Timbre::hasRenderedAudio() const {

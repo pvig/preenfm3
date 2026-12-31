@@ -65,6 +65,7 @@ public:
     uint8_t renderEfmBlock(float volumeGain);
     uint8_t renderOrgBlock(float volumeGain);
     uint8_t renderSyrinxBlock(float volumeGain);
+    uint8_t renderTb303Block(float volumeGain);
     void gateFx();
     void afterNewParamsLoad();
     void setNewValue(int index, struct ParameterDisplay *param, float newValue);

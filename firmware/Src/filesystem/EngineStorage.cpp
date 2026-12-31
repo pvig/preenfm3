@@ -17,6 +17,7 @@
 #include "EfmTimbre.h"
 #include "OrgTimbre.h"
 #include "SyrinxTimbre.h"
+#include "Tb303Timbre.h"
 
 // Matches the leading fields of preenfm3 V2 TimbreSharedParams so V2 .bnk files
 // (such as FMINI.BNK) load cleanly on preenfm3-Evo and vice versa.
@@ -266,6 +267,7 @@ int engineStorageNameOffset(uint32_t magic) {
     case EFM2_LEGACY_MAGIC:    return (int) sizeof(EfmParams);
     case ORG_PRESET_MAGIC:     return (int) sizeof(OrgParams);
     case SYRINX_PRESET_MAGIC:  return (int) sizeof(SyrinxParams);
+    case TB303_PRESET_MAGIC:   return (int) sizeof(Tb303Params);
     default:                   return -1;
     }
 }
@@ -280,6 +282,7 @@ uint8_t engineStorageMagicToEngine(uint32_t magic) {
     case EFM2_LEGACY_MAGIC:    return TIMBRE_ENGINE_EFM;
     case ORG_PRESET_MAGIC:     return TIMBRE_ENGINE_ORG;
     case SYRINX_PRESET_MAGIC:  return TIMBRE_ENGINE_SYRINX;
+    case TB303_PRESET_MAGIC:   return TIMBRE_ENGINE_TB303;
     default:                   return TIMBRE_ENGINE_FM;
     }
 }
@@ -333,6 +336,11 @@ bool engineStoragePackSlot(uint8_t engineType, int timbre, const struct OneSynth
         paramSize = sizeof(SyrinxParams);
         magic = SYRINX_PRESET_MAGIC;
         syrinxCopyParamsOut(timbre, slot1024);
+        break;
+    case TIMBRE_ENGINE_TB303:
+        paramSize = sizeof(Tb303Params);
+        magic = TB303_PRESET_MAGIC;
+        tb303CopyParamsOut(timbre, slot1024);
         break;
     default:
         return false;
@@ -439,6 +447,27 @@ bool engineStorageUnpackSlot(const char *slot1024, int timbre, struct OneSynthPa
         paramSize = sizeof(SyrinxParams);
         syrinxCopyParamsIn(timbre, slot1024);
         break;
+    case TIMBRE_ENGINE_TB303: {
+        const uint8_t *s = (const uint8_t *) slot1024;
+        if (isValidNameField16(s + sizeof(Tb303Params)) || hasValidSharedPrefixAt(s, (int) sizeof(Tb303Params))) {
+            paramSize = sizeof(Tb303Params);
+            tb303CopyParamsIn(timbre, slot1024);
+        } else {
+            // Migrate legacy 48-byte Tb303Params (before Devilfish page)
+            paramSize = 48u;
+            Tb303Params migrated;
+            memset(&migrated, 0, sizeof(migrated));
+            memcpy(&migrated, slot1024, 48u);
+            migrated.accentDecay = 0.45f; // ~200 ms
+            migrated.feedbackHpf = 0.57f; // ~150 Hz
+            migrated.diodeDrive  = 0.43f; // 0.85x clip
+            migrated.softAttack  = 0.37f; // ~3.0 ms
+            migrated.filterFm    = 0.00f;
+            migrated.subOsc      = 0.00f;
+            tb303CopyParamsIn(timbre, &migrated);
+        }
+        break;
+    }
     default:
         return false;
     }
