@@ -273,8 +273,8 @@ struct TbTeeBeeFilter {
         resonanceRaw = 0.5f;
         resonanceSkewed = 0.0f;
         fbHpfAlpha = 0.0193f;
-        diodeScale = 0.85f;
-        invDiodeScale = 1.0f / 0.85f;
+        diodeScale = 0.42f;
+        invDiodeScale = 1.0f / 0.42f;
         setResonance(50.0f);
         updateCutoff(1000.0f);
         reset();
@@ -286,7 +286,7 @@ struct TbTeeBeeFilter {
     }
 
     void setDiodeDrive(float norm01) {
-        diodeScale = 0.35f + clampf(norm01, 0.0f, 1.0f) * 1.15f; // 0.35 (clean) .. 1.50 (aggressive)
+        diodeScale = 0.18f + clampf(norm01, 0.0f, 1.0f) * 0.77f; // 0.18 (clean) .. 0.95 (warm acid)
         invDiodeScale = 1.0f / diodeScale;
     }
 
@@ -297,11 +297,11 @@ struct TbTeeBeeFilter {
 
     void setResonance(float resPct) {
         resonanceRaw = clampf(0.01f * resPct, 0.0f, 1.0f);
-        // Gentle concave curve (exp -1.5 vs Open303's -3.0): responsive early like a real 303
-        // while keeping smooth liquid control across the full ZDF Diode Ladder Q range.
-        const float denom = 1.0f - 0.22313016f; // 1 - exp(-1.5)
-        resonanceSkewed = (1.0f - fastExp(-1.5f * resonanceRaw)) / denom;
-        k = 17.2f * resonanceSkewed;
+        // Gentle concave curve (exp -0.6): clean singing Q at res 30..60 without early crunch,
+        // while still reaching full liquid squelch at high resonance.
+        const float denom = 1.0f - 0.54881164f; // 1 - exp(-0.6)
+        resonanceSkewed = (1.0f - fastExp(-0.6f * resonanceRaw)) / denom;
+        k = 14.5f * resonanceSkewed;
     }
 
     inline void solve4(float y0, float st1, float st2, float st3, float st4,
@@ -351,7 +351,7 @@ struct TbTeeBeeFilter {
         // Closed-form ZDF solve + subtle asymmetric diode-ladder soft saturation (even+odd warmth)
         float y0_lin = (in - k * fbHp) / (1.0f + k * gLadder);
         float y0_d = y0_lin * diodeScale;
-        float y0 = softClip(y0_d + 0.055f * y0_d * y0_d) * invDiodeScale;
+        float y0 = softClip(y0_d + 0.03f * y0_d * y0_d) * invDiodeScale;
 
         float y1, y2, y3, y4;
         solve4(y0, s1, s2, s3, s4, y1, y2, y3, y4);
@@ -396,6 +396,7 @@ struct Tb303Slot {
     float softAtkState;
     float accent;
     float accentGain;
+    float slideAccentEnv;
     float ampScaler;
 
     TbDecayEnv        mainEnv;
@@ -520,10 +521,11 @@ static void initSlotDsp(Tb303Slot &s) {
     s.ampEnv.reset();
     s.pitchSlew.setTimeConstant(12.0f, kSynthSr);
     s.pitchSlew.reset();
-    s.rc1.setTimeConstant(1.1f, kSynthSr);
+    s.rc1.setTimeConstant(2.2f, kSynthSr);
     s.rc1.reset();
     s.rc2.setTimeConstant(15.0f, kSynthSr);
     s.rc2.reset();
+    s.slideAccentEnv = 0.0f;
     s.smCutoff = 1000.0f;
     s.smEnvMod = 0.65f;
     s.smReso   = 68.0f;
@@ -601,7 +603,8 @@ static void noteOnInternal(int timbre, uint8_t note, uint8_t velocity, float fre
     if (wasEmpty) {
         // Trigger new note (reset filter/osc only when idle to avoid clicks)
         if (s->idle) {
-            s->oscPhase = 0.0f;
+            // Start at sawtooth zero-crossing (0.5) to avoid a full-scale DC step thump in the bass
+            s->oscPhase = 0.5f;
             s->subPhase = 0.0f;
             s->sqAcLp = 0.0f;
             s->softAtkState = 0.0f;
@@ -613,6 +616,7 @@ static void noteOnInternal(int timbre, uint8_t note, uint8_t velocity, float fre
             s->ampDeClicker.reset();
             s->rc1.reset();
             s->rc2.reset();
+            s->slideAccentEnv = 0.0f;
             s->drvHpLp = 0.0f;
             s->drvDcLp = 0.0f;
             s->drvToneLp = 0.0f;
@@ -626,6 +630,7 @@ static void noteOnInternal(int timbre, uint8_t note, uint8_t velocity, float fre
             s->mainEnv.setDecayMs(s->normalDecay, kSynthSr);
             s->ampEnv.setReleaseMs(kNormalAmpReleaseMs, kSynthSr);
         }
+        s->slideAccentEnv = 0.0f;
         s->oscFreq = freqHz;
         s->pitchSlew.setState(freqHz);
         s->mainEnv.trigger();
@@ -635,6 +640,8 @@ static void noteOnInternal(int timbre, uint8_t note, uint8_t velocity, float fre
         s->oscFreq = freqHz;
         if (hasAccent) {
             s->accentGain = s->accent;
+            // Reactive legato accent push: swells accent capacitor & VCA without hard env retrigger
+            s->slideAccentEnv = 1.0f;
             s->mainEnv.setDecayMs(s->accentDecayMs, kSynthSr);
             s->ampEnv.setReleaseMs(kAccentAmpReleaseMs, kSynthSr);
         } else {
@@ -757,6 +764,8 @@ uint8_t tb303RenderBlock(int timbre, float *outStereo, float volumeGain) {
     const float fmAmt        = clampf(p.filterFm, 0.0f, 1.0f) * 0.65f;
     const float subAmt       = clampf(p.subOsc, 0.0f, 1.0f) * 0.55f;
     const float cvSlew       = 0.0065f; // ~3.2 ms silky CV smoothing @ 47916 Hz
+    const float slideAccTau  = (s.accentDecayMs > 40.0f ? s.accentDecayMs : 40.0f) * 0.001f;
+    const float slideAccMul  = expf(-kInvSynthSr / slideAccTau);
 
     if (resoMoving) {
         s.smReso += (cvSlew * (float) BLOCK_SIZE) * (targetReso - s.smReso);
@@ -806,8 +815,16 @@ uint8_t tb303RenderBlock(int timbre, float *outStereo, float volumeGain) {
         // 2. Open303 Main Envelope with rc1 rise slew (1.1 ms) + Accent capacitor + Filter FM
         float mainEnvRaw = s.mainEnv.step();
         float mainEnvOut = s.rc1.step(mainEnvRaw);
+        float slideAcc   = s.slideAccentEnv;
+        if (slideAcc > 1e-4f) {
+            s.slideAccentEnv = slideAcc * slideAccMul;
+        } else {
+            slideAcc = 0.0f;
+            s.slideAccentEnv = 0.0f;
+        }
         float tmp1 = s.envScaler * (mainEnvOut - s.envOffset);
-        float tmp2 = (s.accentGain > 0.0f) ? (s.accentGain * s.rc2.step(mainEnvRaw)) : s.rc2.step(0.0f);
+        float accDrive = (mainEnvRaw > slideAcc * 0.72f) ? mainEnvRaw : (slideAcc * 0.72f);
+        float tmp2 = (s.accentGain > 0.0f) ? (s.accentGain * s.rc2.step(accDrive)) : s.rc2.step(0.0f);
         float instCutoff = s.smCutoff * driftCutMul * fastExp2(tmp1 + tmp2);
         if (fmAmt > 0.001f) {
             instCutoff *= (1.0f + osc * fmAmt);
@@ -819,7 +836,7 @@ uint8_t tb303RenderBlock(int timbre, float *outStereo, float volumeGain) {
 
         float ampEnvOut = s.ampEnv.step();
         if (s.ampEnv.noteIsOn) {
-            ampEnvOut += 0.45f * mainEnvOut + s.accentGain * 2.2f * mainEnvOut;
+            ampEnvOut += 0.22f * mainEnvOut + s.accentGain * (2.2f * mainEnvOut + 0.85f * slideAcc);
             // Softly compress accented VCA peaks so accents punch without harsh jumps
             ampEnvOut = softClip(ampEnvOut * 0.55f) * 1.82f;
         }
