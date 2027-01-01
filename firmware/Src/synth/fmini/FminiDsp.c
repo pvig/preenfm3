@@ -65,6 +65,14 @@ struct track {
     float pwmPhase;
     float lfoVal;
     float pwmVal;
+
+    /* Per-voice Analog Slop & Warmth (0 B DTCMRAM, lives in .ram_d1) */
+    uint32_t rngState;
+    float voiceDriftPhase[NVOICE];
+    float voiceBrown[NVOICE];
+    float voiceCutSlop[NVOICE];
+    float voiceWarmLp[NVOICE];
+    float voiceWarmDc[NVOICE];
 };
 
 typedef struct track track_t;
@@ -157,7 +165,12 @@ static int32_t envTick(struct track* track, voice_t* v) {
         v->env = 0;
         break;
     }
-    return v->env >> 9;
+    int32_t q = v->env >> 9; /* 0..32768 */
+    if (v->stage == 1) {
+        /* Smooth pseudo-exponential attack curve (q * (2 - q) in Q15) */
+        q = (q * (65536 - q)) >> 15;
+    }
+    return q;
 }
 
 void fminiNoteOnPitch16(struct track* track, int voice, int note, int velocity, int pitch16) {
@@ -221,6 +234,17 @@ void fminiNoteOnPitch16(struct track* track, int voice, int note, int velocity, 
                 v->s[k] = s[k];
             }
         }
+    } else {
+        /* Free-running VCO phase offset per note (avoids rigid 90° phase lock) */
+        uint32_t h1 = v->age * 2654435761u;
+        uint32_t h2 = (v->age + 17u) * 2246822519u;
+        v->ph[0] += h1;
+        v->ph[1] = v->ph[0] + h2;
+        track->voiceDriftPhase[voice] = (float)(h1 & 0xFFFFu) * (1.0f / 65536.0f);
+        track->voiceBrown[voice] = ((float)((h1 >> 16) & 0xFFu) * (1.0f / 127.5f) - 1.0f) * 0.25f;
+        track->voiceCutSlop[voice] = ((float)((h2 >> 16) & 0xFFu) * (1.0f / 127.5f) - 1.0f) * 900.0f;
+        track->voiceWarmLp[voice] = 0.0f;
+        track->voiceWarmDc[voice] = 0.0f;
     }
 }
 
@@ -321,12 +345,37 @@ int fminiRenderVoice(struct track* track, int voice, int32_t* out, int n) {
     float lfoPwmMod     = (lfoDest == 2 || lfoDest == 4) ? (track->lfoVal * lfoAmt * (float)(52 << 8)) : 0.0f;
     float lfoCutMod     = (lfoDest == 3 || lfoDest == 4) ? (track->lfoVal * lfoAmt * 8500.0f) : 0.0f;
 
-    /* Fine pitch: PitchBend (±200 cents) + LFO Pitch + ModWheel Vibrato (±38 cents) + per-voice Analog Drift (±4 cents) */
-    int32_t driftCents = (int32_t)((v->age * 2654435761u) >> 29) - 4; /* -4..+3 cents */
+    /* Living per-voice Analog Slop (0.14..0.38 Hz drift + ultra-slow leaky brown-noise pitch wander) */
+    const float blocksPerSec = (float)FS / (float)CTL;
+    float driftRate = 0.14f + (float)(voice & 7) * 0.032f;
+    float dp = track->voiceDriftPhase[voice] + driftRate / blocksPerSec;
+    if (dp >= 1.0f) dp -= 1.0f;
+    track->voiceDriftPhase[voice] = dp;
+    /* Cheap smooth triangle-like drift in [-1..+1] (no sinf per voice) */
+    float tri = (dp < 0.5f) ? (4.0f * dp - 1.0f) : (3.0f - 4.0f * dp);
+    float slop = tri * (1.5f - 0.5f * tri * tri); /* soft S-curve */
+
+    /* Slow leaky brown noise (non-periodic random walk, ~1.3 s correlation time) */
+    uint32_t rx = track->rngState;
+    if (rx == 0u) rx = 0x5F3759DFu + (uint32_t)(voice * 2654435761u);
+    rx ^= rx << 13;
+    rx ^= rx >> 17;
+    rx ^= rx << 5;
+    track->rngState = rx;
+    float wn = (float)(int32_t)rx * (1.0f / 2147483648.0f);
+    float br = track->voiceBrown[voice] * 0.9995f + wn * 0.018f;
+    if (br > 1.0f) br = 1.0f;
+    else if (br < -1.0f) br = -1.0f;
+    track->voiceBrown[voice] = br;
+
+    /* Fine pitch: PitchBend (±200 ct) + LFO + ModWheel + slow drift + brown-noise micro-wander */
+    int32_t baseDrift = (int32_t)((v->age * 2654435761u) >> 29) - 4; /* -4..+3 cents */
     float fineCentsF = track->pitchBend * 200.0f
                      + lfoPitchCents
                      + track->lfoVal * track->modWheel * 38.0f
-                     + (float)driftCents;
+                     + (float)baseDrift * 0.55f
+                     + slop * 3.0f
+                     + br * 5.0f;
     int32_t fineCents = (int32_t)lroundf(fineCentsF);
     int32_t p16Mod = clamp(v->pitch_cur + (int32_t)lroundf(fineCentsF * (16.0f / 100.0f)), 0, 2047);
 
@@ -340,16 +389,18 @@ int fminiRenderVoice(struct track* track, int voice, int32_t* out, int n) {
     m.inc = cents_inc(v->pitch_cur, fineCents, 0);
     m.fine = (int16_t)fineCents;
 
-    /* Filter cutoff: Env + Velocity + LFO + UserCC1 + ModWheel */
+    /* Filter cutoff: Env + Velocity + LFO + UserCC1 + ModWheel + per-voice Analog Slop */
     int32_t velCut = ((int32_t)v->vel - 64) * (int32_t)track->velCut;
-    int32_t modCut = (int32_t)(lfoCutMod + track->ccCut * 9000.0f + track->modWheel * 3200.0f);
+    int32_t slopCut = (int32_t)(track->voiceCutSlop[voice] + slop * 340.0f + br * 300.0f);
+    int32_t modCut = (int32_t)(lfoCutMod + track->ccCut * 9000.0f + track->modWheel * 3200.0f) + slopCut;
     m.cutoff = ((env * (int32_t)track->fenv) >> 7) + velCut + modCut;
 
-    /* PWM / Sync Shape: base Shape + LFO PWM + subtle analog drift + UserCC2 + ModWheel */
+    /* PWM / Sync Shape: base Shape + LFO PWM + per-voice drift + UserCC2 + ModWheel */
     int32_t baseShape = clamp((int32_t)track->shape, 0, 127) << 8;
     int32_t shapeMod = baseShape
                      + (int32_t)lfoPwmMod
                      + (int32_t)(track->pwmVal * (float)(14 << 8))
+                     + (int32_t)(slop * (float)(6 << 8))
                      + (int32_t)(track->ccShape * (float)(44 << 8))
                      + (int32_t)(track->lfoVal * track->modWheel * (float)(22 << 8));
     m.shape = clamp(shapeMod, 6 << 8, 122 << 8);
@@ -358,5 +409,22 @@ int fminiRenderVoice(struct track* track, int voice, int32_t* out, int n) {
         out[i] = 0;
     }
     ENG_ANALOG.render(track, v, out, n, &m);
+
+    /* Subtle asymmetric transistor warmth + DC block + ~11.5 kHz vintage rolloff */
+    float lp = track->voiceWarmLp[voice];
+    float dc = track->voiceWarmDc[voice];
+    const float kInvS = 1.0f / 131072.0f;
+    const float kToS  = 131072.0f;
+    for (i = 0; i < n; i++) {
+        float x = (float)out[i] * kInvS;
+        float aw = x + 0.055f * (x * x);
+        aw /= (1.0f + 0.14f * fabsf(aw));
+        dc += 0.004f * (aw - dc);
+        aw -= dc;
+        lp += 0.72f * (aw - lp);
+        out[i] = (int32_t)(lp * kToS);
+    }
+    track->voiceWarmLp[voice] = lp;
+    track->voiceWarmDc[voice] = dc;
     return v->active;
 }
