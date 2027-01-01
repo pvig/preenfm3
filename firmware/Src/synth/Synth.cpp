@@ -245,10 +245,11 @@ bool Synth::isTimbreActive(uint8_t timbre) const {
             && synthState_->mixerState.instrumentState_[timbre].numberOfVoices > 0);
 }
 
-static float scDuckEnv __attribute__((section(".ram_d2b_cached"))) = 0.0f;
+static float scDuckEnv = 0.0f;
 
 void synthTriggerSidechain(uint8_t velocity) {
     float v = (float) velocity * (1.0f / 127.0f);
+    if (!isfinite(scDuckEnv) || scDuckEnv < 0.0f) scDuckEnv = 0.0f;
     if (v > scDuckEnv) {
         scDuckEnv = v;
     }
@@ -562,11 +563,16 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
     fxBus->mixSumInit();
 
     bool timbreActive[NUMBER_OF_TIMBRES];
-    // Global velocity-weighted Kick Sidechain ducking (block-rate decay, 0 B DTCMRAM)
-    const float scDepth = synthState_->mixerState.scDuckDepth_;
-    const float scRelMs = 60.0f + synthState_->mixerState.scDuckRelease_ * 190.0f; // 60..250 ms
-    const float scDecay = expf(-4.6f * ((float) BLOCK_SIZE / ((float) PREENFM_FREQUENCY * 0.001f * scRelMs)));
-    const float scGain  = (scDepth > 0.005f && scDuckEnv > 0.002f)
+    // Global velocity-weighted Kick Sidechain ducking (block-rate decay, 4 B .bss zero-initialized)
+    const float rawDepth = synthState_->mixerState.scDuckDepth_;
+    const float rawRel   = synthState_->mixerState.scDuckRelease_;
+    const float scDepth  = (isfinite(rawDepth) && rawDepth > 0.0f) ? (rawDepth > 1.0f ? 1.0f : rawDepth) : 0.0f;
+    const float scRel    = (isfinite(rawRel) && rawRel > 0.0f) ? (rawRel > 1.0f ? 1.0f : rawRel) : 0.32f;
+    const float scRelMs  = 60.0f + scRel * 190.0f; // 60..250 ms
+    const float scDecay  = expf(-4.6f * ((float) BLOCK_SIZE / ((float) PREENFM_FREQUENCY * 0.001f * scRelMs)));
+    if (!isfinite(scDuckEnv) || scDuckEnv < 0.0f) scDuckEnv = 0.0f;
+    if (scDuckEnv > 1.0f) scDuckEnv = 1.0f;
+    const float scGain   = (scDepth > 0.005f && scDuckEnv > 0.002f)
         ? (1.0f - (scDepth * 0.75f) * scDuckEnv)
         : 1.0f;
     scDuckEnv *= scDecay;
@@ -763,9 +769,12 @@ uint8_t Synth::buildNewSampleBlock(int32_t *buffer1, int32_t *buffer2, int32_t *
      *   2. ~130 Hz M/S Mono-Maker (recenters sub bass in mono)
      *   3. Transparent console safety soft-clipper (linear below -1.7 dBFS, never hard-clips)
      */
-    static float masterHpLpL __attribute__((section(".ram_d2b_cached"))) = 0.0f;
-    static float masterHpLpR __attribute__((section(".ram_d2b_cached"))) = 0.0f;
-    static float masterSideLp __attribute__((section(".ram_d2b_cached"))) = 0.0f;
+    static float masterHpLpL = 0.0f;
+    static float masterHpLpR = 0.0f;
+    static float masterSideLp = 0.0f;
+    if (unlikely(!isfinite(masterHpLpL))) masterHpLpL = 0.0f;
+    if (unlikely(!isfinite(masterHpLpR))) masterHpLpR = 0.0f;
+    if (unlikely(!isfinite(masterSideLp))) masterSideLp = 0.0f;
     constexpr float kInv24 = 1.0f / 8388608.0f;
     constexpr float kTo24  = 8388607.0f;
     auto masterSoftClip = [](float x) -> float {
