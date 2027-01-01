@@ -409,10 +409,19 @@ struct Tb303Slot {
     // Smoothed live CV parameters (zipper-free liquid sweeps)
     float smCutoff;
     float smEnvMod;
+    float smEnvScaler;
+    float smEnvOffset;
     float smReso;
+    float smSubAmt;
+    float smFmAmt;
+    float smDrvAmt;
+    float smDrvMix;
 
-    // Subtle analog thermal drift (VCO & VCF life)
-    float driftPhase;
+    // Subtle analog thermal drift & per-note capacitor variance (VCO & VCF life)
+    float    driftPhase;
+    uint32_t rngState;
+    float    noteCutJitter;
+    float    notePitchJitter;
 
     // Open303 filter & conditioning chain
     TbTeeBeeFilter filter;
@@ -528,8 +537,17 @@ static void initSlotDsp(Tb303Slot &s) {
     s.slideAccentEnv = 0.0f;
     s.smCutoff = 1000.0f;
     s.smEnvMod = 0.65f;
+    s.smEnvScaler = 3.0f;
+    s.smEnvOffset = 0.30f;
     s.smReso   = 68.0f;
+    s.smSubAmt = 0.0f;
+    s.smFmAmt  = 0.0f;
+    s.smDrvAmt = 0.0f;
+    s.smDrvMix = 0.0f;
     s.driftPhase = 0.0f;
+    s.rngState = 0x303A5C1Du;
+    s.noteCutJitter = 1.0f;
+    s.notePitchJitter = 1.0f;
     s.ampDeClicker.setLowpass12(200.0f, 0.70710678f, kSynthSr);
     s.ampDeClicker.reset();
 
@@ -557,8 +575,15 @@ static Tb303Slot *acquireSlot(int timbre) {
             tb303TimbreSlot[timbre] = (int8_t) i;
             initSlotDsp(tb303Slots[i]);
             applyAllParamsToSlot(tb303Slots[i], tb303Params[timbre]);
-            tb303Slots[i].smCutoff = tb303Slots[i].cutoff;
-            tb303Slots[i].smReso   = clampf(tb303Params[timbre].resonance, 0.0f, 1.0f) * 100.0f;
+            tb303Slots[i].smCutoff    = tb303Slots[i].cutoff;
+            tb303Slots[i].smEnvMod    = tb303Slots[i].envMod;
+            tb303Slots[i].smEnvScaler = tb303Slots[i].envScaler;
+            tb303Slots[i].smEnvOffset = tb303Slots[i].envOffset;
+            tb303Slots[i].smReso      = clampf(tb303Params[timbre].resonance, 0.0f, 1.0f) * 100.0f;
+            tb303Slots[i].smSubAmt    = clampf(tb303Params[timbre].subOsc, 0.0f, 1.0f) * 0.55f;
+            tb303Slots[i].smFmAmt     = clampf(tb303Params[timbre].filterFm, 0.0f, 1.0f) * 0.65f;
+            tb303Slots[i].smDrvAmt    = clampf(tb303Params[timbre].drive, 0.0f, 1.0f);
+            tb303Slots[i].smDrvMix    = clampf(tb303Params[timbre].driveMix, 0.0f, 1.0f);
             return &tb303Slots[i];
         }
     }
@@ -589,6 +614,15 @@ void tb303Reset(int timbre) {
     tb303TimbreSlot[timbre] = -1;
 }
 
+static inline float nextAnalogRand(uint32_t &state) {
+    uint32_t x = state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    state = x;
+    return (float) (int32_t) x * (1.0f / 2147483648.0f); // -1.0 .. +1.0
+}
+
 static void noteOnInternal(int timbre, uint8_t note, uint8_t velocity, float freqHz) {
     if (velocity == 0u) {
         tb303NoteOff(timbre, note);
@@ -601,11 +635,15 @@ static void noteOnInternal(int timbre, uint8_t note, uint8_t velocity, float fre
     const bool wasEmpty  = (s->noteCount == 0u);
 
     if (wasEmpty) {
-        // Trigger new note (reset filter/osc only when idle to avoid clicks)
+        // Trigger new note: keep VCO phase free-running like a real analog 303 (zero click: ampEnv starts at 0)
         if (s->idle) {
-            // Start at sawtooth zero-crossing (0.5) to avoid a full-scale DC step thump in the bass
-            s->oscPhase = 0.5f;
-            s->subPhase = 0.0f;
+            // Subtle phase advance from free-running oscillator prevents identical repeated transients
+            s->oscPhase += 0.137f + 0.31f * nextAnalogRand(s->rngState);
+            if (s->oscPhase >= 1.0f) s->oscPhase -= 1.0f;
+            if (s->oscPhase < 0.0f)  s->oscPhase += 1.0f;
+            s->subPhase += 0.25f + 0.20f * nextAnalogRand(s->rngState);
+            if (s->subPhase >= 1.0f) s->subPhase -= 1.0f;
+            if (s->subPhase < 0.0f)  s->subPhase += 1.0f;
             s->sqAcLp = 0.0f;
             s->softAtkState = 0.0f;
             s->filter.reset();
@@ -621,6 +659,9 @@ static void noteOnInternal(int timbre, uint8_t note, uint8_t velocity, float fre
             s->drvDcLp = 0.0f;
             s->drvToneLp = 0.0f;
         }
+        // Per-note analog component tolerance: subtle cutoff & pitch variation on every hit
+        s->noteCutJitter   = 1.0f + 0.022f * nextAnalogRand(s->rngState);
+        s->notePitchJitter = 1.0f + 0.00145f * nextAnalogRand(s->rngState);
         if (hasAccent) {
             s->accentGain = s->accent;
             s->mainEnv.setDecayMs(s->accentDecayMs, kSynthSr);
@@ -739,11 +780,29 @@ uint8_t tb303RenderBlock(int timbre, float *outStereo, float volumeGain) {
 
     const Tb303Params &p = tb303Params[timbre];
     const bool  isSquare  = (p.waveform >= 0.5f);
-    const float drvAmt    = clampf(p.drive, 0.0f, 1.0f);
-    const float drvMix    = clampf(p.driveMix, 0.0f, 1.0f);
+    const float cvSlew       = 0.0065f; // ~3.2 ms silky CV smoothing @ 47916 Hz
+    const float blkSlew      = cvSlew * (float) BLOCK_SIZE;
+    const float targetDrvAmt = clampf(p.drive, 0.0f, 1.0f);
+    const float targetDrvMix = clampf(p.driveMix, 0.0f, 1.0f);
+    const float targetFmAmt  = clampf(p.filterFm, 0.0f, 1.0f) * 0.65f;
+    const float targetSubAmt = clampf(p.subOsc, 0.0f, 1.0f) * 0.55f;
+    s.smDrvAmt += blkSlew * (targetDrvAmt - s.smDrvAmt);
+    s.smDrvMix += blkSlew * (targetDrvMix - s.smDrvMix);
+    s.smFmAmt  += blkSlew * (targetFmAmt  - s.smFmAmt);
+    s.smSubAmt += blkSlew * (targetSubAmt - s.smSubAmt);
+    if (fabsf(targetDrvAmt - s.smDrvAmt) < 0.001f) s.smDrvAmt = targetDrvAmt;
+    if (fabsf(targetDrvMix - s.smDrvMix) < 0.001f) s.smDrvMix = targetDrvMix;
+    if (fabsf(targetFmAmt  - s.smFmAmt)  < 0.001f) s.smFmAmt  = targetFmAmt;
+    if (fabsf(targetSubAmt - s.smSubAmt) < 0.001f) s.smSubAmt = targetSubAmt;
+
+    const Tb303Params &p_unused = p; (void) p_unused;
+    const float drvAmt    = s.smDrvAmt;
+    const float drvMix    = s.smDrvMix;
     const bool  useDrive  = (drvAmt > 0.005f && drvMix > 0.005f);
     const float drvGain   = 1.0f + drvAmt * 11.0f; // 1x .. 12x
     const float drvComp   = 1.0f / (0.68f + 0.32f * drvGain * 0.45f);
+    const float fmAmt     = s.smFmAmt;
+    const float subAmt    = s.smSubAmt;
     const float toneFc    = 4500.0f + clampf(p.driveTone, 0.0f, 1.0f) * 4500.0f; // 4.5 .. 9.0 kHz
     const float toneAlpha = clampf(kTwoPi * toneFc * kInvSynthSr / (1.0f + kTwoPi * toneFc * kInvSynthSr), 0.1f, 0.85f);
     const float hp160A    = 0.0206f; // ~160 Hz 1-pole HPF @ 47916 Hz
@@ -754,21 +813,18 @@ uint8_t tb303RenderBlock(int timbre, float *outStereo, float volumeGain) {
     s.driftPhase += 0.0000083f * (float) BLOCK_SIZE;
     if (s.driftPhase >= 1.0f) s.driftPhase -= 1.0f;
     const float drift = sinf(kTwoPi * s.driftPhase);
-    const float driftFreqMul = 1.0f + 0.0016f * drift;
-    const float driftCutMul  = 1.0f + 0.014f * drift;
+    const float driftFreqMul = (1.0f + 0.0016f * drift) * s.notePitchJitter;
+    const float driftCutMul  = (1.0f + 0.018f * drift) * s.noteCutJitter;
 
     // ModWheel slightly lifts cutoff (musical live control)
     const float targetCutoff = clampf(s.cutoff * (1.0f + 0.8f * s.modWheel), 40.0f, kMaxCutoffHz);
     const float targetReso   = clampf(p.resonance, 0.0f, 1.0f) * 100.0f;
     const bool  resoMoving   = (fabsf(targetReso - s.smReso) > 0.05f);
-    const float fmAmt        = clampf(p.filterFm, 0.0f, 1.0f) * 0.65f;
-    const float subAmt       = clampf(p.subOsc, 0.0f, 1.0f) * 0.55f;
-    const float cvSlew       = 0.0065f; // ~3.2 ms silky CV smoothing @ 47916 Hz
     const float slideAccTau  = (s.accentDecayMs > 40.0f ? s.accentDecayMs : 40.0f) * 0.001f;
     const float slideAccMul  = expf(-kInvSynthSr / slideAccTau);
 
     if (resoMoving) {
-        s.smReso += (cvSlew * (float) BLOCK_SIZE) * (targetReso - s.smReso);
+        s.smReso += blkSlew * (targetReso - s.smReso);
         if (fabsf(targetReso - s.smReso) <= 0.05f) s.smReso = targetReso;
         s.filter.setResonance(s.smReso);
     }
@@ -777,8 +833,10 @@ uint8_t tb303RenderBlock(int timbre, float *outStereo, float volumeGain) {
     float *out = outStereo;
 
     for (int i = 0; i < BLOCK_SIZE; ++i) {
-        // Smooth live cutoff CV so knob/CC sweeps stay completely liquid
-        s.smCutoff += cvSlew * (targetCutoff - s.smCutoff);
+        // Smooth live cutoff & EnvMod CV per sample so rapid knob/CC sweeps stay completely liquid
+        s.smCutoff    += cvSlew * (targetCutoff - s.smCutoff);
+        s.smEnvScaler += cvSlew * (s.envScaler  - s.smEnvScaler);
+        s.smEnvOffset += cvSlew * (s.envOffset  - s.smEnvOffset);
 
         // 1. Pitch slew & analog-curved PolyBLEP Saw / Stinchcombe Square + PolyBLEP Sub (-1 oct)
         float instFreq = s.pitchSlew.step(s.oscFreq) * s.pitchWheelFactor * driftFreqMul;
@@ -822,7 +880,7 @@ uint8_t tb303RenderBlock(int timbre, float *outStereo, float volumeGain) {
             slideAcc = 0.0f;
             s.slideAccentEnv = 0.0f;
         }
-        float tmp1 = s.envScaler * (mainEnvOut - s.envOffset);
+        float tmp1 = s.smEnvScaler * (mainEnvOut - s.smEnvOffset);
         float accDrive = (mainEnvRaw > slideAcc * 0.72f) ? mainEnvRaw : (slideAcc * 0.72f);
         float tmp2 = (s.accentGain > 0.0f) ? (s.accentGain * s.rc2.step(accDrive)) : s.rc2.step(0.0f);
         float instCutoff = s.smCutoff * driftCutMul * fastExp2(tmp1 + tmp2);
@@ -848,8 +906,8 @@ uint8_t tb303RenderBlock(int timbre, float *outStereo, float volumeGain) {
         }
         ampEnvOut = s.ampDeClicker.step(s.softAtkState);
 
-        // 3. Open303 conditioning & ZDF TB_303 Diode Ladder Filter
-        float sig = -osc;
+        // 3. Open303 conditioning & ZDF TB_303 Diode Ladder Filter (+ subtle analog thermal noise floor)
+        float sig = -osc + 0.00022f * nextAnalogRand(s.rngState);
         sig = s.highpass1.step(sig);
         sig = s.filter.step(sig);
         sig = s.allpass.step(sig);
