@@ -15,12 +15,21 @@
  */
 
 #include "FMDisplayMixer.h"
+#include "FMDisplaySequencer.h"
 #include "SynthState.h"
 #include "TftDisplay.h"
 #include "TftAlgo.h"
 
 // To access comp values
 #include "preenfm3.h"
+
+static bool mixerMuteShiftHeld = false;
+
+void FMDisplayMixer::setMuteShiftHeld(bool held) {
+    if (mixerMuteShiftHeld == held) return;
+    mixerMuteShiftHeld = held;
+    refresh(6, 1);
+}
 
 
 // Mixer first Y line and HEIGHT
@@ -669,6 +678,16 @@ void FMDisplayMixer::refreshMixerByStep(int currentTimbre, int &refreshStatus, i
         case 2:
         case 1: {
             uint8_t button = 6 - refreshStatus;
+
+            if (mixerMuteShiftHeld) {
+                bool muted = synthState_->getDisplaySequencer()->isTrackMuted(button);
+                bool pend = synthState_->getDisplaySequencer()->isTrackMutePending(button);
+                char lbl[8] = { 'M', (char) ('1' + button), ' ', muted ? 'M' : 'O', muted ? 'T' : 'N', '\0', '\0', '\0' };
+                TFT_COLOR fg = pend ? COLOR_BLACK : (muted ? COLOR_LIGHT_GRAY : COLOR_WHITE);
+                TFT_COLOR bg = pend ? COLOR_CYAN : (muted ? COLOR_DARK_GRAY : COLOR_DARK_GREEN);
+                tft_->drawSimpleButton(lbl, 270, 29, button, fg, bg);
+                break;
+            }
 
             const Pfm3MixerButton *currentButton = mixerMenu.mixerButton[button];
 

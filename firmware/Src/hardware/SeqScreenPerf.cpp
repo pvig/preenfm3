@@ -229,7 +229,7 @@ void FMDisplaySequencer::refreshPerfScreenByStep(int instrument, int &refreshSta
 
                 tft_->setCursorInPixel(177, Y_START_SEQ + 151);
                 tft_->setCharColor(COLOR_YELLOW);
-                seqPrintSmallStr(tft_, "B1:Perf");
+                seqPrintSmallStr(tft_, "B1:Ovw ");
 
                 // Skip empty cases 11..9 when continuing to case 8 (clear hints) & 6 (B1)
                 if (endRefreshStatus < 9) {

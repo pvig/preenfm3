@@ -205,6 +205,7 @@ void Encoders::checkStatus(uint8_t encoderType, uint8_t encoderPush) {
             buttonTimer_[k]++;
             // just pressed ?
             if (!buttonPreviousState_[k]) {
+                actions_.insert((EncoderAction){ ENCODER_BUTTON_DOWN, 0, 0, k, 0});
                 if (firstButtonDown_ == -1) {
                     firstButtonDown_ = k;
                     buttonUsedFromSomethingElse_[k] = false;
@@ -222,6 +223,7 @@ void Encoders::checkStatus(uint8_t encoderType, uint8_t encoderPush) {
         } else {
             // Just unpressed ?
             if (unlikely(buttonPreviousState_[k])) {
+                actions_.insert((EncoderAction){ ENCODER_BUTTON_UP, 0, 0, k, 0});
                 if (firstButtonDown_ == k) {
                     firstButtonDown_ = -1;
                 }

@@ -444,7 +444,10 @@ public:
 
     void buttonPressed(int button);
     void buttonLongPressed(int button);
+    void buttonDown(int button);
+    void buttonUp(int button);
     void twoButtonsPressed(int button1, int button2);
+    FMDisplaySequencer* getDisplaySequencer() const { return displaySequencer; }
     void encoderTurnedWhileButtonPressed(int encoder, int ticks, int button);
     void encoderTurnedForStepSequencer(int row, int encoder4, int encoder6, int ticks);
     void encoderTurnedForArpPattern(int row, int num, int ticks);

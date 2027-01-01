@@ -26,12 +26,22 @@ class TftDisplay;
 class Sequencer;
 
 enum SequencerButtonMode {
-    SEQ_MODE_NORMAL = 0, // Perf (6-track overview)
-    SEQ_MODE_MUTE,       // Quick Mute 1..6 overlay (Hold B4)
-    SEQ_MODE_STEP,       // Step sequencer
-    SEQ_MODE_CC,         // Motion CC & dephasing
-    SEQ_MODE_SCENE,      // Global performance modifiers & 4 Scenes (S1..S4)
+    SEQ_MODE_NORMAL = 0, // Perf (Overview / Track)
+    SEQ_MODE_MUTE,       // Legacy enum value kept for compatibility
+    SEQ_MODE_STEP,       // Step sequencer (Grid / Detail / Detail+ / Tools)
+    SEQ_MODE_CC,         // Motion CC & CC Gen
+    SEQ_MODE_SCENE,      // Scenes S1..S4 / Global Mods / Clips Matrix
+    SEQ_MODE_GEN,        // Generator & Evolve
     SEQ_MOD_LAST
+};
+
+enum SeqFamily {
+    SEQ_FAM_PERF = 0,
+    SEQ_FAM_STEP = 1,
+    SEQ_FAM_CC = 2,
+    SEQ_FAM_SCENE = 3,
+    SEQ_FAM_GEN = 4,
+    SEQ_FAM_COUNT = 5
 };
 
 class FMDisplaySequencer {
@@ -52,6 +62,9 @@ public:
     void buttonPressed(int instrument, int button);
     void buttonLongPressed(int instrument, int button);
     void twoButtonsPressed(int button1, int button2);
+    void setModifierHeld(int button, bool held);
+    bool isTrackMuted(uint8_t t) const;
+    bool isTrackMutePending(uint8_t t) const;
     void encoderTurnedWhileButtonPressed(int encoder6, int ticks, int button);
     void setRefreshStatusPointer(int *refreshStatus, int *endRefreshStatus) {
         refreshStatusP_ = refreshStatus;
@@ -112,12 +125,23 @@ public:
     void sequencerWasUpdated(uint8_t timbre, uint8_t seqValue, uint8_t newValue);
 
 private:
-    // Per-screen handlers (implemented in SeqScreenPerf.cpp, SeqScreenStep.cpp, SeqScreenCC.cpp)
+    // Per-screen handlers (implemented in SeqScreenPerf.cpp, SeqScreenStep.cpp, SeqScreenCC.cpp, SeqScreenScene.cpp, SeqScreenGen.cpp)
     void refreshPerfScreenByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
     void drawSeqButton(int instrument, uint8_t btn);
     void enterScreen(SequencerButtonMode mode, uint8_t viewingTrack = 0);
+    void selectFamilyOrCycle(uint8_t fam, int instrument);
+    void syncCompatFlagsFromFamily(int instrument);
+    uint8_t getFamilySubPageCount(uint8_t fam, int instrument) const;
     void syncSeqTheme(int instrument, bool force = false);
     void refreshSceneScreenByStep(int &refreshStatus, int &endRefreshStatus);
+    void refreshSceneClipsByStep(int &refreshStatus, int &endRefreshStatus);
+    void encoderTurnedSceneClips(int encoder, int ticks);
+    void refreshCCGenByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
+    void encoderTurnedCCGen(int instrument, int encoder, int ticks);
+    void refreshGenScreenByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
+    void encoderTurnedGen(int instrument, int encoder, int ticks);
+    bool handleGenAction(int button);
+    void tempoClickGen(int instrument);
     void refreshStepSequencerByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
     void refreshStepDetailByStep(int instrument, int &refreshStatus, int &endRefreshStatus);
     void refreshStepToolsByStep(int instrument, int &refreshStatus, int &endRefreshStatus);

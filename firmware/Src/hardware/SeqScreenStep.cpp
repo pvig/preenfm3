@@ -535,9 +535,9 @@ void FMDisplaySequencer::refreshStepDetailByStep(int instrument, int &refreshSta
                 bool vm = ((mm & (1u << seqUi.kitSelectedVoice)) != 0u);
                 tft_->setCharColor(vm ? COLOR_RED : COLOR_GREEN);
                 seqPrintSmallStr(tft_, vm ? "Voice MUTED" : "Voice ON");
-                tft_->setCursorInPixel(112, Y_START_SEQ + 150);
+                tft_->setCursorInPixel(108, Y_START_SEQ + 150);
                 tft_->setCharColor(COLOR_LIGHT_GRAY);
-                seqPrintSmallStr(tft_, "B1:Back B3:VMute");
+                seqPrintSmallStr(tft_, "B2:Tls SEQ+5:VMut");
             } else {
                 const uint8_t *v = (const uint8_t *) &stepCurrentData_;
                 if (seqIsHyperstep(v[3])) {
@@ -552,7 +552,7 @@ void FMDisplaySequencer::refreshStepDetailByStep(int instrument, int &refreshSta
                 }
                 tft_->setCursorInPixel(118, Y_START_SEQ + 150);
                 tft_->setCharColor(COLOR_LIGHT_GRAY);
-                seqPrintSmallStr(tft_, "B1:Back B3:More");
+                seqPrintSmallStr(tft_, "B2:Next SEQ:Grd");
             }
             break;
         }
@@ -671,7 +671,7 @@ void FMDisplaySequencer::refreshStepToolsByStep(int instrument, int &refreshStat
             tft_->setCharBackgroundColor(COLOR_BLACK);
             tft_->setCursorInPixel(6, Y_START_SEQ + 150);
             tft_->setCharColor(COLOR_LIGHT_GRAY);
-            seqPrintSmallStr(tft_, "B1:Back B2:Commit B5:Undo");
+            seqPrintSmallStr(tft_, "SEQ+ 1:Cmt 2:Scl 3:Hum 4:Und");
             break;
         }
         default:
@@ -1148,6 +1148,12 @@ void FMDisplaySequencer::encoderTurnedStep(int instrument, int encoder, int tick
 
 void FMDisplaySequencer::encoderTurnedWhileButtonPressed(int encoder6, int ticks, int button) {
     (void) encoder6;
+    if (seqUi.family == SEQ_FAM_SCENE && seqUi.subPage[SEQ_FAM_SCENE] == 2u && button == BUTTON_PFM3_SEQUENCER) {
+        int sc = ((int) seqUi.sceneClipEditScene + (ticks > 0 ? 1 : -1) + SEQ_SCENE_COUNT) % SEQ_SCENE_COUNT;
+        seqUi.sceneClipEditScene = (uint8_t) sc;
+        refresh(13, 11);
+        return;
+    }
     if (seqMode_ == SEQ_MODE_STEP && !isEditingSub() && !seqUi.editingStep) {
         if (button == BUTTON_PFM3_1) {
             sequencer_->changeCurrentNote(stepCurrentInstrument_, stepCursor_, 1, ticks);

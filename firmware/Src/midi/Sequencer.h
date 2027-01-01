@@ -243,7 +243,7 @@ public:
     void changeStepVelocity(int instrument, int subIdx, int stepCursor, int stepSize, int ticks);
     uint64_t getStepData(int instrument, int stepCursor);
 
-    bool isMuted(uint8_t instrument) {
+    bool isMuted(uint8_t instrument) const {
         return muted_[instrument];
     }
     void setMuted(uint8_t instrument, bool mute);

@@ -360,7 +360,25 @@ void Sequencer::setNoteClockDiv(int instrument, uint8_t div) {
     if (div < 1u) div = 1u;
     if (div > 32u) div = 32u;
     SeqTrackExtra &tr = seqExtra.tracks[instrument];
+    if (tr.noteClockDiv == div) {
+        return;
+    }
+    uint32_t savedTick = SysTick->CTRL & SysTick_CTRL_TICKINT_Msk;
+    SysTick->CTRL &= ~SysTick_CTRL_TICKINT_Msk;
+    uint16_t curPos = getNoteTimerNow((uint8_t) instrument);
     tr.noteClockDiv = div;
+    uint32_t targetRel = (uint32_t) curPos * (uint32_t) div;
+    if (seqExtra.absTick >= targetRel) {
+        tr.phaseOriginTick = seqExtra.absTick - targetRel;
+    } else {
+        tr.phaseOriginTick = 0u;
+    }
+    if (running_) {
+        tr.lastHorizonTick = getNoteTimerNow((uint8_t) instrument);
+    }
+    if (savedTick != 0u) {
+        SysTick->CTRL |= SysTick_CTRL_TICKINT_Msk;
+    }
     if (tr.motionClockDiv == 0) {
         tr.motionCursorOutOfSync = 1;
         for (int i = 0; i < MOTION_MAX_PLAY_SLOTS; ++i) {

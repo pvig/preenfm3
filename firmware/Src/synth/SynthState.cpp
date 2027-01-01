@@ -340,6 +340,12 @@ void SynthState::twoButtonsPressed(int button1, int button2) {
     default:
         if (fullState.synthMode == SYNTH_MODE_SEQUENCER) {
             displaySequencer->twoButtonsPressed(button1, button2);
+        } else if (fullState.synthMode == SYNTH_MODE_MIXER
+                && button1 == BUTTON_PFM3_MIXER
+                && button2 >= BUTTON_PFM3_1 && button2 <= BUTTON_PFM3_6) {
+            displaySequencer->twoButtonsPressed(button1, button2);
+            int btn = 6 - (button2 - BUTTON_PFM3_1);
+            displayMixer->refresh(btn, btn);
         } else if (fullState.synthMode == SYNTH_MODE_EDIT_PFM3
                 && mixerState.instrumentState_[currentTimbre].engineType == TIMBRE_ENGINE_606) {
             drum606EditorTwoButtons(this, currentTimbre, button1, button2);
@@ -571,6 +577,24 @@ void SynthState::setCurrentInstrument(int value) {
         return;
     }
     propagateNewTimbre(currentTimbre);
+}
+
+void SynthState::buttonDown(int button) {
+    if (fullState.synthMode == SYNTH_MODE_SEQUENCER
+            && (button == BUTTON_PFM3_SEQUENCER || button == BUTTON_PFM3_MIXER)) {
+        displaySequencer->setModifierHeld(button, true);
+    } else if (fullState.synthMode == SYNTH_MODE_MIXER && button == BUTTON_PFM3_MIXER) {
+        displayMixer->setMuteShiftHeld(true);
+    }
+}
+
+void SynthState::buttonUp(int button) {
+    if (button == BUTTON_PFM3_SEQUENCER || button == BUTTON_PFM3_MIXER) {
+        displaySequencer->setModifierHeld(button, false);
+        if (button == BUTTON_PFM3_MIXER) {
+            displayMixer->setMuteShiftHeld(false);
+        }
+    }
 }
 
 void SynthState::buttonLongPressed(int button) {

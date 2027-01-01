@@ -304,3 +304,150 @@ void FMDisplaySequencer::tempoClickCC() {
         refresh(14, 9);
     }
 }
+
+// ---------------------------------------------------------------------------
+// CC Family Sub-page 2: CC Gen (Layer, Shape, CCLen, CCDiv, RecCC, Trigger)
+// ---------------------------------------------------------------------------
+static const char * const ccGenShapeNames[4] = { "Wave", "Ramp", "Decay", "S&H" };
+static const char * const ccGenLayerNames[6] = { "ModW", "U-CC1", "U-CC2", "V-Role", "V-Rule", "All CC" };
+
+void FMDisplaySequencer::refreshCCGenByStep(int instrument, int &refreshStatus, int &endRefreshStatus) {
+    if (seqUi.ccSelectedLayer > 5) seqUi.ccSelectedLayer = 5;
+    switch (refreshStatus) {
+        case 16:
+            tft_->fillArea(2, Y_START_SEQ + 2, 236, 166, COLOR_BLACK);
+            tft_->fillArea(6, Y_START_SEQ + 20, 228, 1, COLOR_CYAN);
+            tft_->fillArea(6, Y_START_SEQ + 84, 228, 1, COLOR_DARK_YELLOW);
+            tft_->fillArea(6, Y_START_SEQ + 144, 228, 1, COLOR_DARK_YELLOW);
+            tft_->setCharBackgroundColor(COLOR_BLACK);
+            tft_->setCharColor(COLOR_LIGHT_GRAY);
+            tft_->setCursorInPixel(14,  Y_START_SEQ + 35); seqPrintSmallStr(tft_, "Layer");
+            tft_->setCursorInPixel(88,  Y_START_SEQ + 35); seqPrintSmallStr(tft_, "Shape");
+            tft_->setCursorInPixel(162, Y_START_SEQ + 35); seqPrintSmallStr(tft_, "CCLen");
+            tft_->setCursorInPixel(14,  Y_START_SEQ + 97); seqPrintSmallStr(tft_, "CCDiv");
+            tft_->setCursorInPixel(88,  Y_START_SEQ + 97); seqPrintSmallStr(tft_, "RecCC");
+            tft_->setCursorInPixel(162, Y_START_SEQ + 97); seqPrintSmallStr(tft_, "Action");
+            break;
+        case 15:
+            tft_->fillArea(2, Y_START_SEQ + 2, 236, 16, COLOR_BLACK);
+            tft_->setCharBackgroundColor(COLOR_BLACK);
+            tft_->setCharColor(COLOR_YELLOW);
+            tft_->setCursorInPixel(14, Y_START_SEQ + 6);
+            tft_->printSmallChar('T');
+            seqPrintSmallInt(tft_, instrument + 1);
+            tft_->setCharColor(COLOR_CYAN);
+            seqPrintSmallStr(tft_, " CC Generator");
+            break;
+        case 14: {
+            tft_->fillArea(14,  Y_START_SEQ + 50, 70, 20, COLOR_BLACK);
+            tft_->fillArea(88,  Y_START_SEQ + 50, 70, 20, COLOR_BLACK);
+            tft_->fillArea(162, Y_START_SEQ + 50, 68, 20, COLOR_BLACK);
+            tft_->setCharBackgroundColor(COLOR_BLACK);
+            tft_->setCursorInPixel(14, Y_START_SEQ + 50);
+            tft_->setCharColor(COLOR_YELLOW);
+            tft_->print(ccGenLayerNames[seqUi.ccSelectedLayer]);
+            tft_->setCursorInPixel(88, Y_START_SEQ + 50);
+            tft_->setCharColor(COLOR_CYAN);
+            tft_->print(ccGenShapeNames[seqUi.ccGenShape & 3u]);
+            tft_->setCursorInPixel(162, Y_START_SEQ + 50);
+            uint8_t mSteps = sequencer_->getMotionSteps(instrument);
+            tft_->setCharColor(mSteps ? COLOR_WHITE : COLOR_GRAY);
+            if (mSteps == 0) tft_->print("Sync");
+            else tft_->print((int) mSteps);
+            break;
+        }
+        case 13: {
+            tft_->fillArea(14,  Y_START_SEQ + 112, 70, 20, COLOR_BLACK);
+            tft_->fillArea(88,  Y_START_SEQ + 112, 70, 20, COLOR_BLACK);
+            tft_->fillArea(162, Y_START_SEQ + 112, 68, 20, COLOR_BLACK);
+            tft_->setCharBackgroundColor(COLOR_BLACK);
+            uint8_t mDiv = sequencer_->getMotionClockDiv(instrument);
+            tft_->setCursorInPixel(14, Y_START_SEQ + 112);
+            tft_->setCharColor(mDiv ? COLOR_GREEN : COLOR_GRAY);
+            if (mDiv == 0) tft_->print("Sync");
+            else { tft_->print('/'); tft_->print((int) mDiv); }
+            bool rec = sequencer_->isRecording((uint8_t) instrument);
+            tft_->setCursorInPixel(88, Y_START_SEQ + 112);
+            tft_->setCharColor(rec ? COLOR_RED : COLOR_GRAY);
+            tft_->print(rec ? "ON" : "Off");
+            tft_->setCursorInPixel(162, Y_START_SEQ + 112);
+            tft_->setCharColor(COLOR_GOLD);
+            tft_->print("Gen!");
+            break;
+        }
+        case 12:
+            tft_->fillArea(14, Y_START_SEQ + 148, 212, 14, COLOR_BLACK);
+            tft_->setCharBackgroundColor(COLOR_BLACK);
+            tft_->setCursorInPixel(14, Y_START_SEQ + 151);
+            tft_->setCharColor(COLOR_LIGHT_GRAY);
+            seqPrintSmallStr(tft_, "Turn E6 or SEQ+1:Gen  B3:Motion");
+            if (endRefreshStatus < 9) refreshStatus = 9;
+            break;
+        default:
+            break;
+    }
+    if (refreshStatus == endRefreshStatus) {
+        endRefreshStatus = 0;
+        refreshStatus = 0;
+    }
+}
+
+void FMDisplaySequencer::encoderTurnedCCGen(int instrument, int encoder, int ticks) {
+    switch (encoder) {
+        case 0: {
+            int l = (int) seqUi.ccSelectedLayer + (ticks > 0 ? 1 : -1);
+            if (l < 0) l = 0;
+            if (l > 5) l = 5;
+            if (l != (int) seqUi.ccSelectedLayer) {
+                seqUi.ccSelectedLayer = (uint8_t) l;
+                seqSyncModWheelTarget(sequencer_, synthState_, false);
+                refresh(14, 14);
+            }
+            break;
+        }
+        case 1:
+            seqUi.ccGenShape = (uint8_t) ((seqUi.ccGenShape + (ticks > 0 ? 1 : 3)) & 3u);
+            refresh(14, 14);
+            break;
+        case 2: {
+            int cur = (int) sequencer_->getMotionSteps(instrument);
+            int base = (cur == 0) ? (int) sequencer_->getNoteSteps(instrument) : cur;
+            int mSteps = base + ticks;
+            if (mSteps < 0) mSteps = 0;
+            if (mSteps > 64) mSteps = 64;
+            if (mSteps != cur) {
+                sequencer_->setMotionSteps(instrument, (uint8_t) mSteps);
+                refresh(14, 14);
+            }
+            break;
+        }
+        case 3: {
+            int cur = (int) sequencer_->getMotionClockDiv(instrument);
+            int div = cur + (ticks > 0 ? 1 : -1);
+            if (div < 0) div = 0;
+            if (div > 32) div = 32;
+            if (div != cur) {
+                sequencer_->setMotionClockDiv(instrument, (uint8_t) div);
+                refresh(13, 13);
+            }
+            break;
+        }
+        case 4: {
+            bool rec = (ticks > 0);
+            if (rec != sequencer_->isRecording((uint8_t) instrument)) {
+                sequencer_->toggleRecording((uint8_t) instrument);
+                syncSeqTheme(instrument, false);
+                refresh(13, 13);
+            }
+            break;
+        }
+        case 5: {
+            uint8_t ccFilter = seqGetCCLayerFilter(synthState_, seqUi.ccSelectedLayer);
+            sequencer_->generateCCMotion((uint8_t) instrument, ccFilter, seqUi.ccGenShape);
+            seqUi.btnFlashIdx = 0;
+            seqUi.btnFlashTicks = 2;
+            refresh(13, 13);
+            break;
+        }
+    }
+}

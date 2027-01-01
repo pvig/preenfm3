@@ -61,6 +61,12 @@ struct SeqUiState {
     uint8_t kitSelectedVoice;     // Selected kit voice index (0..10) for KIT view
     uint8_t stepDetailPage;       // 0 = Note1..5/Velo, 1 = Micro/Gate/Cond/Ratch/Velo/Flags
     uint8_t defaultGateCode;      // Default gate code for newly added events (1..63, default 3)
+    uint8_t family;               // Active SeqFamily (0..4: PERF, STEP, CC, SCENE, GEN)
+    uint8_t subPage[SEQ_FAM_COUNT]; // Remembered sub-page index per family
+    uint8_t seqShiftHeld;         // 1 while BUTTON_PFM3_SEQUENCER is held
+    uint8_t mixerShiftHeld;       // 1 while BUTTON_PFM3_MIXER is held
+    uint8_t sceneClipEditScene;   // 0..3 selected scene row in Scene Clips Matrix
+    uint8_t genInitialized;       // 1 after seqGenOnEnterMenu has been called
     float   lastVolume[NUMBER_OF_TIMBRES];
     float   lastGainReduction[NUMBER_OF_TIMBRES];
 };

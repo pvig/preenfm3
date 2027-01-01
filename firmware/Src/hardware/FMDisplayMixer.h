@@ -61,6 +61,7 @@ public:
     }
 
     void setReverbParamVisible(bool visible);
+    void setMuteShiftHeld(bool held);
 
     void displayMixerValue(int timbre);
     void refreshMixerByStep(int currentTimbre, int &refreshStatus, int &endRefreshStatus);
@@ -85,6 +86,7 @@ public:
         int rs = *refreshStatusP_;
         int ers = *endRefreshStatusP_;
         if (unlikely(rs != 0)) {
+            *refreshStatusP_ = (rs > startRefreshStatus) ? rs : startRefreshStatus;
             *endRefreshStatusP_ = MIN(ers, endRefreshStatus);
         } else {
             *endRefreshStatusP_ = endRefreshStatus;
