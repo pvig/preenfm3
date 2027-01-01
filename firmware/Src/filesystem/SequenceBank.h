@@ -25,9 +25,12 @@
 enum SEQUENCE_BANK_VERSION {
     SEQUENCE_BANK_VERSION1 = 1,
     SEQUENCE_BANK_VERSION2,
+    SEQUENCE_BANK_VERSION3
 };
 
-#define SEQUENCE_BANK_CURRENT_VERSION SEQUENCE_BANK_VERSION2
+#define SEQUENCE_BANK_CURRENT_VERSION SEQUENCE_BANK_VERSION3
+#define SEQ_V3_EVENT_STRIDE           13312u
+#define SEQ_V3_SLOT_STRIDE            (1024u + 16384u + SEQ_V3_EVENT_STRIDE)
 
 class Sequencer;
 
@@ -44,6 +47,8 @@ public:
     bool loadDefaultSequence();
     void removeDefaultSequence();
     void initSequence();
+    bool saveSequencerDataAt(FIL* file, uint32_t offset);
+    bool loadSequencerDataAt(FIL* file, uint32_t offset, uint32_t version);
 
 
 protected:
@@ -52,6 +57,7 @@ private:
     bool saveSequencerData(FIL* file);
     void loadSequenceDataVersion1(FIL* sequenceFile, int patchNumber);
     void loadSequenceDataVersion2(FIL* sequenceFile, int patchNumber);
+    void loadSequenceDataVersion3(FIL* sequenceFile, int patchNumber);
     const char* getFolderName();
     bool isCorrectFile(char *name, int size) ;
     char sequenceName[13];

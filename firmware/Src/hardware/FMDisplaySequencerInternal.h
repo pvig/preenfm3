@@ -58,6 +58,9 @@ struct SeqUiState {
     uint8_t fillActiveCache;      // Cached Sequencer::isFillActive() for Scene screen auto-refresh
     uint8_t mutePendingCache;     // Cached Sequencer::getMutePendingMask() for Mute/Perf auto-refresh
     uint16_t liveChordSigCache;   // Cached Sequencer::getLiveChordSignature() for Perf/Scene header
+    uint8_t kitSelectedVoice;     // Selected kit voice index (0..10) for KIT view
+    uint8_t stepDetailPage;       // 0 = Note1..5/Velo, 1 = Micro/Gate/Cond/Ratch/Velo/Flags
+    uint8_t defaultGateCode;      // Default gate code for newly added events (1..63, default 3)
     float   lastVolume[NUMBER_OF_TIMBRES];
     float   lastGainReduction[NUMBER_OF_TIMBRES];
 };

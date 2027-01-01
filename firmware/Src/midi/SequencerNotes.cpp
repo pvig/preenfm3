@@ -58,37 +58,74 @@ void Sequencer::insertNote(uint8_t instrument, uint8_t note, uint8_t velocity) {
         }
         if (velocity > 0) {
             bool alreadyHeld = false;
+            int slotIdx = -1;
             for (int n = 0; n < seqExtra.liveStepHeldCount; ++n) {
                 if (seqExtra.liveStepHeldNotes[n] == note) {
                     alreadyHeld = true;
+                    slotIdx = n;
                     break;
                 }
             }
             if (!alreadyHeld && seqExtra.liveStepHeldCount < 5u) {
+                slotIdx = seqExtra.liveStepHeldCount;
                 seqExtra.liveStepHeldNotes[seqExtra.liveStepHeldCount++] = note;
             }
             seqExtra.liveStepVel = velocity;
-            // New attack starts a fresh unique ID; notes landing within ~20 ticks (~35ms) group as one chord
-            bool isFreshChord = (seqExtra.liveStepHeldCount == 1u)
-                || ((seqExtra.absTick - seqExtra.liveStepChordTick) > 20u);
-            if (isFreshChord || seqExtra.liveStepUid == 0u) {
-                seqExtra.liveStepUid = stepUniqueValue_[recTrack]++;
-                if (seqExtra.liveStepUid == 0u) {
-                    seqExtra.liveStepUid = stepUniqueValue_[recTrack]++;
-                }
-                seqExtra.liveStepChordTick = seqExtra.absTick;
-                seqExtra.liveStepLastIdx = 0xFFu;
+            // Capture nearest 1/16th step and subtract active swing on odd steps (no double swing!)
+            uint8_t steps = getNoteSteps(recTrack);
+            uint16_t loopTicks = (uint16_t) ((uint16_t) steps * 64u);
+            uint16_t timerNow = getNoteTimerNow(recTrack);
+            uint8_t s = (uint8_t) (((timerNow + 32u) / 64u) % steps);
+            int32_t swingTicks = ((int32_t) getGlobalSwing() - 50) * 64 / 50;
+            int32_t swOff = (s & 1u) ? swingTicks : 0;
+            int32_t rawOff = (int32_t) timerNow - (int32_t) s * 64;
+            int32_t halfLoop = (int32_t) loopTicks / 2;
+            if (rawOff > halfLoop) rawOff -= (int32_t) loopTicks;
+            else if (rawOff < -halfLoop) rawOff += (int32_t) loopTicks;
+            int32_t micro = rawOff - swOff;
+            if (micro < -32) micro = -32;
+            else if (micro > 32) micro = 32;
+
+            uint8_t seqId = instrumentStepSeq_[recTrack];
+            seqAddEvent(seqId, s, (int8_t) micro, note, velocity, 4u, 0u, 0u);
+            stepActivated_[seqId] = true;
+            if (slotIdx >= 0 && slotIdx < 5) {
+                seqExtra.liveStepRecStep[slotIdx] = s;
+                seqExtra.liveStepRecMicro[slotIdx] = (int8_t) micro;
+                seqExtra.liveStepRecStartTick[slotIdx] = seqExtra.absTick;
             }
-            uint8_t recIdx = (uint8_t) (getNoteTimerNow(recTrack) >> 4);
-            writeLiveStepCell((int) recTrack, recIdx);
+            seqExtra.liveStepDirty = 1u;
+            seqExtra.tracks[recTrack].anchorDirty = 1u;
         } else {
             for (int n = 0; n < seqExtra.liveStepHeldCount; ++n) {
                 if (seqExtra.liveStepHeldNotes[n] == note) {
+                    // Measure actual held duration and update gate code in the pool
+                    uint8_t div = getNoteClockDiv(recTrack);
+                    if (div < 1u) div = 1u;
+                    uint32_t heldAbs = seqExtra.absTick - seqExtra.liveStepRecStartTick[n];
+                    uint32_t heldPatternTicks = heldAbs / (uint32_t) div;
+                    if (heldPatternTicks < 16u) heldPatternTicks = 16u;
+                    uint8_t gateCode = seqTicksToGateCode(heldPatternTicks);
+                    uint8_t seqId = instrumentStepSeq_[recTrack];
+                    SeqEvent evs[8];
+                    uint16_t idxs[8];
+                    int nEv = seqCollectStepEvents(seqId, seqExtra.liveStepRecStep[n], evs, idxs, 8);
+                    for (int e = 0; e < nEv; ++e) {
+                        if (evs[e].note == note) {
+                            seqEvents[idxs[e]].gateFlags = (uint8_t) ((seqEvents[idxs[e]].gateFlags & 0xC0u) | (gateCode & 0x3Fu));
+                            break;
+                        }
+                    }
                     for (int k = n; k + 1 < seqExtra.liveStepHeldCount; ++k) {
                         seqExtra.liveStepHeldNotes[k] = seqExtra.liveStepHeldNotes[k + 1];
+                        seqExtra.liveStepRecStep[k] = seqExtra.liveStepRecStep[k + 1];
+                        seqExtra.liveStepRecMicro[k] = seqExtra.liveStepRecMicro[k + 1];
+                        seqExtra.liveStepRecStartTick[k] = seqExtra.liveStepRecStartTick[k + 1];
                     }
                     seqExtra.liveStepHeldCount--;
-                    seqExtra.liveStepHeldNotes[seqExtra.liveStepHeldCount] = 0;
+                    if (seqExtra.liveStepHeldCount < 5u) {
+                        seqExtra.liveStepHeldNotes[seqExtra.liveStepHeldCount] = 0;
+                    }
                     break;
                 }
             }

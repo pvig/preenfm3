@@ -114,7 +114,7 @@ bool MixerBank::saveDefaultMixer() {
 }
 
 
-bool MixerBank::saveMixerData(FIL* file, uint8_t mixerNumber, MixerState* mixerStateToSave) {
+bool MixerBank::saveMixerDataAt(FIL* file, uint32_t offset, MixerState* mixerStateToSave) {
     uint32_t mixerStateSize;
     UINT byteWritten;
 
@@ -130,14 +130,18 @@ bool MixerBank::saveMixerData(FIL* file, uint8_t mixerNumber, MixerState* mixerS
             convertParamsToFlash(this->timbre[t], (FlashSynthParams *) slotPtr, true);
         }
     }
-    f_lseek(file, mixerNumber * FULL_MIXER_SIZE);
-    f_write(file, (void*) storageBuffer, ALIGNED_MIXER_SIZE + ALIGNED_PATCH_SIZE * NUMBER_OF_TIMBRES, &byteWritten) ;
+    f_lseek(file, offset);
+    FRESULT res = f_write(file, (void*) storageBuffer, ALIGNED_MIXER_SIZE + ALIGNED_PATCH_SIZE * NUMBER_OF_TIMBRES, &byteWritten);
 
-    return true;
+    return (res == FR_OK && byteWritten == (ALIGNED_MIXER_SIZE + ALIGNED_PATCH_SIZE * NUMBER_OF_TIMBRES));
+}
+
+bool MixerBank::saveMixerData(FIL* file, uint8_t mixerNumber, MixerState* mixerStateToSave) {
+    return saveMixerDataAt(file, (uint32_t) mixerNumber * FULL_MIXER_SIZE, mixerStateToSave);
 }
 
 
-bool MixerBank::loadMixerData(FIL* file, uint8_t mixerNumber) {
+bool MixerBank::loadMixerDataAt(FIL* file, uint32_t offset) {
     UINT byteRead;
     UINT result;
 
@@ -145,12 +149,14 @@ bool MixerBank::loadMixerData(FIL* file, uint8_t mixerNumber) {
         storageBuffer[i] = 0;
     }
 
-    f_lseek(file, mixerNumber * FULL_MIXER_SIZE);
-    f_read(file, storageBuffer, MIXER_SIZE, &byteRead);
+    f_lseek(file, offset);
+    if (f_read(file, storageBuffer, MIXER_SIZE, &byteRead) != FR_OK || byteRead < MIXER_SIZE) {
+        return false;
+    }
     mixerState->restoreFullState(storageBuffer);
 
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
-        f_lseek(file, mixerNumber * FULL_MIXER_SIZE + ALIGNED_MIXER_SIZE + t * ALIGNED_PATCH_SIZE);
+        f_lseek(file, offset + ALIGNED_MIXER_SIZE + t * ALIGNED_PATCH_SIZE);
         result = f_read(file, storageBuffer, ALIGNED_PATCH_SIZE, &byteRead);
         if (result == FR_OK && byteRead >= PFM3_PATCH_FLASH_SIZE) {
             uint8_t loadedEng = TIMBRE_ENGINE_FM;
@@ -179,6 +185,10 @@ bool MixerBank::loadMixerData(FIL* file, uint8_t mixerNumber) {
         }
     }
     return true;
+}
+
+bool MixerBank::loadMixerData(FIL* file, uint8_t mixerNumber) {
+    return loadMixerDataAt(file, (uint32_t) mixerNumber * FULL_MIXER_SIZE);
 }
 
 bool MixerBank::loadDefaultMixer() {

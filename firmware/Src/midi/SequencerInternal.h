@@ -73,10 +73,17 @@ struct SeqTrackExtra {
     uint8_t  anchorDirty;          // Set on manual Step edit so Orbit recaptures new anchor
     uint8_t  quantGrid;            // Non-destructive grid quantizer: 0=Off, 1=1/4, 2=1/8, 3=1/16, 4=1/32, 5=1/8T, 6=1/16T
     uint8_t  quantStrength;        // 0..100 (%)
-    StepSeqValue lastPlayedCell;   // Cached last note cell for beat-4 1-Bar Fill pickup rolls
+    uint8_t  lastPlayedNotes[4];   // Cached last note pitches for beat-4 1-Bar Fill pickup rolls
+    uint8_t  lastPlayedVel;
+    uint16_t lastHorizonTick;      // 0xFFFF = fresh/resync
+    uint16_t loopCount;            // Incremented on each track loop wrap (for 1ST, A:B)
+    uint8_t  prevCondResult;       // Last non-ALWAYS condition result (for PRE / !PRE)
+    uint8_t  tiedNotes[6];         // Pitches held via TIE/SLIDE awaiting next NoteOn
+    uint16_t tiedExpireTicks[6];   // Safety auto-release countdown in absTicks
+    uint32_t condRng;              // Fast per-track PRNG for probability conditions
 };
 
-// Per-Hyperstep sub-sequence settings (Sub 1..6 backed by stepNotes[6..11])
+// Per-Hyperstep sub-sequence settings (Sub 1..6 backed by seqHead[24..29])
 struct SeqSubExtra {
     uint8_t  steps;                // 1..64 sixteenth-note steps
     uint8_t  clockDiv;             // 1..32 clock divider
@@ -95,6 +102,7 @@ struct SeqScene {
     uint8_t roles[NUMBER_OF_TIMBRES]; // Voice Role (cptPart) snapshot for timbres 0..5
     uint8_t hasArp;                // 1 if arp[][] snapshot was captured (Arp in Preset == No)
     uint8_t arp[NUMBER_OF_TIMBRES][SEQ_SCENE_ARP_PARAMS]; // [clock, dir, oct, pat, div, dur, latch]
+    uint8_t seqId[NUMBER_OF_TIMBRES]; // Referenced sequence IDs 0..23 (clip sharing across scenes)
     uint8_t valid;                 // 0 = empty, 1 = stored
 };
 
@@ -129,6 +137,20 @@ struct SeqExtraState {
     uint8_t           liveStepDirty;        // Set when live step rec writes new data (for UI refresh)
     uint16_t          liveStepUid;          // Active unique ID for current legato hold
     uint32_t          liveStepChordTick;    // absTick of last chord-start NoteOn (for chord grouping)
+    uint8_t           liveStepRecStep[5];   // Active live step per held note (0..63)
+    int8_t            liveStepRecMicro[5];  // Captured microOffset (swing subtracted)
+    uint32_t          liveStepRecStartTick[5]; // absTick of NoteOn for gate capture
+    uint16_t          seqHead[NUMBER_OF_STEP_SEQUENCES]; // Linked-list head per sequence (0..29)
+    uint16_t          seqFreeHead;          // Free-list head inside seqEvents[]
+    uint16_t          seqActiveCount;       // Active (non-free) SeqEvent count
+    volatile uint8_t  seqZombieDirty;       // Set when any event is flagged zombie for main-loop sweep
+    uint8_t           seqPendingHead;       // Active SeqPending list head
+    uint8_t           seqPendingFreeHead;   // Free-list head inside seqPending[]
+    uint16_t          kitVoiceMute[NUMBER_OF_TIMBRES]; // Per-voice mute mask for kit engines
+    int8_t            ctrlAllVelOff;        // Live Control All velocity offset (-64..+63)
+    int8_t            ctrlAllGateOff;       // Live Control All gate code offset (-32..+32)
+    int8_t            ctrlAllMicroOff;      // Live Control All micro-timing offset (-32..+32)
+    int8_t            ctrlAllTrpOff;        // Live Control All transpose offset (-24..+24)
     uint8_t           liveChordActive;      // 1 = Live Chord Conductor latched chord overrides harmGrid
     uint8_t           liveChordHeldCount;   // Currently held notes on conductor track (0..6)
     uint8_t           liveChordHeldNotes[6];// MIDI pitches currently held on conductor track
@@ -144,11 +166,14 @@ struct SeqExtraState {
 };
 
 extern SeqMidiAction actions[SEQ_ACTION_SIZE];
-extern StepSeqValue  stepNotes[NUMBER_OF_STEP_SEQUENCES][256];
+extern SeqEvent      seqEvents[SEQ_EVENT_POOL_SIZE];
+extern SeqPending    seqPending[SEQ_PENDING_POOL_SIZE];
 extern SeqExtraState seqExtra;
 extern const uint16_t seqScaleMasks[SEQ_SCALE_COUNT];
 
-void seqResetGlobalAndScenes();
-void seqResetLiveStepRec();
+uint16_t seqGateCodeToTicks(uint8_t gateCode);
+uint8_t  seqTicksToGateCode(uint32_t ticks);
+void     seqResetGlobalAndScenes();
+void     seqResetLiveStepRec();
 
 #endif /* MIDI_SEQUENCER_INTERNAL_H_ */

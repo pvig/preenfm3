@@ -44,6 +44,8 @@ public:
     bool loadMixer(const struct PFM3File* mixer, int mixerNumber);
     const char* loadMixerName(const struct PFM3File* mixer, int mixerNumber);
     bool saveMixer(const struct PFM3File* mixer, int mixerNumber, char* mixerName);
+    bool saveMixerDataAt(FIL* file, uint32_t offset, MixerState* mixerStateToSave);
+    bool loadMixerDataAt(FIL* file, uint32_t offset);
 
 protected:
     const char* getFolderName();

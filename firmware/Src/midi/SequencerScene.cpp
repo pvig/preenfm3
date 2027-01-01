@@ -95,12 +95,10 @@ bool Sequencer::captureHarmonicGridFromTrack(uint8_t track) {
     if (track >= NUMBER_OF_TIMBRES) {
         return false;
     }
-    StepSeqValue *buf = stepGetSequence(track);
+    uint8_t seqId = instrumentStepSeq_[track];
     uint8_t steps = getNoteSteps(track);
     uint8_t div = getNoteClockDiv(track);
     if (div < 1u) div = 1u;
-    uint16_t limitSub = (uint16_t) steps * 4u;
-    if (limitSub > 256u) limitSub = 256u;
 
     SeqHarmonicGrid grid;
     grid.numSlots = 4u;
@@ -109,35 +107,33 @@ bool Sequencer::captureHarmonicGridFromTrack(uint8_t track) {
     grid.slotRealSteps = (cycleReal >= 16u) ? (uint16_t) (cycleReal / 4u) : 4u;
     if (grid.slotRealSteps < 4u) grid.slotRealSteps = 4u;
 
-    // Sample 1 chord per quarter of the loop so rhythmic comping/stabs capture all 4 bars cleanly
+    // Sample 1 chord per quarter of the loop from the SeqEvent pool
     uint8_t slotFound[4] = { 0u, 0u, 0u, 0u };
     uint8_t anyFound = 0u;
-    uint16_t quarterSub = (limitSub >= 16u) ? (uint16_t) (limitSub / 4u) : limitSub;
-    if (quarterSub < 4u) quarterSub = 4u;
+    uint8_t quarterSteps = (steps >= 4u) ? (uint8_t) (steps / 4u) : steps;
+    if (quarterSteps < 1u) quarterSteps = 1u;
 
     for (uint8_t q = 0u; q < 4u; ++q) {
-        uint16_t qStart = (uint16_t) (q * quarterSub);
-        uint16_t qEnd = (q == 3u) ? limitSub : (uint16_t) ((q + 1u) * quarterSub);
-        if (qStart >= limitSub) break;
-        if (qEnd > limitSub) qEnd = limitSub;
+        uint8_t qStart = (uint8_t) (q * quarterSteps);
+        uint8_t qEnd = (q == 3u) ? steps : (uint8_t) ((q + 1u) * quarterSteps);
+        if (qStart >= steps) break;
+        if (qEnd > steps) qEnd = steps;
 
-        for (uint16_t i = qStart; i < qEnd; i += 4u) {
-            uint8_t v3 = buf[i].values[3];
-            if (buf[i].values[2] == 0u || v3 == 0u || v3 >= SEQ_STEP_SUB_BASE) {
-                continue;
-            }
+        for (uint8_t s = qStart; s < qEnd; ++s) {
+            SeqEvent evs[6];
+            int nEv = seqCollectStepEvents(seqId, s, evs, 0, 6);
+            if (nEv <= 0) continue;
             SeqHarmonicSlot &sl = grid.slots[q];
             sl.noteCount = 0u;
             uint8_t lowest = 127u;
-            for (uint8_t n = 0u; n < 5u && sl.noteCount < 4u; ++n) {
-                uint8_t p = buf[i].values[3u + n];
-                if (p > 0u && p < SEQ_STEP_SUB_BASE) {
+            for (int e = 0; e < nEv && sl.noteCount < 4u; ++e) {
+                uint8_t p = evs[e].note;
+                if (evs[e].vel > 0u && p > 0u && p < SEQ_STEP_SUB_BASE) {
                     sl.notes[sl.noteCount++] = p;
                     if (p < lowest) lowest = p;
                 }
             }
             if (sl.noteCount == 0u) continue;
-            // Sort ascending
             for (uint8_t a = 1u; a < sl.noteCount; ++a) {
                 uint8_t key = sl.notes[a];
                 int b = (int) a - 1;
@@ -161,7 +157,6 @@ bool Sequencer::captureHarmonicGridFromTrack(uint8_t track) {
     if (anyFound == 0u) {
         return false;
     }
-    // Fill any empty quarter by carrying forward the previous (or first) captured chord
     uint8_t fallback = 0u;
     for (uint8_t q = 0u; q < 4u; ++q) {
         if (slotFound[q] != 0u) { fallback = q; break; }
@@ -182,19 +177,17 @@ bool Sequencer::ensureHarmonicGridFromTracks() {
     if (seqExtra.harmGrid.valid != 0u) {
         return true;
     }
-    // Pass 1: prefer a track explicitly profiled as CHORD
     for (uint8_t t = 0u; t < NUMBER_OF_TIMBRES; ++t) {
         if (seqExtra.tracks[t].profile.family == SEQ_TRK_FAM_CHORD && captureHarmonicGridFromTrack(t)) {
             return true;
         }
     }
-    // Pass 2: fallback to any active track with polyphonic chords
     for (uint8_t t = 0u; t < NUMBER_OF_TIMBRES; ++t) {
-        StepSeqValue *buf = stepGetSequence(t);
-        uint16_t lim = (uint16_t) getNoteSteps(t) * 4u;
-        if (lim > 256u) lim = 256u;
-        for (uint16_t i = 0u; i < lim; i += 4u) {
-            if (buf[i].values[2] > 0u && buf[i].values[3] > 0u && buf[i].values[3] < SEQ_STEP_SUB_BASE && buf[i].values[4] > 0u) {
+        uint8_t seqId = instrumentStepSeq_[t];
+        uint8_t steps = getNoteSteps(t);
+        for (uint8_t s = 0u; s < steps; ++s) {
+            SeqEvent evs[4];
+            if (seqCollectStepEvents(seqId, s, evs, 0, 4) >= 2 && evs[0].note < SEQ_STEP_SUB_BASE) {
                 if (captureHarmonicGridFromTrack(t)) {
                     return true;
                 }
@@ -317,6 +310,7 @@ void Sequencer::storeCurrentToScene(uint8_t idx) {
     bool captureArp = (synth_ != 0 && synth_->isArpDetached());
     sc.hasArp = captureArp ? 1u : 0u;
     for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+        sc.seqId[t] = instrumentStepSeq_[t];
         if (!isTrackSceneFollow((uint8_t) t) || (synth_ != 0 && !synth_->isTimbreActive((uint8_t) t))) {
             mMask |= (uint8_t) (1u << t);
             sc.roles[t] = 0u;
@@ -370,6 +364,13 @@ void Sequencer::applySceneNow(uint8_t idx, bool synthOnly) {
                 // Preserve live track mute states when switching scenes
                 seqExtra.tracks[t].evolveBarCounter = 0u;
                 seqExtra.tracks[t].evolveAckCount = seqExtra.tracks[t].evolveReqCount;
+                uint8_t targetSeq = (sc.seqId[t] < SEQ_TRACK_SEQ_COUNT) ? sc.seqId[t] : (uint8_t) t;
+                if (instrumentStepSeq_[t] != targetSeq) {
+                    purgeSeqPendingTrack((uint8_t) t, true);
+                    seqExtra.tracks[t].activeSub = 0xFFu;
+                    instrumentStepSeq_[t] = targetSeq;
+                    seqExtra.tracks[t].lastHorizonTick = running_ ? getNoteTimerNow((uint8_t) t) : 0xFFFFu;
+                }
             }
             if (synth_ != 0) {
                 synth_->ccFromSequencer((uint8_t) t, SEQ_CC_VOICE_ROLE, sc.roles[t]);
@@ -439,6 +440,108 @@ bool Sequencer::isTimbreOrg(uint8_t timbre) const {
 
 bool Sequencer::isTimbreSyrinx(uint8_t timbre) const {
     return (synth_ != 0 && synth_->isTimbreSyrinx(timbre));
+}
+
+bool Sequencer::isTimbreKitEngine(uint8_t timbre) const {
+    return isTimbreDrum909(timbre) || isTimbreDrum606(timbre) || isTimbreEfm(timbre) || isTimbreOrg(timbre);
+}
+
+static const uint8_t kKit606Midi[8]  = { 36, 38, 39, 41, 48, 42, 46, 49 };
+static const char* const kKit606Lbl[8] = { "BD", "SD", "CP", "LT", "HT", "CH", "OH", "CY" };
+
+static const uint8_t kKit909Midi[11] = { 36, 38, 37, 39, 41, 45, 48, 42, 46, 49, 51 };
+static const char* const kKit909Lbl[11] = { "BD", "SD", "RS", "CP", "LT", "MT", "HT", "CH", "OH", "CR", "RD" };
+
+static const uint8_t kKitEfmMidi[8]  = { 36, 38, 37, 43, 48, 42, 46, 49 };
+static const char* const kKitEfmLbl[8] = { "BD", "SD", "RS", "LT", "HT", "CH", "OH", "CY" };
+
+static const uint8_t kKitOrgMidi[8]  = { 36, 38, 37, 41, 48, 42, 46, 49 };
+static const char* const kKitOrgLbl[8] = { "KK", "WD", "TB", "LG", "BG", "SH", "TM", "BL" };
+
+int Sequencer::getKitVoiceCount(uint8_t timbre) const {
+    if (isTimbreDrum909(timbre)) return 11;
+    if (isTimbreDrum606(timbre) || isTimbreEfm(timbre) || isTimbreOrg(timbre)) return 8;
+    return 0;
+}
+
+uint8_t Sequencer::getKitVoiceMidiNote(uint8_t timbre, uint8_t voiceIdx) const {
+    if (isTimbreDrum909(timbre)) return (voiceIdx < 11u) ? kKit909Midi[voiceIdx] : kKit909Midi[0];
+    if (isTimbreDrum606(timbre)) return (voiceIdx < 8u)  ? kKit606Midi[voiceIdx] : kKit606Midi[0];
+    if (isTimbreEfm(timbre))     return (voiceIdx < 8u)  ? kKitEfmMidi[voiceIdx] : kKitEfmMidi[0];
+    if (isTimbreOrg(timbre))     return (voiceIdx < 8u)  ? kKitOrgMidi[voiceIdx] : kKitOrgMidi[0];
+    return 36u;
+}
+
+const char* Sequencer::getKitVoiceLabel(uint8_t timbre, uint8_t voiceIdx) const {
+    if (isTimbreDrum909(timbre)) return (voiceIdx < 11u) ? kKit909Lbl[voiceIdx] : "--";
+    if (isTimbreDrum606(timbre)) return (voiceIdx < 8u)  ? kKit606Lbl[voiceIdx] : "--";
+    if (isTimbreEfm(timbre))     return (voiceIdx < 8u)  ? kKitEfmLbl[voiceIdx] : "--";
+    if (isTimbreOrg(timbre))     return (voiceIdx < 8u)  ? kKitOrgLbl[voiceIdx] : "--";
+    return "--";
+}
+
+int Sequencer::findKitVoiceByMidiNote(uint8_t timbre, uint8_t midiNote) const {
+    if (isTimbreDrum909(timbre)) {
+        switch (midiNote) {
+            case 35: case 36: return 0;
+            case 38: case 40: return 1;
+            case 37: return 2;
+            case 39: return 3;
+            case 41: case 43: return 4;
+            case 45: case 47: return 5;
+            case 48: case 50: return 6;
+            case 42: case 44: return 7;
+            case 46: return 8;
+            case 49: case 57: return 9;
+            case 51: case 59: return 10;
+            default: return -1;
+        }
+    }
+    if (isTimbreDrum606(timbre)) {
+        switch (midiNote) {
+            case 35: case 36: return 0;
+            case 38: case 40: return 1;
+            case 37: case 39: return 2;
+            case 41: case 43: case 45: return 3;
+            case 47: case 48: case 50: return 4;
+            case 42: case 44: return 5;
+            case 46: return 6;
+            case 49: case 51: case 57: case 59: return 7;
+            default: return -1;
+        }
+    }
+    if (isTimbreEfm(timbre) || isTimbreOrg(timbre)) {
+        switch (midiNote) {
+            case 35: case 36: return 0;
+            case 38: case 39: case 40: return 1;
+            case 37: return 2;
+            case 41: case 43: case 45: return 3;
+            case 47: case 48: case 50: return 4;
+            case 42: case 44: return 5;
+            case 46: return 6;
+            case 49: case 51: case 57: case 59: return 7;
+            default: return -1;
+        }
+    }
+    return -1;
+}
+
+uint8_t Sequencer::getSceneSeqId(uint8_t sceneIdx, uint8_t track) const {
+    if (sceneIdx >= SEQ_SCENE_COUNT || track >= NUMBER_OF_TIMBRES) {
+        return track;
+    }
+    uint8_t sid = seqExtra.scenes[sceneIdx].seqId[track];
+    return (sid < SEQ_TRACK_SEQ_COUNT) ? sid : track;
+}
+
+void Sequencer::setSceneSeqId(uint8_t sceneIdx, uint8_t track, uint8_t seqId) {
+    if (sceneIdx >= SEQ_SCENE_COUNT || track >= NUMBER_OF_TIMBRES) {
+        return;
+    }
+    if (seqId >= SEQ_TRACK_SEQ_COUNT) {
+        seqId = (uint8_t) (seqId % SEQ_TRACK_SEQ_COUNT);
+    }
+    seqExtra.scenes[sceneIdx].seqId[track] = seqId;
 }
 
 uint8_t Sequencer::getTimbreMidiChannel(uint8_t timbre) const {

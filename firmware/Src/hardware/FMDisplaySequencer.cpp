@@ -63,6 +63,9 @@ FMDisplaySequencer::FMDisplaySequencer() {
     seqUi.borderColCache = 0xFF;
     seqUi.bannerInstCache = 0xFE;
     seqUi.bannerPageCache = 0xFF;
+    seqUi.kitSelectedVoice = 0;
+    seqUi.stepDetailPage = 0;
+    seqUi.defaultGateCode = 3;
 }
 
 void FMDisplaySequencer::setSequencer(Sequencer *sequencer) {
@@ -73,6 +76,8 @@ void FMDisplaySequencer::newTimbre(int instrument, int &refreshStatus, int &endR
     seqUi.editingSub = -1;
     seqUi.editingStep = 0;
     seqUi.editingTools = 0;
+    seqUi.stepDetailPage = 0;
+    seqUi.kitSelectedVoice = 0;
     seqUi.stepPlayheadCache = 0xFF;
     sequencer_->setLiveStepRecording(0, false);
     if (seqMode_ == SEQ_MODE_SCENE) {
@@ -255,7 +260,18 @@ void FMDisplaySequencer::drawSeqButton(int instrument, uint8_t btn) {
                     tft_->drawSimpleButton(flashB2 ? "SclQ!" : "ScaleQ", 270, 29, 2,
                         flashB2 ? COLOR_BLACK : COLOR_GOLD,
                         flashB2 ? COLOR_YELLOW : COLOR_DARK_YELLOW);
-                } else if (seqUi.editingStep || seqUi.editingSub >= 0) {
+                } else if (seqUi.editingStep) {
+                    if (seqUi.editingSub < 0 && sequencer_->isTimbreKitEngine((uint8_t) instrument)) {
+                        uint16_t mm = sequencer_->getKitVoiceMuteMask((uint8_t) instrument);
+                        bool vm = ((mm & (1u << seqUi.kitSelectedVoice)) != 0u);
+                        tft_->drawSimpleButton(vm ? "VMuted" : "VMute", 270, 29, 2,
+                            vm ? COLOR_BLACK : COLOR_GOLD,
+                            vm ? COLOR_GRAY : COLOR_DARK_YELLOW);
+                    } else {
+                        tft_->drawSimpleButton(seqUi.stepDetailPage ? "Notes" : "More", 270, 29, 2,
+                            COLOR_CYAN, COLOR_DARK_YELLOW);
+                    }
+                } else if (seqUi.editingSub >= 0) {
                     tft_->drawSimpleButton("", 270, 29, 2, COLOR_BLACK, COLOR_BLACK);
                 } else {
                     tft_->drawSimpleButton("Tools", 270, 29, 2, COLOR_BLACK, COLOR_GOLD);
@@ -393,6 +409,7 @@ void FMDisplaySequencer::enterScreen(SequencerButtonMode mode, uint8_t viewingTr
     seqUi.editingSub = -1;
     seqUi.editingStep = 0;
     seqUi.editingTools = 0;
+    seqUi.stepDetailPage = 0;
     seqUi.viewingTrack = (mode == SEQ_MODE_NORMAL) ? viewingTrack : 0u;
     seqMode_ = mode;
     sequencer_->setStepMode(mode == SEQ_MODE_STEP);

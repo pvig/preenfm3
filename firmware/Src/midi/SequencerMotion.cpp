@@ -142,7 +142,9 @@ uint8_t Sequencer::getMemory() {
     if (unlikely(seqExtra.freeListDirty != 0)) {
         rebuildActionFreeList();
     }
-    return (uint8_t) (100.0f * (float) seqExtra.activeActionCount * SEQ_ACTION_SIZE_INV);
+    uint8_t actPct = (uint8_t) (100.0f * (float) seqExtra.activeActionCount * SEQ_ACTION_SIZE_INV);
+    uint8_t evtPct = (uint8_t) ((100u * (uint32_t) seqExtra.seqActiveCount) / SEQ_EVENT_MAX);
+    return (evtPct > actPct) ? evtPct : actPct;
 }
 
 uint16_t Sequencer::insertOrderedAction(
@@ -222,6 +224,14 @@ static void resetTrackExtra(SeqTrackExtra &tr, int t, bool resetSettings) {
     tr.activeSubStartTick = 0;
     tr.activeSubIndex = 255;
     tr.activeSubLastUnique = 0;
+    tr.lastHorizonTick = 0xFFFFu;
+    tr.loopCount = 0u;
+    tr.prevCondResult = 0u;
+    for (int n = 0; n < 6; ++n) {
+        tr.tiedNotes[n] = 0u;
+        tr.tiedExpireTicks[n] = 0u;
+    }
+    tr.condRng = 0x51F3A2B1u + (uint32_t) t * 2654435761u;
     if (resetSettings) {
         tr.motionSteps = 0;
         tr.harmFollow = 1;
@@ -253,6 +263,13 @@ void seqResetGlobalAndScenes() {
     seqExtra.liveChordLastAttackTick = 0;
     seqExtra.liveChordSlot.rootMidi = 60u;
     seqExtra.liveChordSlot.noteCount = 0u;
+    seqExtra.ctrlAllVelOff = 0;
+    seqExtra.ctrlAllGateOff = 0;
+    seqExtra.ctrlAllMicroOff = 0;
+    seqExtra.ctrlAllTrpOff = 0;
+    for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
+        seqExtra.kitVoiceMute[t] = 0u;
+    }
     for (int sc = 0; sc < SEQ_SCENE_COUNT; ++sc) {
         SeqScene &s = seqExtra.scenes[sc];
         s.scalePacked = 0;
@@ -263,6 +280,7 @@ void seqResetGlobalAndScenes() {
         s.muteMask = 0;
         for (int t = 0; t < NUMBER_OF_TIMBRES; ++t) {
             s.roles[t] = 0;
+            s.seqId[t] = (uint8_t) (sc * NUMBER_OF_TIMBRES + t);
             for (int p = 0; p < SEQ_SCENE_ARP_PARAMS; ++p) {
                 s.arp[t][p] = 0;
             }
@@ -278,6 +296,9 @@ void seqResetLiveStepRec() {
     seqExtra.liveStepHeldCount = 0;
     for (int n = 0; n < 5; ++n) {
         seqExtra.liveStepHeldNotes[n] = 0;
+        seqExtra.liveStepRecStep[n] = 0;
+        seqExtra.liveStepRecMicro[n] = 0;
+        seqExtra.liveStepRecStartTick[n] = 0;
     }
     seqExtra.liveStepVel = 100;
     seqExtra.liveStepLastIdx = 0xFFu;

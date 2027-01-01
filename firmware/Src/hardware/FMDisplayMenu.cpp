@@ -15,10 +15,15 @@
  */
 
 #include "FMDisplayMenu.h"
+#include "PerfStorage.h"
 #include "SequencerGenerator.h"
 #include "SynthState.h"
 #include "TftDisplay.h"
 #include "version.h"
+
+static int16_t perfSelectedIdx __attribute__((section(".ram_d3")));
+static int16_t perfCount __attribute__((section(".ram_d3")));
+static char    perfSelectedName[13] __attribute__((section(".ram_d3")));
 
 extern int getLength(const char *str);
 
@@ -301,7 +306,19 @@ void FMDisplayMenu::encoderTurned(int currentTimbre, int encoder, int ticks) {
                 changeCharSelect(&fullState->name[fullState->menuSelect], ticks);
             }
             break;
+        case MENU_PERF_LOAD_SELECT:
+            if (perfCount > 0 && (encoder == 0 || encoder == 3)) {
+                int nextIdx = (int) perfSelectedIdx + ticks;
+                if (nextIdx < 0) nextIdx = 0;
+                if (nextIdx >= (int) perfCount) nextIdx = (int) perfCount - 1;
+                if (nextIdx != (int) perfSelectedIdx) {
+                    perfSelectedIdx = (int16_t) nextIdx;
+                    perfStorageGetNameAt(perfSelectedIdx, perfSelectedName);
+                }
+            }
+            break;
         case MENU_MIXER_SAVE_ENTER_NAME:
+        case MENU_PERF_SAVE_ENTER_NAME:
         case MENU_PRESET_SAVE_ENTER_NAME:
         case MENU_SEQUENCER_SAVE_ENTER_NAME:
             if (encoder == 0) {
@@ -663,6 +680,31 @@ void FMDisplayMenu::buttonPressed(int currentTimbre, int button) {
                 fullState->name[length] = '\0';
                 synthState_->getStorage()->getMixerBank()->saveMixer(fullState->preenFMMixer, fullState->preenFMMixerPresetNumber, fullState->name);
                 break;
+            case MENU_PERF_SAVE_ENTER_NAME:
+                for (length = 12; length > 0 && (fullState->name[length - 1] == 0 || fullState->name[length - 1] == ' '); length--)
+                    ;
+                fullState->name[length] = '\0';
+                if (!perfStorageSave(fullState->name,
+                                     synthState_->getStorage()->getMixerBank(),
+                                     synthState_->getStorage()->getSequenceBank(),
+                                     synthState_->getStorage()->getSequenceBank()->getSequencer(),
+                                     &synthState_->mixerState)) {
+                    nextMenu = MenuItemUtil::getMenuItem(MENU_ERROR);
+                }
+                break;
+            case MENU_PERF_LOAD_SELECT:
+                if (perfCount > 0 && perfSelectedName[0] != '\0') {
+                    if (perfStorageLoad(perfSelectedName,
+                                        synthState_->getStorage()->getMixerBank(),
+                                        synthState_->getStorage()->getSequenceBank(),
+                                        synthState_->getStorage()->getSequenceBank()->getSequencer(),
+                                        &synthState_->mixerState)) {
+                        synthState_->propagateAfterNewMixerLoad();
+                    } else {
+                        nextMenu = MenuItemUtil::getMenuItem(MENU_ERROR);
+                    }
+                }
+                break;
             case MENU_SEQUENCER_SAVE_ENTER_NAME:
                 // Let save the sequence !
                 for (length = 12; fullState->name[length - 1] == 0 || fullState->name[length - 1] == ' '; length--)
@@ -826,6 +868,18 @@ void FMDisplayMenu::buttonPressed(int currentTimbre, int button) {
             break;
         case MENU_MIXER_SAVE_ENTER_NAME:
             copyAndTransformString(fullState->name, synthState_->mixerState.mixName_);
+            break;
+        case MENU_PERF_SAVE_ENTER_NAME:
+            copyAndTransformString(fullState->name, synthState_->mixerState.mixName_);
+            break;
+        case MENU_PERF_LOAD_SELECT:
+            perfCount = (int16_t) perfStorageCountFiles();
+            if (perfSelectedIdx >= perfCount) perfSelectedIdx = 0;
+            if (perfCount > 0) {
+                perfStorageGetNameAt(perfSelectedIdx, perfSelectedName);
+            } else {
+                perfSelectedName[0] = '\0';
+            }
             break;
         case MENU_SEQUENCER_SAVE_ENTER_NAME:
             copyAndTransformString(fullState->name, synthState_->getSequenceName());
@@ -1113,6 +1167,40 @@ void FMDisplayMenu::displayMenuState(FullState *fullState) {
             tft_->setCursorInPixel(1 * TFT_BIG_CHAR_WIDTH, 8 * TFT_BIG_CHAR_HEIGHT + 6);
             tft_->printSmallChars("a - move    d - change char");
             break;
+        case MENU_PERF_SAVE_ENTER_NAME:
+            tft_->setCursorInPixel(1 * TFT_BIG_CHAR_WIDTH, 6 * TFT_BIG_CHAR_HEIGHT + 6);
+            tft_->printSmallChars("   save perf (.prf) file");
+            tft_->setCursorInPixel(1 * TFT_BIG_CHAR_WIDTH, 8 * TFT_BIG_CHAR_HEIGHT + 6);
+            tft_->printSmallChars("a - move    d - change char");
+            break;
+        case MENU_PERF_LOAD_SELECT:
+            tft_->setCharBackgroundColor(COLOR_BLACK);
+            tft_->setCharColor(COLOR_LIGHT_GRAY);
+            tft_->setCursor(2, 6);
+            if (perfCount <= 0) {
+                tft_->print("No .prf files");
+            } else {
+                tft_->print(perfSelectedIdx + 1);
+                tft_->print("/");
+                tft_->print(perfCount);
+                tft_->print(" ");
+                tft_->setCharColor(COLOR_YELLOW);
+                tft_->print(perfSelectedName);
+                PerfFileHeader hdr;
+                if (perfStorageReadHeader(perfSelectedName, &hdr)) {
+                    tft_->setCharColor(COLOR_GRAY);
+                    tft_->setCursor(2, 8);
+                    tft_->print("BPM:");
+                    tft_->print((int) (hdr.bpm + 0.5f));
+                    tft_->print(" Scn:");
+                    if (hdr.activeScene < 4u) tft_->print(hdr.activeScene + 1);
+                    else tft_->print("-");
+                }
+            }
+            tft_->setCharColor(COLOR_GRAY);
+            tft_->setCursorInPixel(1 * TFT_BIG_CHAR_WIDTH, 10 * TFT_BIG_CHAR_HEIGHT + 6);
+            tft_->printSmallChars("a/d - select   OK - load");
+            break;
         case MENU_SEQUENCER_SAVE_ENTER_NAME:
             tft_->setCursorInPixel(1 * TFT_BIG_CHAR_WIDTH, 6 * TFT_BIG_CHAR_HEIGHT + 6);
             tft_->printSmallChars("    save in sequence file");
@@ -1256,6 +1344,7 @@ displayStateMessage: tft_->fillArea(0, 12 * TFT_BIG_CHAR_HEIGHT, 240, TFT_BIG_CH
         case MENU_SD_RENAME_SEQUENCE_ENTER_NAME:
         case MENU_SD_RENAME_PRESET_ENTER_NAME:
         case MENU_MIXER_SAVE_ENTER_NAME:
+        case MENU_PERF_SAVE_ENTER_NAME:
         case MENU_PRESET_SAVE_ENTER_NAME:
         case MENU_SEQUENCER_SAVE_ENTER_NAME:
             length = 12;

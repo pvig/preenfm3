@@ -81,8 +81,8 @@ void Sequencer::getFullDefaultState(uint8_t* buffer, uint32_t *size, uint8_t seq
         buffer[index++] = t; // instrumentStepSeq
     }
 
-    for (int t = 0; t < NUMBER_OF_STEP_SEQUENCES; t++) {
-        buffer[index++] = 0; // stepActivated
+    for (int t = 0; t < LEGACY_V4_STEP_SEQUENCES; t++) {
+        buffer[index++] = 0; // stepActivated [0..5] and [24..29]
     }
 
     // SEQ_VERSION3 extended header: motion lengths, dividers, Sub 1..6, global scale/modifiers & 4 Scenes
@@ -144,6 +144,19 @@ void Sequencer::getFullDefaultState(uint8_t* buffer, uint32_t *size, uint8_t seq
         buffer[index++] = (uint8_t) SEQ_EVO_OFF; // evolveMode
         buffer[index++] = 20u;                   // evolveMutPct
     }
+    // SEQ_VERSION5 extension: stepActivated[6..23] (18 B) + scene seqId[4][6] (24 B) + kitVoiceMute[6] (12 B)
+    for (int s = NUMBER_OF_TIMBRES; s < SEQ_TRACK_SEQ_COUNT; s++) {
+        buffer[index++] = 0u;
+    }
+    for (int sc = 0; sc < SEQ_SCENE_COUNT; sc++) {
+        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+            buffer[index++] = (uint8_t) (sc * NUMBER_OF_TIMBRES + t);
+        }
+    }
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        buffer[index++] = 0u;
+        buffer[index++] = 0u;
+    }
 
     *size = index;
 }
@@ -170,8 +183,12 @@ void Sequencer::getFullState(uint8_t* buffer, uint32_t *size) {
         buffer[index++] = instrumentStepSeq_[t];
     }
 
-    for (int s = 0; s < NUMBER_OF_STEP_SEQUENCES; s++) {
+    // Keep legacy 12-byte slot at V2 offset: [0..5] = tracks A, [6..11] = Hypersteps Sub1..6 (24..29)
+    for (int s = 0; s < NUMBER_OF_TIMBRES; s++) {
         buffer[index++] = (stepActivated_[s] ? 1 : 0);
+    }
+    for (int s = 0; s < SEQ_SUB_COUNT; s++) {
+        buffer[index++] = (stepActivated_[SEQ_SUB_SEQ_BASE + s] ? 1 : 0);
     }
 
     // SEQ_VERSION3 extended header
@@ -234,6 +251,20 @@ void Sequencer::getFullState(uint8_t* buffer, uint32_t *size) {
         buffer[index++] = getTrackEvolveMode((uint8_t) t);
         buffer[index++] = getTrackEvolveMutPct((uint8_t) t);
     }
+    // SEQ_VERSION5 extension: stepActivated[6..23] + scene seqId[4][6] + kitVoiceMute[6]
+    for (int s = NUMBER_OF_TIMBRES; s < SEQ_TRACK_SEQ_COUNT; s++) {
+        buffer[index++] = stepActivated_[s] ? 1u : 0u;
+    }
+    for (int sc = 0; sc < SEQ_SCENE_COUNT; sc++) {
+        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+            buffer[index++] = seqExtra.scenes[sc].seqId[t];
+        }
+    }
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        uint16_t m = seqExtra.kitVoiceMute[t];
+        buffer[index++] = (uint8_t) (m & 0xFFu);
+        buffer[index++] = (uint8_t) ((m >> 8) & 0xFFu);
+    }
 
     *size = index;
 }
@@ -274,11 +305,15 @@ void Sequencer::setFullState(uint8_t* buffer) {
     case SEQ_VERSION4:
         loadStateVersion4(buffer);
         break;
+    case SEQ_VERSION5:
+        loadStateVersion5(buffer);
+        break;
     }
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         instrumentStepIndex_[t] = 255;
         instrumentStepLastUnique_[t] = 0;
         seqExtra.tracks[t].activeSub = 0xFFu;
+        seqExtra.tracks[t].lastHorizonTick = 0xFFFFu;
     }
     seqExtra.freeListDirty = 1;
     markMotionCursorsOutOfSync();
@@ -346,13 +381,22 @@ void Sequencer::loadStateVersion2(uint8_t* buffer) {
         actions[t * 2 + 1].when = MAX_TIME;
     }
     for (int s = 0; s < NUMBER_OF_STEP_SEQUENCES; s++) {
+        stepActivated_[s] = false;
+    }
+    for (int s = 0; s < NUMBER_OF_TIMBRES; s++) {
         stepActivated_[s] = (buffer[index++] == 1);
+    }
+    for (int s = 0; s < SEQ_SUB_COUNT; s++) {
+        stepActivated_[SEQ_SUB_SEQ_BASE + s] = (buffer[index++] == 1);
     }
 }
 
 static uint32_t readV3ScenesAndReturnIndex(const uint8_t *buffer, uint32_t index) {
     for (int sc = 0; sc < SEQ_SCENE_COUNT; sc++) {
         readSceneFromBuffer(seqExtra.scenes[sc], buffer, index);
+        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+            seqExtra.scenes[sc].seqId[t] = (uint8_t) (sc * NUMBER_OF_TIMBRES + t);
+        }
     }
     return index;
 }
@@ -384,7 +428,13 @@ uint32_t Sequencer::loadStateVersion3(uint8_t* buffer) {
         actions[t * 2 + 1].when = MAX_TIME;
     }
     for (int s = 0; s < NUMBER_OF_STEP_SEQUENCES; s++) {
+        stepActivated_[s] = false;
+    }
+    for (int s = 0; s < NUMBER_OF_TIMBRES; s++) {
         stepActivated_[s] = (buffer[index++] == 1);
+    }
+    for (int s = 0; s < SEQ_SUB_COUNT; s++) {
+        stepActivated_[SEQ_SUB_SEQ_BASE + s] = (buffer[index++] == 1);
     }
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         setMotionSteps(t, buffer[index++]);
@@ -426,7 +476,7 @@ uint32_t Sequencer::loadStateVersion3(uint8_t* buffer) {
     return index;
 }
 
-void Sequencer::loadStateVersion4(uint8_t* buffer) {
+uint32_t Sequencer::loadStateVersion4(uint8_t* buffer) {
     uint32_t index = loadStateVersion3(buffer);
     for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
         SeqTrackProfile p;
@@ -461,10 +511,28 @@ void Sequencer::loadStateVersion4(uint8_t* buffer) {
         uint8_t evoMut = buffer[index++];
         if (evoMode >= SEQ_EVO_COUNT) evoMode = SEQ_EVO_OFF;
         setTrackEvolveMutPct((uint8_t) t, (evoMut >= 5u && evoMut <= 60u) ? evoMut : 20u);
-        // Set evolveMode directly without capturing anchor yet: stepNotes[][] is read from SD right after setFullState()!
         seqExtra.tracks[t].evolveMode = evoMode;
         seqExtra.tracks[t].evolveBarCounter = 0u;
         seqExtra.tracks[t].anchorDirty = 1u;
+    }
+    return index;
+}
+
+void Sequencer::loadStateVersion5(uint8_t* buffer) {
+    uint32_t index = loadStateVersion4(buffer);
+    for (int s = NUMBER_OF_TIMBRES; s < SEQ_TRACK_SEQ_COUNT; s++) {
+        stepActivated_[s] = (buffer[index++] != 0u);
+    }
+    for (int sc = 0; sc < SEQ_SCENE_COUNT; sc++) {
+        for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+            uint8_t sid = buffer[index++];
+            seqExtra.scenes[sc].seqId[t] = (sid < SEQ_TRACK_SEQ_COUNT) ? sid : (uint8_t) (sc * NUMBER_OF_TIMBRES + t);
+        }
+    }
+    for (int t = 0; t < NUMBER_OF_TIMBRES; t++) {
+        uint16_t lo = buffer[index++];
+        uint16_t hi = buffer[index++];
+        seqExtra.kitVoiceMute[t] = (uint16_t) (lo | (hi << 8));
     }
 }
 
@@ -475,6 +543,7 @@ const char* Sequencer::getSequenceNameInBuffer(char* buffer) {
     case SEQ_VERSION2:
     case SEQ_VERSION3:
     case SEQ_VERSION4:
+    case SEQ_VERSION5:
         return buffer + 1;
     }
     return "##";

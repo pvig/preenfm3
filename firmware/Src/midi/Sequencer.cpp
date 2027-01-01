@@ -29,7 +29,8 @@
 #include "FMDisplaySequencer.h"
 
 __attribute__((section(".ram_d3"))) SeqMidiAction actions[SEQ_ACTION_SIZE];
-__attribute__((section(".ram_d3"))) StepSeqValue  stepNotes[NUMBER_OF_STEP_SEQUENCES][256];
+__attribute__((section(".ram_d3"))) SeqEvent      seqEvents[SEQ_EVENT_POOL_SIZE];
+__attribute__((section(".ram_d3"))) SeqPending    seqPending[SEQ_PENDING_POOL_SIZE];
 __attribute__((section(".ram_d3"))) SeqExtraState seqExtra;
 
 Sequencer::Sequencer() {
@@ -41,10 +42,7 @@ Sequencer::Sequencer() {
     for (uint32_t i = 0; i < sizeof(actions); i++) {
         actionBuffer[i] = 0;
     }
-    uint8_t* stepBuffer = (uint8_t*) stepNotes;
-    for (uint32_t i = 0; i < sizeof(stepNotes); i++) {
-        stepBuffer[i] = 0;
-    }
+    seqInitPool();
 
     initMotionState();
     reset(false);
@@ -74,8 +72,11 @@ void Sequencer::rewind() {
         seqExtra.tracks[i].phaseOriginTick = 0u;
         seqExtra.tracks[i].evolveBarCounter = 0u;
         seqExtra.tracks[i].evolveAckCount = seqExtra.tracks[i].evolveReqCount;
-        seqExtra.tracks[i].lastPlayedCell.full = 0;
-        emitTrackNoteOff((uint8_t) i);
+        seqExtra.tracks[i].lastPlayedVel = 0u;
+        seqExtra.tracks[i].lastHorizonTick = 0xFFFFu;
+        seqExtra.tracks[i].loopCount = 0u;
+        seqExtra.tracks[i].prevCondResult = 0u;
+        purgeSeqPendingTrack((uint8_t) i, true);
         lastInstrument16bitTimer_[i] = 0;
         instrumentStepIndex_[i] = 255;
         instrumentStepLastUnique_[i] = 0;
@@ -116,7 +117,9 @@ void Sequencer::requestTrackResync(uint8_t instrument) {
     } else {
         seqExtra.tracks[instrument].phaseOriginTick = 0u;
         seqExtra.tracks[instrument].activeSub = 0xFFu;
-        emitTrackNoteOff(instrument);
+        seqExtra.tracks[instrument].lastHorizonTick = 0xFFFFu;
+        seqExtra.tracks[instrument].loopCount = 0u;
+        purgeSeqPendingTrack(instrument, true);
         lastInstrument16bitTimer_[instrument] = 0;
         instrumentStepIndex_[instrument] = 255;
         instrumentStepLastUnique_[instrument] = 0;
@@ -152,16 +155,15 @@ void Sequencer::reset(bool synthNoteOff) {
     }
 
     if (synthNoteOff) {
+        seqInitPool();
         for (int s = 0; s < NUMBER_OF_STEP_SEQUENCES; s++) {
             stepActivated_[s] = false;
-            for (int k = 0; k < 256; k++) {
-                stepNotes[s][k].full = 0;
-            }
         }
         seqResetGlobalAndScenes();
         for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
             stepUniqueValue_[i] = 1;
             transpose_[i] = 0;
+            instrumentStepSeq_[i] = (uint8_t) i;
             seqExtra.tracks[i].keyTransposeEnabled = 0;
             seqExtra.tracks[i].harmFollow = SEQ_HARM_SCALE;
             seqExtra.tracks[i].sceneFollow = 1;
@@ -173,6 +175,10 @@ void Sequencer::reset(bool synthNoteOff) {
             seqExtra.tracks[i].evolveMutPct = 20u;
             seqExtra.tracks[i].evolveBarCounter = 0u;
             seqExtra.tracks[i].evolveAckCount = seqExtra.tracks[i].evolveReqCount;
+            seqExtra.tracks[i].lastHorizonTick = 0xFFFFu;
+            seqExtra.tracks[i].loopCount = 0u;
+            seqExtra.tracks[i].prevCondResult = 0u;
+            seqExtra.tracks[i].condRng = 0x51F3A2B1u + (uint32_t) i * 2654435761u;
         }
     }
 
@@ -308,7 +314,8 @@ void Sequencer::setNoteSteps(int instrument, uint8_t steps) {
 
     if (steps < oldSteps) {
         // Release only notes held by this track so other tracks sharing its MIDI channel are unaffected
-        emitTrackNoteOff((uint8_t) instrument);
+        purgeSeqPendingTrack((uint8_t) instrument, true);
+        seqExtra.tracks[instrument].lastHorizonTick = 0xFFFFu;
     }
 
     if (getMotionSteps(instrument) == 0) {
@@ -465,7 +472,7 @@ void Sequencer::setMuted(uint8_t instrument, bool mute) {
     if (mute) {
         seqExtra.tracks[instrument].activeSub = 0xFFu;
         resetMotionInstrument(instrument, true);
-        emitTrackNoteOff(instrument);
+        purgeSeqPendingTrack(instrument, true);
     }
 }
 
@@ -473,7 +480,7 @@ void Sequencer::toggleMuted(uint8_t instrument) {
     if (!muted_[instrument]) {
         seqExtra.tracks[instrument].activeSub = 0xFFu;
         resetMotionInstrument(instrument, true);
-        emitTrackNoteOff(instrument);
+        purgeSeqPendingTrack(instrument, true);
     }
     muted_[instrument] = !muted_[instrument];
 }
@@ -774,8 +781,9 @@ void Sequencer::stop() {
     clearLiveChord();
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
         seqExtra.tracks[i].activeSub = 0xFFu;
-        seqExtra.tracks[i].lastPlayedCell.full = 0;
-        emitTrackNoteOff((uint8_t) i);
+        seqExtra.tracks[i].lastPlayedVel = 0u;
+        seqExtra.tracks[i].lastHorizonTick = 0xFFFFu;
+        purgeSeqPendingTrack((uint8_t) i, true);
         resetMotionInstrument((uint8_t) i, true);
         synth_->stopArpegiator(i);
         synth_->allNoteOff(i);
@@ -905,7 +913,9 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
             }
             seqExtra.tracks[t].phaseOriginTick = seqExtra.absTick;
             seqExtra.tracks[t].activeSub = 0xFFu;
-            emitTrackNoteOff(t);
+            seqExtra.tracks[t].lastHorizonTick = 0xFFFFu;
+            seqExtra.tracks[t].loopCount = 0u;
+            purgeSeqPendingTrack(t, true);
             lastInstrument16bitTimer_[t] = 0;
             instrumentStepIndex_[t] = 255;
             instrumentStepLastUnique_[t] = 0;
@@ -972,6 +982,11 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
         ledTimer_ = 0xFFFFFFFFu;
     }
 
+    uint16_t deltaAbsTicks = (uint16_t) (seqExtra.absTick - prevAbsTick);
+    if (deltaAbsTicks > 0u) {
+        tickSeqPending(deltaAbsTicks);
+    }
+
     for (int i = 0; i < NUMBER_OF_TIMBRES; i++) {
         bool liveRecTrack = (seqExtra.liveStepRec != 0 && i == (int) seqExtra.liveStepTrack);
         if (!seqActivated_[i] && !stepActivated_[instrumentStepSeq_[i]] && !liveRecTrack) {
@@ -981,7 +996,7 @@ void Sequencer::mainSequencerTic(uint16_t counter) {
         if (stepActivated_[instrumentStepSeq_[i]] || liveRecTrack) {
             uint16_t instrument16bitTimer = getNoteTimerNow((uint8_t) i);
             // Skip step dispatch when a divided clock (NDiv > 1) hasn't advanced this tick
-            if (instrument16bitTimer != lastInstrument16bitTimer_[i] || instrumentStepIndex_[i] == 255u) {
+            if (instrument16bitTimer != lastInstrument16bitTimer_[i] || seqExtra.tracks[i].lastHorizonTick == 0xFFFFu) {
                 processStepTrack(i, instrument16bitTimer);
                 lastInstrument16bitTimer_[i] = instrument16bitTimer;
             }
@@ -1014,7 +1029,7 @@ void Sequencer::setNewSeqValueFromMidi(uint8_t timbre, uint8_t seqValue, uint8_t
         setRecording(timbre, newValue > 0);
         break;
     case SEQ_VALUE_SEQUENCE_NUMBER:
-        setInstrumentStepSeq(timbre, newValue % NUMBER_OF_STEP_SEQUENCES);
+        setInstrumentStepSeq(timbre, newValue % SEQ_TRACK_SEQ_COUNT);
         break;
     case SEQ_VALUE_TRANSPOSE:
         setTranspose(timbre, newValue - 64);

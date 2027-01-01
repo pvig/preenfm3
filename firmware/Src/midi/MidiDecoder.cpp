@@ -55,7 +55,24 @@ RingBuffer<AsyncAction, 16> asyncActions;
 uint8_t sysexBuffer[SYSEX_BUFFER_SIZE];
 
 
+extern SeqEvent seqEvents[SEQ_EVENT_POOL_SIZE];
+
+struct SeqSysexState {
+    uint32_t dumpSeqMask;      // Bitmask of seqIds (0..29) queued for event dump
+    uint16_t dumpNodeCursor;   // Current pool node index when streaming dumpActiveSeqId (0 = idle)
+    uint16_t dumpSentCount;    // Events sent so far for dumpActiveSeqId
+    uint8_t  dumpActiveSeqId;  // 0..29 or 0xFF when idle
+    uint8_t  dumpStateReq;     // 1 = send 0x81 global state packet
+};
+static SeqSysexState seqSysex __attribute__((section(".ram_d3")));
+
 MidiDecoder::MidiDecoder() {
+    seqSysex.dumpSeqMask = 0u;
+    seqSysex.dumpNodeCursor = 0u;
+    seqSysex.dumpSentCount = 0u;
+    seqSysex.dumpActiveSeqId = 0xFFu;
+    seqSysex.dumpStateReq = 0u;
+
     currentEventState.eventState = MIDI_EVENT_WAITING;
     currentEventState.index = 0;
     this->isExternalMidiClockStarted = false;
@@ -2040,17 +2057,236 @@ int MidiDecoder::getMemoryIndexFromMidi(int index) {
 }
 
 
+static void sendUsbSysex(const uint8_t *msg, uint16_t len) {
+    uint8_t pktBuf[64];
+    uint16_t pktBytes = 0;
+    uint16_t i = 0;
+    while (i < len) {
+        uint16_t rem = (uint16_t) (len - i);
+        if (rem > 3u) {
+            pktBuf[pktBytes++] = 0x04u; // SysEx start or continue (3 bytes)
+            pktBuf[pktBytes++] = msg[i++];
+            pktBuf[pktBytes++] = msg[i++];
+            pktBuf[pktBytes++] = msg[i++];
+        } else if (rem == 3u) {
+            pktBuf[pktBytes++] = 0x07u; // SysEx ends with 3 bytes
+            pktBuf[pktBytes++] = msg[i++];
+            pktBuf[pktBytes++] = msg[i++];
+            pktBuf[pktBytes++] = msg[i++];
+        } else if (rem == 2u) {
+            pktBuf[pktBytes++] = 0x06u; // SysEx ends with 2 bytes
+            pktBuf[pktBytes++] = msg[i++];
+            pktBuf[pktBytes++] = msg[i++];
+            pktBuf[pktBytes++] = 0x00u;
+        } else {
+            pktBuf[pktBytes++] = 0x05u; // SysEx ends with 1 byte (0xF7)
+            pktBuf[pktBytes++] = msg[i++];
+            pktBuf[pktBytes++] = 0x00u;
+            pktBuf[pktBytes++] = 0x00u;
+        }
+        if (pktBytes >= 48u) {
+            usbMidiQueuePackets(pktBuf, pktBytes);
+            usbMidiPump();
+            pktBytes = 0;
+        }
+    }
+    if (pktBytes > 0u) {
+        usbMidiQueuePackets(pktBuf, pktBytes);
+        usbMidiPump();
+    }
+}
+
 uint8_t MidiDecoder::analyseSysexBuffer(uint8_t *sysexBuffer, uint16_t size) {
-    if (sysexBuffer[0] == 0x7d) {
-        switch (sysexBuffer[1]) {
-        case 1:
-        case 2:
-        case 3:
-        case 4:
-        case 5:
-        case 6:
+    if (size < 3 || sysexBuffer[0] != 0x7d) {
+        return 0;
+    }
+    // Legacy mixer volume control: F0 7D <1..6> <vol> F7
+    switch (sysexBuffer[1]) {
+    case 1:
+    case 2:
+    case 3:
+    case 4:
+    case 5:
+    case 6:
+        if (size >= 4) {
             this->synth->setNewMixerValueFromMidi(sysexBuffer[1] - 1, MIXER_VALUE_VOLUME, (float) sysexBuffer[2] * INV127);
-            return 1 ;
+            return 1;
+        }
+        return 0;
+    }
+
+    // Sequencer V3 Unified SysEx protocol: F0 7D 53 <cmd> ... F7
+    if (size >= 4 && sysexBuffer[1] == 0x53u) {
+        Sequencer *seq = (this->synth != 0) ? this->synth->getSequencer() : 0;
+        if (seq == 0) {
+            return 0;
+        }
+        uint8_t cmd = sysexBuffer[2];
+        switch (cmd) {
+        case 0x01: // Request global state dump (0x81)
+            seqSysex.dumpStateReq = 1u;
+            return 1;
+        case 0x02: // Transport: <0=stop | 1=start>
+            if (size < 5) return 0;
+            if (sysexBuffer[3] != 0u) {
+                seq->start();
+            } else {
+                seq->stop();
+            }
+            seqSysex.dumpStateReq = 1u;
+            return 1;
+        case 0x03: // Mute: <track 0..5> <0=unmute|1=mute|2=toggle|3=queue>
+            if (size < 6 || sysexBuffer[3] >= NUMBER_OF_TIMBRES) return 0;
+            switch (sysexBuffer[4]) {
+            case 0: seq->setMuted(sysexBuffer[3], false); break;
+            case 1: seq->setMuted(sysexBuffer[3], true); break;
+            case 2: seq->toggleMuted(sysexBuffer[3]); break;
+            case 3: seq->toggleMuteOrQueue(sysexBuffer[3]); break;
+            default: break;
+            }
+            seqSysex.dumpStateReq = 1u;
+            return 1;
+        case 0x04: // Scene: <scene 0..3> <0=recall|1=store>
+            if (size < 6 || sysexBuffer[3] >= 4u) return 0;
+            if (sysexBuffer[4] == 0u) {
+                seq->recallScene(sysexBuffer[3], false);
+            } else if (sysexBuffer[4] == 1u) {
+                seq->storeCurrentToScene(sysexBuffer[3]);
+            }
+            seqSysex.dumpStateReq = 1u;
+            return 1;
+        case 0x05: // Fill: <0|1>
+            if (size < 5) return 0;
+            if (sysexBuffer[3] != 0u) {
+                if (!seq->isFillActive()) seq->toggleFill();
+            } else {
+                seq->clearFill();
+            }
+            seqSysex.dumpStateReq = 1u;
+            return 1;
+        case 0x06: // Mute sync bar: <0=Imm|1=Bar>
+            if (size < 5) return 0;
+            if ((sysexBuffer[3] != 0u) != seq->isMuteSyncBar()) {
+                seq->toggleMuteSyncBar();
+            }
+            seqSysex.dumpStateReq = 1u;
+            return 1;
+        case 0x07: // Track volume: <track 0..5> <vol 0..127>
+            if (size < 6 || sysexBuffer[3] >= NUMBER_OF_TIMBRES) return 0;
+            this->synth->setNewMixerValueFromMidi(sysexBuffer[3], MIXER_VALUE_VOLUME, (float) (sysexBuffer[4] & 0x7Fu) * INV127);
+            return 1;
+        case 0x08: // Sidechain duck/release: <duck 0..127> <rel 0..127>
+            if (size < 6) return 0;
+            this->synthState_->mixerState.scDuckDepth_ = (float) (sysexBuffer[3] & 0x7Fu) * INV127;
+            this->synthState_->mixerState.scDuckRelease_ = (float) (sysexBuffer[4] & 0x7Fu) * INV127;
+            return 1;
+        case 0x09: { // Tempo BPM: <bpmHi> <bpmLo>
+            if (size < 6) return 0;
+            int bpm = ((int) (sysexBuffer[3] & 0x7Fu) << 7) | (int) (sysexBuffer[4] & 0x7Fu);
+            if (bpm < 10) bpm = 10;
+            if (bpm > 255) bpm = 255;
+            seq->setTempo((float) bpm);
+            return 1;
+        }
+        case 0x0A: // Assign active clip: <track 0..5> <seqId 0..23>
+            if (size < 6 || sysexBuffer[3] >= NUMBER_OF_TIMBRES || sysexBuffer[4] >= SEQ_TRACK_SEQ_COUNT) return 0;
+            seq->setInstrumentStepSeq(sysexBuffer[3], sysexBuffer[4]);
+            seqSysex.dumpStateReq = 1u;
+            return 1;
+        case 0x0B: { // Track len/div + global swing: <track 0..5> <len 1..64> <div 1..32> <swing 50..75>
+            if (size < 8 || sysexBuffer[3] >= NUMBER_OF_TIMBRES) return 0;
+            uint8_t t = sysexBuffer[3];
+            uint8_t len = sysexBuffer[4] & 0x7Fu;
+            uint8_t div = sysexBuffer[5] & 0x7Fu;
+            uint8_t sw  = sysexBuffer[6] & 0x7Fu;
+            if (len < 1u) len = 1u;
+            if (len > 64u) len = 64u;
+            if (div < 1u) div = 1u;
+            if (div > 32u) div = 32u;
+            if (sw < 50u) sw = 50u;
+            if (sw > 75u) sw = 75u;
+            seq->setNoteSteps(t, len);
+            seq->setNoteClockDiv(t, div);
+            seq->setGlobalSwing(sw);
+            seqSysex.dumpStateReq = 1u;
+            return 1;
+        }
+        case 0x0C: // Toggle kit voice mute: <track 0..5> <voiceIdx 0..10>
+            if (size < 6 || sysexBuffer[3] >= NUMBER_OF_TIMBRES) return 0;
+            seq->toggleKitVoiceMute(sysexBuffer[3], sysexBuffer[4] & 0x7Fu);
+            seqSysex.dumpStateReq = 1u;
+            return 1;
+        case 0x0D: // Assign scene clip ref: <scene 0..3> <track 0..5> <seqId 0..23>
+            if (size < 7 || sysexBuffer[3] >= 4u || sysexBuffer[4] >= NUMBER_OF_TIMBRES || sysexBuffer[5] >= SEQ_TRACK_SEQ_COUNT) return 0;
+            seq->setSceneSeqId(sysexBuffer[3], sysexBuffer[4], sysexBuffer[5]);
+            seqSysex.dumpStateReq = 1u;
+            return 1;
+        case 0x10: // Request event dump for sequence: <seqId 0..29>
+            if (size < 5 || sysexBuffer[3] >= NUMBER_OF_STEP_SEQUENCES) return 0;
+            seqSysex.dumpSeqMask |= (1u << sysexBuffer[3]);
+            return 1;
+        case 0x11: { // Upsert/delete event: <seqId> <step> <micro+64> <note> <vel> <gfHi> <gfLo> <cond>
+            if (size < 12) return 0;
+            uint8_t seqId = sysexBuffer[3] & 0x7Fu;
+            uint8_t step  = sysexBuffer[4] & 0x7Fu;
+            int mRaw      = (int) (sysexBuffer[5] & 0x7Fu) - 64;
+            uint8_t note  = sysexBuffer[6] & 0x7Fu;
+            uint8_t vel   = sysexBuffer[7] & 0x7Fu;
+            uint8_t gf    = (uint8_t) (((sysexBuffer[8] & 0x01u) << 7) | (sysexBuffer[9] & 0x7Fu));
+            uint8_t cond  = sysexBuffer[10] & 0x7Fu;
+            if (seqId >= NUMBER_OF_STEP_SEQUENCES || step >= 64u || note == 0u || note > 127u) return 0;
+            if (mRaw < -32) mRaw = -32;
+            if (mRaw > 32) mRaw = 32;
+            seq->seqRemoveEventAt(seqId, step, note);
+            if (vel > 0u) {
+                seq->seqAddEvent(seqId, step, (int8_t) mRaw, note, vel, gf, cond, 0u);
+                seq->setStepActivatedById(seqId, true);
+            } else {
+                seq->setStepActivatedById(seqId, seq->seqSequenceHasEvents(seqId));
+            }
+            return 1;
+        }
+        case 0x12: // Clear sequence: <seqId 0..29>
+            if (size < 5 || sysexBuffer[3] >= NUMBER_OF_STEP_SEQUENCES) return 0;
+            seq->seqClearSequence(sysexBuffer[3]);
+            seqSysex.dumpStateReq = 1u;
+            return 1;
+        case 0x13: { // Rotate sequence: <seqId 0..29> <dir 0=left|1=right>
+            if (size < 6 || sysexBuffer[3] >= NUMBER_OF_STEP_SEQUENCES) return 0;
+            uint8_t seqId = sysexBuffer[3];
+            uint8_t loopSteps = 16u;
+            if (seqId < SEQ_TRACK_SEQ_COUNT) {
+                uint8_t owner = (uint8_t) (seqId % NUMBER_OF_TIMBRES);
+                for (uint8_t t = 0u; t < NUMBER_OF_TIMBRES; ++t) {
+                    if (seq->getInstrumentStepSeq(t) == seqId) {
+                        owner = t;
+                        break;
+                    }
+                }
+                loopSteps = seq->getNoteSteps(owner);
+            } else {
+                loopSteps = seq->getSubSteps((int) (seqId - SEQ_SUB_SEQ_BASE));
+            }
+            seq->seqRotateSequence(seqId, (sysexBuffer[4] != 0u) ? 1 : -1, loopSteps);
+            seqSysex.dumpSeqMask |= (1u << seqId);
+            return 1;
+        }
+        case 0x14: { // Control All: <velOff+64> <gateOff+64> <microOff+64> <trpOff+64>
+            if (size < 8) return 0;
+            uint8_t b3 = sysexBuffer[3] & 0x7Fu;
+            uint8_t b4 = sysexBuffer[4] & 0x7Fu;
+            uint8_t b5 = sysexBuffer[5] & 0x7Fu;
+            uint8_t b6 = sysexBuffer[6] & 0x7Fu;
+            if (b3 == 64u && b4 == 64u && b5 == 64u && b6 == 64u) {
+                seq->reloadControlAll();
+            } else {
+                seq->setControlAll((int8_t) ((int) b3 - 64), (int8_t) ((int) b4 - 64),
+                                   (int8_t) ((int) b5 - 64), (int8_t) ((int) b6 - 64));
+            }
+            return 1;
+        }
+        default:
+            return 0;
         }
     }
     return 0;
@@ -2157,6 +2393,125 @@ void MidiDecoder::flushSequencerMidiOut() {
  */
 void MidiDecoder::processAsyncActions() {
     flushSequencerMidiOut();
+
+    // Non-blocking Sequencer V3 USB-MIDI SysEx responses (independent of MIDICONFIG_SEQ_MIDI_OUT)
+    if (this->synthState_ != 0 && this->synth != 0
+            && this->synthState_->fullState.midiConfigValue[MIDICONFIG_USB] != USBMIDI_OFF) {
+        Sequencer *seq = this->synth->getSequencer();
+        if (seq != 0) {
+            if (seqSysex.dumpStateReq != 0u) {
+                seqSysex.dumpStateReq = 0u;
+                uint8_t msg[84];
+                int p = 0;
+                msg[p++] = 0xF0u;
+                msg[p++] = 0x7Du;
+                msg[p++] = 0x53u;
+                msg[p++] = 0x81u;
+                msg[p++] = seq->isRunning() ? 1u : 0u;
+                int bpm = (int) seq->getTempo();
+                if (bpm < 0) bpm = 0;
+                if (bpm > 16383) bpm = 16383;
+                msg[p++] = (uint8_t) ((bpm >> 7) & 0x7Fu);
+                msg[p++] = (uint8_t) (bpm & 0x7Fu);
+                uint8_t actSc = seq->getActiveScene();
+                uint8_t pndSc = seq->getPendingScene();
+                msg[p++] = (actSc < 4u) ? actSc : 0x7Fu;
+                msg[p++] = (pndSc < 4u) ? pndSc : 0x7Fu;
+                uint8_t muteMask = 0u;
+                for (uint8_t t = 0u; t < NUMBER_OF_TIMBRES; ++t) {
+                    if (seq->isMuted(t)) muteMask |= (uint8_t) (1u << t);
+                }
+                msg[p++] = muteMask & 0x3Fu;
+                msg[p++] = seq->getMutePendingMask() & 0x3Fu;
+                msg[p++] = seq->isFillActive() ? 1u : 0u;
+                msg[p++] = seq->isMuteSyncBar() ? 1u : 0u;
+                msg[p++] = seq->getGlobalSwing() & 0x7Fu;
+                uint32_t poolPct = ((uint32_t) seq->seqGetActiveEventCount() * 100u) / (uint32_t) SEQ_EVENT_MAX;
+                if (poolPct > 100u) poolPct = 100u;
+                msg[p++] = (uint8_t) (poolPct & 0x7Fu);
+                int duck = (int) (this->synthState_->mixerState.scDuckDepth_ * 127.0f + 0.5f);
+                int rel  = (int) (this->synthState_->mixerState.scDuckRelease_ * 127.0f + 0.5f);
+                if (duck < 0) duck = 0; else if (duck > 127) duck = 127;
+                if (rel < 0) rel = 0; else if (rel > 127) rel = 127;
+                msg[p++] = (uint8_t) duck;
+                msg[p++] = (uint8_t) rel;
+                for (uint8_t t = 0u; t < NUMBER_OF_TIMBRES; ++t) {
+                    const MixerInstrumentState &st = this->synthState_->mixerState.instrumentState_[t];
+                    int vol = (int) (st.volume * 127.0f + 0.5f);
+                    if (vol < 0) vol = 0; else if (vol > 127) vol = 127;
+                    uint16_t km = seq->getKitVoiceMuteMask(t);
+                    msg[p++] = st.engineType & 0x7Fu;
+                    msg[p++] = seq->getInstrumentStepSeq(t) & 0x7Fu;
+                    msg[p++] = seq->getNoteSteps(t) & 0x7Fu;
+                    msg[p++] = seq->getNoteClockDiv(t) & 0x7Fu;
+                    msg[p++] = (uint8_t) vol;
+                    msg[p++] = (uint8_t) (km & 0x7Fu);
+                    msg[p++] = (uint8_t) ((km >> 7) & 0x7Fu);
+                }
+                for (uint8_t sc = 0u; sc < 4u; ++sc) {
+                    for (uint8_t t = 0u; t < NUMBER_OF_TIMBRES; ++t) {
+                        msg[p++] = seq->getSceneSeqId(sc, t) & 0x7Fu;
+                    }
+                }
+                msg[p++] = 0xF7u;
+                sendUsbSysex(msg, (uint16_t) p);
+            } else if (seqSysex.dumpActiveSeqId < NUMBER_OF_STEP_SEQUENCES || seqSysex.dumpSeqMask != 0u) {
+                if (seqSysex.dumpActiveSeqId >= NUMBER_OF_STEP_SEQUENCES) {
+                    for (uint8_t s = 0u; s < NUMBER_OF_STEP_SEQUENCES; ++s) {
+                        if ((seqSysex.dumpSeqMask & (1u << s)) != 0u) {
+                            seqSysex.dumpSeqMask &= ~(1u << s);
+                            seqSysex.dumpActiveSeqId = s;
+                            seqSysex.dumpNodeCursor = seq->seqGetHead(s);
+                            seqSysex.dumpSentCount = 0u;
+                            break;
+                        }
+                    }
+                }
+                if (seqSysex.dumpActiveSeqId < NUMBER_OF_STEP_SEQUENCES) {
+                    int sentThisPass = 0;
+                    while (seqSysex.dumpNodeCursor != 0u && seqSysex.dumpNodeCursor < SEQ_EVENT_POOL_SIZE && sentThisPass < 4) {
+                        const SeqEvent &ev = seqEvents[seqSysex.dumpNodeCursor];
+                        seqSysex.dumpNodeCursor = ev.next;
+                        if ((ev.flags & SEQ_EVT_FLAG_ZOMBIE) != 0u) {
+                            continue;
+                        }
+                        int mEnc = (int) ev.microOffset + 64;
+                        if (mEnc < 0) mEnc = 0;
+                        if (mEnc > 127) mEnc = 127;
+                        uint8_t emsg[14] = {
+                            0xF0u, 0x7Du, 0x53u, 0x90u,
+                            (uint8_t) (seqSysex.dumpActiveSeqId & 0x7Fu),
+                            (uint8_t) (ev.step & 0x3Fu),
+                            (uint8_t) (mEnc & 0x7Fu),
+                            (uint8_t) (ev.note & 0x7Fu),
+                            (uint8_t) (ev.vel & 0x7Fu),
+                            (uint8_t) ((ev.gateFlags >> 7) & 0x01u),
+                            (uint8_t) (ev.gateFlags & 0x7Fu),
+                            (uint8_t) (ev.cond & 0x7Fu),
+                            (uint8_t) (ev.flags & 0x7Fu),
+                            0xF7u
+                        };
+                        sendUsbSysex(emsg, sizeof(emsg));
+                        seqSysex.dumpSentCount++;
+                        sentThisPass++;
+                    }
+                    if (seqSysex.dumpNodeCursor == 0u || seqSysex.dumpNodeCursor >= SEQ_EVENT_POOL_SIZE) {
+                        uint8_t doneMsg[8] = {
+                            0xF0u, 0x7Du, 0x53u, 0x91u,
+                            (uint8_t) (seqSysex.dumpActiveSeqId & 0x7Fu),
+                            (uint8_t) ((seqSysex.dumpSentCount >> 7) & 0x7Fu),
+                            (uint8_t) (seqSysex.dumpSentCount & 0x7Fu),
+                            0xF7u
+                        };
+                        sendUsbSysex(doneMsg, sizeof(doneMsg));
+                        seqSysex.dumpActiveSeqId = 0xFFu;
+                        seqSysex.dumpNodeCursor = 0u;
+                    }
+                }
+            }
+        }
+    }
+
     while (asyncActions.getCount() > 0) {
         AsyncAction asyncAction = asyncActions.remove();
         switch (asyncAction.action.actionType) {

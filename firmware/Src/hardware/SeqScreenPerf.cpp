@@ -147,21 +147,34 @@ void FMDisplaySequencer::refreshPerfScreenByStep(int instrument, int &refreshSta
                 drawTrackBoxLabels(tft_);
                 break;
             case 15: {
-                // Header: "Seq 1 ->Ch1" + timbre name
+                // Header: "Seq 1A ->Ch1" + timbre name
                 tft_->fillArea(2, Y_START_SEQ + 2, 236, 18, COLOR_BLACK);
                 tft_->setCharBackgroundColor(COLOR_BLACK);
                 tft_->setCharColor(COLOR_YELLOW);
                 tft_->setCursorInPixel(X_TRK_C1, Y_START_SEQ + 6);
                 seqPrintSmallStr(tft_, "Seq ");
                 seqPrintSmallInt(tft_, instrument + 1);
+                {
+                    uint8_t seqId = sequencer_->getInstrumentStepSeq(instrument);
+                    if (seqId < SEQ_TRACK_SEQ_COUNT && (seqId % NUMBER_OF_TIMBRES) == (uint8_t) instrument) {
+                        tft_->setCharColor(COLOR_CYAN);
+                        tft_->printSmallChar((char) ('A' + (seqId / NUMBER_OF_TIMBRES)));
+                    } else {
+                        tft_->setCharColor(COLOR_CYAN);
+                        seqPrintSmallStr(tft_, ":P");
+                        int p = (int) seqId + 1;
+                        if (p < 10) tft_->printSmallChar('0');
+                        seqPrintSmallInt(tft_, p);
+                    }
+                }
 
                 uint8_t srcCh = synthState_->mixerState.instrumentState_[instrument].midiChannel;
-                tft_->setCursorInPixel(56, Y_START_SEQ + 6);
+                tft_->setCursorInPixel(74, Y_START_SEQ + 6);
                 tft_->setCharColor(COLOR_LIGHT_GRAY);
                 seqPrintSmallStr(tft_, "->");
                 seqPrintMidiChannel(tft_, srcCh, false);
 
-                tft_->setCursorInPixel(132, Y_START_SEQ + 6);
+                tft_->setCursorInPixel(138, Y_START_SEQ + 6);
                 tft_->setCharColor(COLOR_WHITE);
                 const char *tName = synthState_->getTimbreName(instrument);
                 for (int c = 0; c < 12 && tName[c] != '\0'; c++) {

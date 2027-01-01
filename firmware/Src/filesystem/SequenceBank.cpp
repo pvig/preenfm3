@@ -61,7 +61,6 @@ __attribute__((section(".ram_d2b"))) struct PFM3File preenFMSequenceAlloc[NUMBER
 __attribute__((section(".ram_d2b"))) static FIL sequenceFile;
 
 extern SeqMidiAction actions[SEQ_ACTION_SIZE];
-extern StepSeqValue stepNotes[NUMBER_OF_STEP_SEQUENCES][256];
 
 SequenceBank::SequenceBank() {
     this->numberOfFilesMax_ = NUMBEROFPREENFMSEQUENCES;
@@ -130,6 +129,9 @@ void SequenceBank::loadSequence(const struct PFM3File* bank, int patchNumber) {
             case SEQUENCE_BANK_VERSION2:
                 loadSequenceDataVersion2(&sequenceFile, patchNumber);
                 break;
+            case SEQUENCE_BANK_VERSION3:
+                loadSequenceDataVersion3(&sequenceFile, patchNumber);
+                break;
         }
         f_close(&sequenceFile);
     }
@@ -148,7 +150,7 @@ void SequenceBank::loadSequenceDataVersion1(FIL* sequenceFile, int patchNumber) 
     sequencer->setFullState((uint8_t*)storageBuffer);
 
     f_read(sequenceFile, actions, 16384, &byteRead);
-    f_read(sequenceFile, stepNotes, 12336, &byteRead);
+    sequencer->loadLegacyGridFromFile(sequenceFile, true);
 }
 
 void SequenceBank::loadSequenceDataVersion2(FIL* sequenceFile, int patchNumber) {
@@ -164,7 +166,22 @@ void SequenceBank::loadSequenceDataVersion2(FIL* sequenceFile, int patchNumber) 
     sequencer->setFullState((uint8_t*)storageBuffer);
 
     f_read(sequenceFile, actions, 16384, &byteRead);
-    f_read(sequenceFile, stepNotes, 24576, &byteRead);
+    sequencer->loadLegacyGridFromFile(sequenceFile, false);
+}
+
+void SequenceBank::loadSequenceDataVersion3(FIL* sequenceFile, int patchNumber) {
+    UINT byteRead;
+    f_lseek(sequenceFile, 4 + (SEQ_V3_SLOT_STRIDE * (uint32_t) patchNumber));
+
+    for (int i = 0; i < 1024; i++) {
+        storageBuffer[i] = 0;
+    }
+
+    f_read(sequenceFile, storageBuffer, 1024, &byteRead);
+    sequencer->setFullState((uint8_t*)storageBuffer);
+
+    f_read(sequenceFile, actions, 16384, &byteRead);
+    sequencer->loadEventsV3FromFile(sequenceFile);
 }
 
 
@@ -196,6 +213,18 @@ const char* SequenceBank::loadSequenceName(const struct PFM3File* bank, int patc
             }
             case SEQUENCE_BANK_VERSION2: {
                 f_lseek(&sequenceFile, 4 + (1024 + 16384 + 24576) * patchNumber);
+                f_read(&sequenceFile, storageBuffer, 20, &byteRead);
+                const char* sequenceNameInBuffer = sequencer->getSequenceNameInBuffer(storageBuffer);
+                for (int s = 0; s < 12; s++) {
+                    sequenceName[s] = sequenceNameInBuffer[s];
+                }
+                sequenceName[12] = 0;
+                f_close(&sequenceFile);
+                return sequenceName;
+                break;
+            }
+            case SEQUENCE_BANK_VERSION3: {
+                f_lseek(&sequenceFile, 4 + SEQ_V3_SLOT_STRIDE * (uint32_t) patchNumber);
                 f_read(&sequenceFile, storageBuffer, 20, &byteRead);
                 const char* sequenceNameInBuffer = sequencer->getSequenceNameInBuffer(storageBuffer);
                 for (int s = 0; s < 12; s++) {
@@ -251,12 +280,24 @@ void SequenceBank::createSequenceFile(const char* name) {
         // We save 1024 bytes for sequencer fullstate
         f_write(&sequenceFile, storageBuffer, 1024, &byteWritten);
 
-        // we save the sizes of the current version
-        int numberOfZeros = sizeof(actions) + sizeof(stepNotes);
-        while (numberOfZeros > 0) {
-            UINT toWrite = numberOfZeros > 1024 ? 1024 : numberOfZeros;
+        // Write 16384 B zeroed actions + SEQ_V3_EVENT_STRIDE B (starting with empty SEV3 header)
+        static const uint8_t emptySev3[16] = {
+            0x33, 0x56, 0x45, 0x53, 0x03, 0x00, 0x00, 0x00,
+            0xC5, 0x9D, 0x1C, 0x81, 0x00, 0x00, 0x00, 0x00
+        };
+        int actZeros = 16384;
+        while (actZeros > 0) {
+            UINT toWrite = (actZeros > 1024) ? 1024 : (UINT) actZeros;
             f_write(&sequenceFile, storageBuffer + 1024, toWrite, &byteWritten);
-            numberOfZeros -= byteWritten;
+            actZeros -= byteWritten;
+            HAL_Delay(1);
+        }
+        f_write(&sequenceFile, emptySev3, sizeof(emptySev3), &byteWritten);
+        int evZeros = (int) SEQ_V3_EVENT_STRIDE - (int) sizeof(emptySev3);
+        while (evZeros > 0) {
+            UINT toWrite = (evZeros > 1024) ? 1024 : (UINT) evZeros;
+            f_write(&sequenceFile, storageBuffer + 1024, toWrite, &byteWritten);
+            evZeros -= byteWritten;
             HAL_Delay(1);
         }
     }
@@ -276,7 +317,7 @@ void SequenceBank::saveSequence(const struct PFM3File* sequencePFMFile, int sequ
     sequencer->setSequenceName(sequenceName);
 
     if (f_open(&sequenceFile, fullSeqBankName, FA_WRITE) == FR_OK) {
-        f_lseek(&sequenceFile, 4 + ((1024 + 16384 + 24576) * sequenceNumber));
+        f_lseek(&sequenceFile, 4 + (SEQ_V3_SLOT_STRIDE * (uint32_t) sequenceNumber));
 
         saveSequencerData(&sequenceFile);
         f_close(&sequenceFile);
@@ -316,6 +357,9 @@ bool SequenceBank::loadDefaultSequence() {
             case SEQUENCE_BANK_VERSION2:
                 loadSequenceDataVersion2(&sequenceFile, 0);
                 break;
+            case SEQUENCE_BANK_VERSION3:
+                loadSequenceDataVersion3(&sequenceFile, 0);
+                break;
         }
         f_close(&sequenceFile);
     }
@@ -336,9 +380,60 @@ void SequenceBank::initSequence() {
 }
 
 
+bool SequenceBank::saveSequencerDataAt(FIL* file, uint32_t offset) {
+    uint32_t seqStateSize;
+    UINT byteWritten;
+
+    for (int i = 0; i < 1024; i++) {
+        storageBuffer[i] = 0;
+    }
+
+    // We copy the state to property files
+    sequencer->getFullState((uint8_t*)storageBuffer, &seqStateSize);
+
+    f_lseek(file, offset);
+    if (f_write(file, storageBuffer, 1024, &byteWritten) != FR_OK || byteWritten != 1024) {
+        return false;
+    }
+    if (f_write(file, actions, 16384, &byteWritten) != FR_OK || byteWritten != 16384) {
+        return false;
+    }
+    if (!sequencer->saveEventsV3ToFile(file, 0)) {
+        return false;
+    }
+
+    return true;
+}
+
+bool SequenceBank::loadSequencerDataAt(FIL* file, uint32_t offset, uint32_t version) {
+    UINT byteRead;
+    for (int i = 0; i < 1024; i++) {
+        storageBuffer[i] = 0;
+    }
+    f_lseek(file, offset);
+    if (f_read(file, storageBuffer, 1024, &byteRead) != FR_OK || byteRead != 1024) {
+        return false;
+    }
+    sequencer->setFullState((uint8_t*)storageBuffer);
+
+    if (f_read(file, actions, 16384, &byteRead) != FR_OK || byteRead != 16384) {
+        return false;
+    }
+    if (version == SEQUENCE_BANK_VERSION1) {
+        return sequencer->loadLegacyGridFromFile(file, true);
+    }
+    if (version == SEQUENCE_BANK_VERSION2) {
+        return sequencer->loadLegacyGridFromFile(file, false);
+    }
+    if (version == SEQUENCE_BANK_VERSION3) {
+        return sequencer->loadEventsV3FromFile(file);
+    }
+    return false;
+}
+
 bool SequenceBank::saveSequencerData(FIL* file) {
-	uint32_t seqStateSize;
-	UINT byteWritten;
+    uint32_t seqStateSize;
+    UINT byteWritten;
 
     for (int i = 0; i < 1024; i++) {
         storageBuffer[i] = 0;
@@ -348,12 +443,10 @@ bool SequenceBank::saveSequencerData(FIL* file) {
     sequencer->getFullState((uint8_t*)storageBuffer, &seqStateSize);
 
     // and save 1024 chars
-    f_write(&sequenceFile, storageBuffer, 1024, &byteWritten);
+    f_write(file, storageBuffer, 1024, &byteWritten);
 
-    f_write(&sequenceFile, actions, 16384, &byteWritten);
-    f_write(&sequenceFile, stepNotes, 24576, &byteWritten);
-
-    return true;
+    f_write(file, actions, 16384, &byteWritten);
+    return sequencer->saveEventsV3ToFile(file, 0);
 }
 
 

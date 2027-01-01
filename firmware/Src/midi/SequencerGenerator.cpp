@@ -168,15 +168,7 @@ static bool trackHasNotes(Sequencer *seq, uint8_t track) {
     if (seq == 0 || track >= NUMBER_OF_TIMBRES) {
         return false;
     }
-    StepSeqValue *buf = seq->stepGetSequence(track);
-    uint16_t limit = (uint16_t) seq->getNoteSteps(track) * 4u;
-    if (limit > 256u) limit = 256u;
-    for (uint16_t i = 0; i < limit; ++i) {
-        if (buf[i].values[2] > 0u && buf[i].values[3] > 0u) {
-            return true;
-        }
-    }
-    return false;
+    return seq->seqSequenceHasEvents(seq->getInstrumentStepSeq(track));
 }
 
 static void refreshTrackStepActivated(Sequencer *seq, uint8_t track) {
@@ -219,7 +211,7 @@ static void saveUndoTracks(Sequencer *seq, uint8_t trackMask) {
     seqGen.undoTrackMask = trackMask;
     for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
         if ((trackMask & (1u << t)) != 0u) {
-            memcpy(seqGen.undoSteps[t], seq->stepGetSequence(t), sizeof(StepSeqValue) * 256u);
+            seq->unpackSequenceToGrid(seq->getInstrumentStepSeq(t), seqGen.undoSteps[t], seqGen.uniqueCounter);
             seqGen.undoStepActivated[t] = seq->isStepActivated(t) ? 1u : 0u;
             seqGen.undoNoteDiv[t] = seq->getNoteClockDiv(t);
             seqGen.undoNoteSteps[t] = seq->getNoteSteps(t);
@@ -243,13 +235,13 @@ static void saveUndoScenes() {
 
 static void saveAnchorTrack(Sequencer *seq, uint8_t track) {
     if (seq == 0 || track >= NUMBER_OF_TIMBRES) return;
-    memcpy(seqGen.anchorSteps[track], seq->stepGetSequence(track), sizeof(StepSeqValue) * 256u);
+    seq->unpackSequenceToGrid(seq->getInstrumentStepSeq(track), seqGen.anchorSteps[track], seqGen.uniqueCounter);
     seqGen.anchorValidMask |= (uint8_t) (1u << track);
 }
 
 static void clearTrackSteps(Sequencer *seq, uint8_t track) {
-    StepSeqValue *buf = seq->stepGetSequence(track);
-    memset(buf, 0, sizeof(StepSeqValue) * 256u);
+    if (seq == 0 || track >= NUMBER_OF_TIMBRES) return;
+    seq->seqClearSequence(seq->getInstrumentStepSeq(track));
 }
 
 static void writeStepEvent(StepSeqValue *buf, uint16_t startSub, uint16_t lenSub, uint16_t limitSub,
@@ -284,23 +276,15 @@ static void writeRatchetEvent(StepSeqValue *buf, uint16_t startSub, uint16_t lim
 // ---------------------------------------------------------------------------
 static bool subHasNotes(Sequencer *seq, uint8_t subIdx) {
     if (seq == 0 || subIdx >= SEQ_SUB_COUNT) return false;
-    StepSeqValue *sbuf = seq->subGetSequence(subIdx);
-    uint16_t lim = (uint16_t) seq->getSubSteps(subIdx) * 4u;
-    if (lim > 256u) lim = 256u;
-    for (uint16_t i = 0; i < lim; ++i) {
-        if (sbuf[i].values[2] > 0u && sbuf[i].values[3] > 0u) {
-            return true;
-        }
-    }
-    return false;
+    return seq->seqSequenceHasEvents((uint8_t) (SEQ_SUB_SEQ_BASE + subIdx));
 }
 
 static void populateSubIfEmpty(Sequencer *seq, uint8_t subIdx, uint8_t style, uint8_t root, uint8_t genScale) {
     if (seq == 0 || subIdx >= SEQ_SUB_COUNT || subHasNotes(seq, subIdx)) {
         return; // Never overwrite an existing user Sub!
     }
-    StepSeqValue *sbuf = seq->subGetSequence(subIdx);
-    memset(sbuf, 0, sizeof(StepSeqValue) * 256u);
+    uint8_t subSeqId = (uint8_t) (SEQ_SUB_SEQ_BASE + subIdx);
+    seq->seqClearSequence(subSeqId);
     seq->setSubSteps(subIdx, 4u);
     seq->setSubClockDiv(subIdx, 1u);
 
@@ -314,8 +298,9 @@ static void populateSubIfEmpty(Sequencer *seq, uint8_t subIdx, uint8_t style, ui
         };
         uint8_t fSel = (uint8_t) ((subIdx + seqGenRandRange(3u)) % 3u);
         for (uint8_t k = 0; k < 4u; ++k) {
-            writeStepEvent(sbuf, (uint16_t) k * 4u, 2u, 16u, fillVel[k], &fillPitches[fSel][k], 1u);
+            seq->seqAddEvent(subSeqId, k, 0, fillPitches[fSel][k], fillVel[k], 2u, 0u, 0u);
         }
+        seq->setStepActivatedById(subSeqId, true);
         return;
     }
 
@@ -334,8 +319,9 @@ static void populateSubIfEmpty(Sequencer *seq, uint8_t subIdx, uint8_t style, ui
     for (uint8_t k = 0; k < 4u; ++k) {
         uint8_t note = scale[ornPatterns[pSel][k] % (uint8_t) scLen];
         uint8_t vel = (uint8_t) (76u + k * 12u);
-        writeStepEvent(sbuf, (uint16_t) k * 4u, 3u, 16u, vel, &note, 1u);
+        seq->seqAddEvent(subSeqId, k, 0, note, vel, 3u, 0u, 0u);
     }
+    seq->setStepActivatedById(subSeqId, true);
 }
 
 static void populateThemeSubIfEmpty(Sequencer *seq, uint8_t subIdx, uint8_t root, uint8_t genScale,
@@ -343,10 +329,9 @@ static void populateThemeSubIfEmpty(Sequencer *seq, uint8_t subIdx, uint8_t root
     if (seq == 0 || subIdx >= SEQ_SUB_COUNT || subHasNotes(seq, subIdx)) {
         return; // Reuse existing user-composed Sub theme!
     }
-    StepSeqValue *sbuf = seq->subGetSequence(subIdx);
-    memset(sbuf, 0, sizeof(StepSeqValue) * 256u);
+    uint8_t subSeqId = (uint8_t) (SEQ_SUB_SEQ_BASE + subIdx);
+    seq->seqClearSequence(subSeqId);
     const uint8_t subSteps = 8u;
-    const uint16_t subLim = (uint16_t) subSteps * 4u;
     seq->setSubSteps(subIdx, subSteps);
     seq->setSubClockDiv(subIdx, 1u);
 
@@ -360,6 +345,7 @@ static void populateThemeSubIfEmpty(Sequencer *seq, uint8_t subIdx, uint8_t root
     buildEuclideanMask(subSteps, pulses, 0u, rMask);
 
     int curDeg = 0;
+    bool wroteAny = false;
     for (uint8_t s = 0; s < subSteps; ++s) {
         if (rMask[s] == 0u) continue;
         if (s == 0u) {
@@ -371,9 +357,11 @@ static void populateThemeSubIfEmpty(Sequencer *seq, uint8_t subIdx, uint8_t root
         }
         uint8_t note = scale[curDeg];
         uint8_t vel = (s == 0u) ? (uint8_t) (106u + seqGenRandRange(16u)) : (uint8_t) (74u + seqGenRandRange(34u));
-        uint16_t gate = ((s + 1u < subSteps) && rMask[s + 1u] == 0u && spice >= 30u) ? 8u : 3u;
-        writeStepEvent(sbuf, (uint16_t) s * 4u, gate, subLim, vel, &note, 1u);
+        uint8_t gateCode = ((s + 1u < subSteps) && rMask[s + 1u] == 0u && spice >= 30u) ? 8u : 3u;
+        seq->seqAddEvent(subSeqId, s, 0, note, vel, gateCode, 0u, 0u);
+        wroteAny = true;
     }
+    seq->setStepActivatedById(subSeqId, wroteAny);
 }
 
 static void writeHyperstepEvent(StepSeqValue *buf, uint16_t startSub, uint16_t lenSub, uint16_t limitSub,
@@ -731,8 +719,8 @@ static void generateDrum909Track(Sequencer *seq, uint8_t track, uint8_t density,
     uint16_t limitSub = (uint16_t) steps * 4u;
     if (limitSub > 256u) limitSub = 256u;
 
-    StepSeqValue *buf = seq->stepGetSequence(track);
-    clearTrackSteps(seq, track);
+    StepSeqValue *buf = seq->getSharedGridBridgeBuf();
+    memset(buf, 0, sizeof(StepSeqValue) * 256u);
 
     const bool is606 = seq->isTimbreDrum606(track);
     const uint8_t rideCymNote = is606 ? 49u : 51u; // 606 CY (49) vs 909 Ride (51)
@@ -996,6 +984,7 @@ static void generateDrum909Track(Sequencer *seq, uint8_t track, uint8_t density,
         }
     }
 
+    seq->packGridToSequence(seq->getInstrumentStepSeq(track), buf, steps);
     setTrackProfile(seq, track, SEQ_TRK_FAM_PERC, 36u, 51u, 0u);
     refreshTrackStepActivated(seq, track);
 }
@@ -1018,8 +1007,8 @@ static void generateTb303Track(Sequencer *seq, uint8_t track, uint8_t density, u
         buildHarmonicGrid(seq, root, genScale, seqGen.activeHarmEngine, spice, (uint16_t) steps);
     }
 
-    StepSeqValue *buf = seq->stepGetSequence(track);
-    clearTrackSteps(seq, track);
+    StepSeqValue *buf = seq->getSharedGridBridgeBuf();
+    memset(buf, 0, sizeof(StepSeqValue) * 256u);
 
     uint8_t scale[32];
     int scLen = buildScaleNotes(root, genScale, 36u, 60u, scale, 32);
@@ -1077,6 +1066,7 @@ static void generateTb303Track(Sequencer *seq, uint8_t track, uint8_t density, u
         writeStepEvent(buf, (uint16_t) st * 4u, gateSub, limitSub, stepVel[st], &stepNote[st], 1u);
     }
 
+    seq->packGridToSequence(seq->getInstrumentStepSeq(track), buf, steps);
     setTrackProfile(seq, track, SEQ_TRK_FAM_MELODIC, 36u, 60u, 0u);
     if (!seq->isTrackHarmFollow(track)) {
         seq->setTrackHarmFollow(track, true);
@@ -1101,8 +1091,8 @@ static void generateSyrinxTrack(Sequencer *seq, uint8_t track, uint8_t density, 
     uint16_t limitSub = (uint16_t) steps * 4u;
     if (limitSub > 256u) limitSub = 256u;
 
-    StepSeqValue *buf = seq->stepGetSequence(track);
-    clearTrackSteps(seq, track);
+    StepSeqValue *buf = seq->getSharedGridBridgeBuf();
+    memset(buf, 0, sizeof(StepSeqValue) * 256u);
 
     static const uint8_t kSpeciesPool[12] = {
         38u, 38u, // VOX (Talking Creature)
@@ -1180,6 +1170,7 @@ static void generateSyrinxTrack(Sequencer *seq, uint8_t track, uint8_t density, 
         st = (uint8_t) (st + minPause + seqGenRandRange(spanPause));
     }
 
+    seq->packGridToSequence(seq->getInstrumentStepSeq(track), buf, steps);
     setTrackProfile(seq, track, SEQ_TRK_FAM_PERC, 36u, 43u, 0u);
     seq->generateSyrinxMotion(track, spice);
     refreshTrackStepActivated(seq, track);
@@ -1221,8 +1212,8 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
         buildHarmonicGrid(seq, root, genScale, harmEngine, spice, (uint16_t) steps * (uint16_t) trackDiv);
     }
 
-    StepSeqValue *buf = seq->stepGetSequence(track);
-    clearTrackSteps(seq, track);
+    StepSeqValue *buf = seq->getSharedGridBridgeBuf();
+    memset(buf, 0, sizeof(StepSeqValue) * 256u);
 
     // Special case: MOTIF (places 1 theme in Sub 1..3 — or reuses existing user Sub —
     // and sequences harmonically transposed Hyperstep blocks locked to HarmonicGrid)
@@ -1253,6 +1244,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
             uint16_t len = (density < 55u && maxLen >= 12u) ? (uint16_t) (maxLen - 4u) : maxLen;
             writeHyperstepEvent(buf, pos, len, limitSub, subIdx, (int8_t) trp);
         }
+        seq->packGridToSequence(seq->getInstrumentStepSeq(track), buf, steps);
         setTrackProfile(seq, track, SEQ_TRK_FAM_MOTIF, 48u, 72u, subIdx);
         if (!seq->isTrackHarmFollow(track)) seq->setTrackHarmFollow(track, true);
         refreshTrackStepActivated(seq, track);
@@ -1312,6 +1304,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
                 writeStepEvent(buf, startSub, durSub, limitSub, vel, hs.notes, nCount);
             }
         }
+        seq->packGridToSequence(seq->getInstrumentStepSeq(track), buf, steps);
         setTrackProfile(seq, track, SEQ_TRK_FAM_CHORD, 42u, 80u, 0u);
         if (!seq->isTrackHarmFollow(track)) seq->setTrackHarmFollow(track, true);
         refreshTrackStepActivated(seq, track);
@@ -1713,6 +1706,7 @@ static void generateSingleTrack(Sequencer *seq, uint8_t track, uint8_t style, ui
         writeHyperstepEvent(buf, hsStart, hsLen, limitSub, subIdx, 0);
     }
 
+    seq->packGridToSequence(seq->getInstrumentStepSeq(track), buf, steps);
     setTrackProfile(seq, track, (style == SEQ_GEN_STYLE_PERC) ? (uint8_t) SEQ_TRK_FAM_PERC : (uint8_t) SEQ_TRK_FAM_MELODIC,
                     minPitch, maxPitch, 0u);
     if (style != SEQ_GEN_STYLE_PERC && !seq->isTrackHarmFollow(track)) {
@@ -2070,15 +2064,27 @@ static void mutateChordTrack(StepSeqValue *buf, uint8_t steps, uint16_t limitSub
     }
 }
 
-static void mutateSingleTrack(Sequencer *seq, uint8_t track, uint8_t mutPct, uint8_t spice, bool notesOnly, bool rhythmOnly) {
+static void pruneRatchetsOnTrack(Sequencer *seq, uint8_t track, uint8_t st, uint16_t lim, uint8_t spice) {
+    uint8_t seqId = seq->getInstrumentStepSeq(track);
+    StepSeqValue *buf = seq->getSharedGridBridgeBuf();
+    seq->unpackSequenceToGrid(seqId, buf, seqGen.uniqueCounter);
+    pruneRatchetsInTrack(buf, st, lim, spice);
+    seq->packGridToSequence(seqId, buf, st);
+}
+
+static void mutateSingleTrack(Sequencer *seq, uint8_t track, uint8_t mutPct, uint8_t spice, bool notesOnly, bool rhythmOnly, int seqIdOverride = -1) {
     if (seq == 0 || track >= NUMBER_OF_TIMBRES) {
         return;
     }
+    uint8_t seqId = (seqIdOverride >= 0 && seqIdOverride < SEQ_TRACK_SEQ_COUNT)
+        ? (uint8_t) seqIdOverride
+        : seq->getInstrumentStepSeq(track);
     uint8_t steps = seq->getNoteSteps(track);
     uint16_t limitSub = (uint16_t) steps * 4u;
     if (limitSub > 256u) limitSub = 256u;
 
-    StepSeqValue *buf = seq->stepGetSequence(track);
+    StepSeqValue *buf = seq->getSharedGridBridgeBuf();
+    seq->unpackSequenceToGrid(seqId, buf, seqGen.uniqueCounter);
     uint8_t root = seq->getScaleRoot();
     uint8_t scaleType = seq->getScaleType();
 
@@ -2087,7 +2093,8 @@ static void mutateSingleTrack(Sequencer *seq, uint8_t track, uint8_t mutPct, uin
     // Dispatch 1: MOTIF (Hyperstep blocks)
     if (prof.family == SEQ_TRK_FAM_MOTIF) {
         mutateMotifTrack(buf, steps, limitSub, mutPct, spice, rhythmOnly);
-        refreshTrackStepActivated(seq, track);
+        seq->packGridToSequence(seqId, buf, steps);
+        seq->setStepActivatedById(seqId, seq->seqSequenceHasEvents(seqId));
         return;
     }
 
@@ -2109,22 +2116,26 @@ static void mutateSingleTrack(Sequencer *seq, uint8_t track, uint8_t mutPct, uin
     }
 
     if (activeCount == 0u) {
-        // Nothing to mutate -> generate fresh track
-        generateSingleTrack(seq, track, seqGen.trackStyle, seqGen.density, spice);
+        // Nothing to mutate -> generate fresh track (only when targeting live track)
+        if (seqIdOverride < 0) {
+            generateSingleTrack(seq, track, seqGen.trackStyle, seqGen.density, spice);
+        }
         return;
     }
 
     // Dispatch 2: PERC (Harm:Off / Drums)
     if (prof.family == SEQ_TRK_FAM_PERC) {
         mutatePercTrack(buf, steps, limitSub, activeSteps, activeCount, mutPct, spice, rhythmOnly);
-        refreshTrackStepActivated(seq, track);
+        seq->packGridToSequence(seqId, buf, steps);
+        seq->setStepActivatedById(seqId, seq->seqSequenceHasEvents(seqId));
         return;
     }
 
     // Dispatch 3: CHORD (Polyphonic voicings)
     if (prof.family == SEQ_TRK_FAM_CHORD) {
         mutateChordTrack(buf, steps, limitSub, activeSteps, activeCount, prof, root, scaleType, mutPct, rhythmOnly);
-        refreshTrackStepActivated(seq, track);
+        seq->packGridToSequence(seqId, buf, steps);
+        seq->setStepActivatedById(seqId, seq->seqSequenceHasEvents(seqId));
         return;
     }
 
@@ -2145,7 +2156,8 @@ static void mutateSingleTrack(Sequencer *seq, uint8_t track, uint8_t mutPct, uin
                 }
             }
         }
-        refreshTrackStepActivated(seq, track);
+        seq->packGridToSequence(seqId, buf, steps);
+        seq->setStepActivatedById(seqId, seq->seqSequenceHasEvents(seqId));
         return;
     }
 
@@ -2219,7 +2231,8 @@ static void mutateSingleTrack(Sequencer *seq, uint8_t track, uint8_t mutPct, uin
         }
     }
 
-    refreshTrackStepActivated(seq, track);
+    seq->packGridToSequence(seqId, buf, steps);
+    seq->setStepActivatedById(seqId, seq->seqSequenceHasEvents(seqId));
 }
 
 // ---------------------------------------------------------------------------
@@ -2251,6 +2264,7 @@ static void applySceneArcRecipe(Sequencer *seq, uint8_t recipeIdx, uint8_t spice
             dst.muteMask = sp.muteMask;
             for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
                 dst.roles[t] = sp.roles[t];
+                dst.seqId[t] = seq->getInstrumentStepSeq(t);
             }
             dst.hasArp = arpDetached ? 1u : 0u;
             for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
@@ -2287,6 +2301,7 @@ static void applySceneArcRecipe(Sequencer *seq, uint8_t recipeIdx, uint8_t spice
             for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
                 dst.roles[t] = (sc == 2u && t == 0u) ? CPT_PART_EVEN
                              : ((sc == 2u && t == 1u) ? CPT_PART_ODD : CPT_PART_ALL);
+                dst.seqId[t] = seq->getInstrumentStepSeq(t);
             }
             dst.hasArp = arpDetached ? 1u : 0u;
             memset(dst.arp, 0, sizeof(dst.arp));
@@ -2478,7 +2493,7 @@ bool seqGenChangeParam(Sequencer *seq, int encoder, int ticks) {
                     uint8_t st = seq->getNoteSteps(t);
                     uint16_t lim = (uint16_t) st * 4u;
                     if (lim > 256u) lim = 256u;
-                    pruneRatchetsInTrack(seq->stepGetSequence(t), st, lim, seqGen.spice);
+                    pruneRatchetsOnTrack(seq, t, st, lim, seqGen.spice);
                     if ((seqGen.anchorValidMask & (1u << t)) != 0u) {
                         pruneRatchetsInTrack(seqGen.anchorSteps[t], st, lim, seqGen.spice);
                     }
@@ -2513,8 +2528,8 @@ static void generateRoleSupportTrack(Sequencer *seq, uint8_t track, bool highLay
     uint8_t scaleType = seq->getScaleType();
     uint8_t genScale = (scaleType == 0u) ? (uint8_t) SC_PMAJ : scaleType;
 
-    StepSeqValue *buf = seq->stepGetSequence(track);
-    clearTrackSteps(seq, track);
+    StepSeqValue *buf = seq->getSharedGridBridgeBuf();
+    memset(buf, 0, sizeof(StepSeqValue) * 256u);
 
     uint8_t minPitch = highLayer ? 72u : 36u;
     uint8_t maxPitch = highLayer ? 86u : 47u;
@@ -2564,6 +2579,7 @@ static void generateRoleSupportTrack(Sequencer *seq, uint8_t track, bool highLay
         uint16_t gateSub = highLayer ? 4u : 3u;
         writeStepEvent(buf, (uint16_t) s * 4u, gateSub, limitSub, vel, &note, 1u);
     }
+    seq->packGridToSequence(seq->getInstrumentStepSeq(track), buf, steps);
     setTrackProfile(seq, track, SEQ_TRK_FAM_MELODIC, minPitch, maxPitch, 0u);
     if (!seq->isTrackHarmFollow(track)) seq->setTrackHarmFollow(track, true);
     refreshTrackStepActivated(seq, track);
@@ -2580,9 +2596,6 @@ static void generateDrumRoleTrack(Sequencer *seq, uint8_t track, uint8_t drumRol
     uint16_t limitSub = (uint16_t) steps * 4u;
     if (limitSub > 256u) limitSub = 256u;
 
-    StepSeqValue *buf = seq->stepGetSequence(track);
-    clearTrackSteps(seq, track);
-
     if (seq->isTimbreSyrinx(track)) {
         generateSyrinxTrack(seq, track, density, spice);
         return;
@@ -2591,6 +2604,9 @@ static void generateDrumRoleTrack(Sequencer *seq, uint8_t track, uint8_t drumRol
         generateDrum909Track(seq, track, density, spice);
         return;
     }
+
+    StepSeqValue *buf = seq->getSharedGridBridgeBuf();
+    memset(buf, 0, sizeof(StepSeqValue) * 256u);
 
     for (uint8_t s = 0; s < steps; ++s) {
         uint8_t beatPos = s & 15u;
@@ -2661,6 +2677,7 @@ static void generateDrumRoleTrack(Sequencer *seq, uint8_t track, uint8_t drumRol
         uint16_t hsStart = (limitSub >= hsLen) ? (uint16_t) (limitSub - hsLen) : 0u;
         writeHyperstepEvent(buf, hsStart, hsLen, limitSub, subIdx, 0);
     }
+    seq->packGridToSequence(seq->getInstrumentStepSeq(track), buf, steps);
     setTrackProfile(seq, track, SEQ_TRK_FAM_PERC, 36u, 64u, 0u);
     refreshTrackStepActivated(seq, track);
 }
@@ -2772,6 +2789,31 @@ static void orchestrateActiveTracks(Sequencer *seq, bool sceneMode, uint8_t scen
 // ---------------------------------------------------------------------------
 // Button Actions (B1..B5)
 // ---------------------------------------------------------------------------
+static void generateMultiSceneVariations(Sequencer *seq) {
+    if (seq == 0) return;
+    // Generate distinct clip variations into S2..S4 (seqId = sc*6 + t) when pool has headroom
+    for (uint8_t sc = 1u; sc < SEQ_SCENE_COUNT; ++sc) {
+        SeqScene &dst = seqExtra.scenes[sc];
+        for (uint8_t t = 0u; t < NUMBER_OF_TIMBRES; ++t) {
+            uint8_t srcId = seqExtra.scenes[0].seqId[t];
+            uint8_t dstId = (uint8_t) (sc * NUMBER_OF_TIMBRES + t);
+            if (dstId != srcId && seq->seqSequenceHasEvents(srcId)
+                    && seq->seqGetActiveEventCount() < (SEQ_EVENT_MAX - 180u)) {
+                if (seq->seqCopySequence(srcId, dstId)) {
+                    dst.seqId[t] = dstId;
+                    uint8_t varMut = (uint8_t) (12u + sc * 6u + (seqGen.spice / 8u));
+                    if (varMut > 60u) varMut = 60u;
+                    mutateSingleTrack(seq, t, varMut, seqGen.spice, false, (sc == 1u), (int) dstId);
+                } else {
+                    dst.seqId[t] = srcId;
+                }
+            } else {
+                dst.seqId[t] = srcId;
+            }
+        }
+    }
+}
+
 void seqGenActionGen(Sequencer *seq) {
     ensureInit();
     if (seq == 0) return;
@@ -2850,6 +2892,7 @@ void seqGenActionGen(Sequencer *seq) {
                 drumSlot++;
             }
             applySceneArcRecipe(seq, seqGen.sceneStyle, seqGen.spice);
+            generateMultiSceneVariations(seq);
             setLastActionMsg("Kit: ", seqGenGetStyleLabel());
             return;
         }
@@ -2864,6 +2907,7 @@ void seqGenActionGen(Sequencer *seq) {
         }
         orchestrateActiveTracks(seq, true, baseStyle);
         applySceneArcRecipe(seq, seqGen.sceneStyle, seqGen.spice);
+        generateMultiSceneVariations(seq);
         setLastActionMsg("Full: ", seqGenGetStyleLabel());
     }
 }
@@ -2944,12 +2988,14 @@ void seqGenActionUndo(Sequencer *seq) {
     if ((seqGen.undoValid & 1u) != 0u) {
         for (uint8_t t = 0; t < NUMBER_OF_TIMBRES; ++t) {
             if ((seqGen.undoTrackMask & (1u << t)) != 0u) {
-                StepSeqValue *cur = seq->stepGetSequence(t);
-                for (uint16_t i = 0; i < 256u; ++i) {
-                    StepSeqValue tmp = cur[i];
-                    cur[i] = seqGen.undoSteps[t][i];
-                    seqGen.undoSteps[t][i] = tmp;
-                }
+                uint8_t seqId = seq->getInstrumentStepSeq(t);
+                StepSeqValue *bridge = seq->getSharedGridBridgeBuf();
+                seq->unpackSequenceToGrid(seqId, bridge, seqGen.uniqueCounter);
+                uint8_t packSteps = (seqGen.undoNoteSteps[t] >= 1u && seqGen.undoNoteSteps[t] <= 64u)
+                    ? seqGen.undoNoteSteps[t]
+                    : seq->getNoteSteps(t);
+                seq->packGridToSequence(seqId, seqGen.undoSteps[t], packSteps);
+                memcpy(seqGen.undoSteps[t], bridge, sizeof(StepSeqValue) * 256u);
                 uint8_t curDiv = seq->getNoteClockDiv(t);
                 seq->setNoteClockDiv(t, seqGen.undoNoteDiv[t]);
                 seqGen.undoNoteDiv[t] = curDiv;
@@ -3020,7 +3066,7 @@ bool seqGenEvolveTrack(Sequencer *seq, uint8_t track, uint8_t mode, uint8_t mutP
             if (seqGen.spice < 50u) {
                 pruneRatchetsInTrack(seqGen.anchorSteps[track], st, lim, seqGen.spice);
             }
-            memcpy(seq->stepGetSequence(track), seqGen.anchorSteps[track], sizeof(StepSeqValue) * 256u);
+            seq->packGridToSequence(seq->getInstrumentStepSeq(track), seqGen.anchorSteps[track], st);
         } else if (trackHasNotes(seq, track)) {
             saveAnchorTrack(seq, track);
         }
@@ -3036,12 +3082,14 @@ bool seqGenEvolveTrack(Sequencer *seq, uint8_t track, uint8_t mode, uint8_t mutP
             // Even when skipping a new mutation, clean excess ratchets if Spice was lowered
             uint16_t lim = (uint16_t) steps * 4u;
             if (lim > 256u) lim = 256u;
-            pruneRatchetsInTrack(seq->stepGetSequence(track), steps, lim, seqGen.spice);
+            pruneRatchetsOnTrack(seq, track, steps, lim, seqGen.spice);
             return false;
         }
         // Elastic drift: restore 1 self-contained 16th-note slot from anchor to prevent runaway drift
         if ((seqGen.anchorValidMask & (1u << track)) != 0u && steps > 0u) {
-            StepSeqValue *buf = seq->stepGetSequence(track);
+            uint8_t seqId = seq->getInstrumentStepSeq(track);
+            StepSeqValue *buf = seq->getSharedGridBridgeBuf();
+            seq->unpackSequenceToGrid(seqId, buf, seqGen.uniqueCounter);
             uint16_t lim = (uint16_t) steps * 4u;
             if (lim > 256u) lim = 256u;
             uint8_t s = (uint8_t) seqGenRandRange(steps);
@@ -3049,6 +3097,7 @@ bool seqGenEvolveTrack(Sequencer *seq, uint8_t track, uint8_t mode, uint8_t mutP
                 for (uint8_t sub = 0u; sub < 4u; ++sub) {
                     buf[s * 4u + sub] = seqGen.anchorSteps[track][s * 4u + sub];
                 }
+                seq->packGridToSequence(seqId, buf, steps);
             }
         }
     }
@@ -3217,14 +3266,14 @@ void seqGenGetPreviewStep(Sequencer *seq, uint8_t stepIdx, uint8_t &velOut, bool
             }
         }
     }
-    StepSeqValue *buf = seq->stepGetSequence(t);
-    uint16_t idx = (uint16_t) stepIdx * 4u;
-    uint8_t v3 = buf[idx].values[3];
-    if (v3 >= SEQ_STEP_SUB_BASE && v3 < (SEQ_STEP_SUB_BASE + SEQ_SUB_COUNT)) {
+    SeqEvent evs[2];
+    int n = seq->seqCollectStepEvents(seq->getInstrumentStepSeq(t), stepIdx, evs, 0, 2);
+    if (n <= 0) return;
+    if (evs[0].note >= SEQ_STEP_SUB_BASE && evs[0].note < (SEQ_STEP_SUB_BASE + SEQ_SUB_COUNT)) {
         velOut = 112u;
         isChordOut = true;
         return;
     }
-    velOut = buf[idx].values[2];
-    isChordOut = (buf[idx].values[4] > 0u);
+    velOut = evs[0].vel;
+    isChordOut = (n > 1);
 }

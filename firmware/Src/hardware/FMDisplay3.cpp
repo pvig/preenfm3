@@ -212,6 +212,7 @@ void FMDisplay3::newSynthMode(FullState *fullState) {
 int FMDisplay3::rowInc(MenuState menuState) {
     switch (menuState) {
         case MENU_MIXER_SAVE_ENTER_NAME:
+        case MENU_PERF_SAVE_ENTER_NAME:
         case MENU_SEQUENCER_SAVE_ENTER_NAME:
         case MENU_PRESET_SAVE_ENTER_NAME:
         case MAIN_MENU:

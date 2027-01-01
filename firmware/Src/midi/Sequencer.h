@@ -25,7 +25,20 @@ class Synth;
 class FMDisplaySequencer;
 
 #define SEQ_ACTION_SIZE 2048
-#define NUMBER_OF_STEP_SEQUENCES 12
+#define SEQ_TRACK_SEQ_COUNT      24
+#define SEQ_SUB_COUNT            6
+#define SEQ_SUB_SEQ_BASE         SEQ_TRACK_SEQ_COUNT
+#define NUMBER_OF_STEP_SEQUENCES (SEQ_TRACK_SEQ_COUNT + SEQ_SUB_COUNT) // 30
+#define LEGACY_V4_STEP_SEQUENCES 12
+
+#define SEQ_EVENT_MAX            1638
+#define SEQ_EVENT_POOL_SIZE      (SEQ_EVENT_MAX + 1) // index 0 = sentinel
+#define SEQ_PENDING_MAX          95
+#define SEQ_PENDING_POOL_SIZE    (SEQ_PENDING_MAX + 1) // index 0 = sentinel
+
+#define SEQ_GATE_TIE             63u
+#define SEQ_EVT_FLAG_MUTED       0x01u
+#define SEQ_EVT_FLAG_ZOMBIE      0x02u
 
 #define SEQ_ACTION_SIZE_INV (1.0f/(float)SEQ_ACTION_SIZE)
 #define SEQ_LAST_ACTION_INDEX SEQ_LAST_ACTION_SIZE-1
@@ -38,10 +51,11 @@ enum SEQ_VERSION {
     SEQ_VERSION1 = 1,
     SEQ_VERSION2,
     SEQ_VERSION3,
-    SEQ_VERSION4
+    SEQ_VERSION4,
+    SEQ_VERSION5
 };
 
-#define SEQ_CURRENT_VERSION SEQ_VERSION4
+#define SEQ_CURRENT_VERSION SEQ_VERSION5
 
 enum SeqTrackFamily {
     SEQ_TRK_FAM_UNKNOWN = 0,
@@ -101,7 +115,6 @@ struct SeqTrackProfile {
     uint8_t subIdx;    // Associated Sub 0..5 (for MOTIF)
 };
 
-#define SEQ_SUB_COUNT          6
 #define SEQ_SCENE_COUNT        4
 #define SEQ_SPEED_COUNT        7   // 0=/32, 1=/16, 2=/8, 3=/4, 4=/2, 5=x1, 6=x2
 #define SEQ_SPEED_NORMAL       5u  // x1
@@ -131,9 +144,8 @@ struct SeqMidiAction {
 };
 
 /**
- * unique / values[0..1] = position
- * values[2] = velocity
- * values[3...8] 6 notes
+ * Legacy grid bridge representation (256 substeps/track, used only for
+ * SequencerGenerator bridge and V1/V2 .seq migration in main loop).
  */
 union StepSeqValue {
     uint64_t full;
@@ -141,6 +153,42 @@ union StepSeqValue {
     uint16_t unique;
 };
 
+struct SeqEvent {
+    uint16_t next;        // Next pool index (0 = end/sentinel)
+    uint8_t  step;        // 0..63 (1/16th step)
+    int8_t   microOffset; // -32..+32 ticks around step (1 step = 64 ticks)
+    uint8_t  note;        // 0..127 MIDI pitch, or SEQ_STEP_SUB_BASE..+5 for Hyperstep Sub1..6
+    uint8_t  vel;         // 1..127 velocity (or SEQ_SUB_TRANSP_ZERO + trp for Hyperstep)
+    uint8_t  gateFlags;   // bits 0..5: gateCode (1..62, 63=TIE/SLIDE) | bits 6..7: ratchet (0..3 -> x1..x4)
+    uint8_t  cond;        // 0=ALWAYS, 1..99=PROB%, 100=FILL, 101=!FILL, 102=1ST, 103=!1ST, 104=PRE, 105=!PRE, 106..121=A:B
+    uint8_t  flags;       // bit 0: muted, bit 1: zombie
+    uint8_t  reserved;
+};
+static_assert(sizeof(SeqEvent) == 10, "SeqEvent must be 10 bytes");
+
+struct SeqDiskEvent {
+    uint8_t seqId;
+    uint8_t step;
+    int8_t  microOffset;
+    uint8_t note;
+    uint8_t vel;
+    uint8_t gateFlags;
+    uint8_t cond;
+    uint8_t flags;
+};
+static_assert(sizeof(SeqDiskEvent) == 8, "SeqDiskEvent must be 8 bytes");
+
+struct SeqPending {
+    uint16_t when; // Remaining absTicks until firing
+    uint8_t  note; // Emitted MIDI pitch
+    uint8_t  vel;  // 0 = NoteOff, 1..127 = NoteOn (ratchet)
+    uint8_t  tag;  // Track index (0..5)
+    uint8_t  next; // Next pool index (0 = end/sentinel)
+};
+static_assert(sizeof(SeqPending) == 6, "SeqPending must be 6 bytes");
+
+
+struct SeqTrackExtra;
 
 class Sequencer {
 public:
@@ -245,7 +293,57 @@ public:
     bool isTimbreEfm(uint8_t timbre) const;
     bool isTimbreOrg(uint8_t timbre) const;
     bool isTimbreSyrinx(uint8_t timbre) const;
+    bool isTimbreKitEngine(uint8_t timbre) const;
+    int  getKitVoiceCount(uint8_t timbre) const;
+    uint8_t getKitVoiceMidiNote(uint8_t timbre, uint8_t voiceIdx) const;
+    const char* getKitVoiceLabel(uint8_t timbre, uint8_t voiceIdx) const;
+    int  findKitVoiceByMidiNote(uint8_t timbre, uint8_t midiNote) const;
     void generateSyrinxMotion(uint8_t instrument, uint8_t spice);
+
+    // SEQ V3 Unified Event Pool API (Phase 0/1)
+    void     seqInitPool();
+    void     seqClearSequence(uint8_t seqId);
+    void     seqSweepZombies();
+    uint16_t seqAddEvent(uint8_t seqId, uint8_t step, int8_t microOffset, uint8_t note, uint8_t vel,
+                         uint8_t gateFlags, uint8_t cond, uint8_t flags = 0u);
+    bool     seqRemoveEventAt(uint8_t seqId, uint8_t step, uint8_t noteFilter = 0xFFu);
+    int      seqCollectStepEvents(uint8_t seqId, uint8_t step, SeqEvent *outEvents, uint16_t *outIndices, int maxOut) const;
+    bool     seqSequenceHasEvents(uint8_t seqId) const;
+    uint16_t seqCountSequenceEvents(uint8_t seqId) const;
+    uint16_t seqGetActiveEventCount() const;
+    bool     seqCopySequence(uint8_t srcSeqId, uint8_t dstSeqId);
+    void     seqRotateSequence(uint8_t seqId, int deltaSteps, uint8_t loopSteps);
+    uint16_t seqGetHead(uint8_t seqId) const;
+
+    // Grid bridge for SequencerGenerator & V1/V2 migration (main loop only, .ram_d1)
+    void          unpackSequenceToGrid(uint8_t seqId, StepSeqValue outGrid[256], uint16_t &uidGen) const;
+    void          packGridToSequence(uint8_t seqId, const StepSeqValue inGrid[256], uint8_t maxSteps);
+    StepSeqValue* getSharedGridBridgeBuf();
+
+    // V3/Legacy SD file streaming (void* avoids pulling ff.h into Sequencer.h)
+    bool saveEventsV3ToFile(void *filPtr, uint32_t *outBytesWritten = 0);
+    bool loadEventsV3FromFile(void *filPtr);
+    bool loadLegacyGridFromFile(void *filPtr, bool isV1);
+
+    // Kit Voice Mute, Scene clip refs, & Control All
+    uint16_t getKitVoiceMuteMask(uint8_t track) const;
+    void     setKitVoiceMuteMask(uint8_t track, uint16_t mask);
+    void     toggleKitVoiceMute(uint8_t track, uint8_t voiceIdx);
+    uint8_t  getSceneSeqId(uint8_t sceneIdx, uint8_t track) const;
+    void     setSceneSeqId(uint8_t sceneIdx, uint8_t track, uint8_t seqId);
+    void     setControlAll(int8_t velOff, int8_t gateOff, int8_t microOff, int8_t trpOff);
+    void     getControlAll(int8_t &velOff, int8_t &gateOff, int8_t &microOff, int8_t &trpOff) const;
+    void     reloadControlAll();
+
+    // Step Detail V3 editing helpers
+    void stepSetMicroOffset(int seqId, int step, int noteFilter, int8_t micro);
+    void stepSetGateFlags(int seqId, int step, int noteFilter, uint8_t gateFlags);
+    void stepSetCond(int seqId, int step, int noteFilter, uint8_t cond);
+    void stepSetEventVel(int seqId, int step, int noteFilter, uint8_t vel);
+    void stepSetNoteAtSlot(int seqId, int step, int noteSlot, int ticks, uint8_t defaultGateCode);
+    void kitToggleOrSetHit(int instrument, int step, uint8_t kitMidiNote, uint8_t vel, uint8_t defaultGateCode);
+    void setStepActivatedById(uint8_t seqId, bool active);
+    bool isStepActivatedById(uint8_t seqId) const;
     uint8_t getTimbreMidiChannel(uint8_t timbre) const;
     uint8_t getTimbreVoiceRole(uint8_t timbre) const;
     void setTimbreVoiceRole(uint8_t timbre, uint8_t role);
@@ -296,7 +394,6 @@ public:
     void setSubSteps(int subIdx, uint8_t steps);
     uint8_t getSubClockDiv(int subIdx) const;
     void setSubClockDiv(int subIdx, uint8_t div);
-    StepSeqValue* subGetSequence(int subIdx);
     uint64_t getSubStepData(int subIdx, int stepCursor);
     bool subRecordNotes(int subIdx, int stepCursor, int stepSize);
     void subClearPart(int subIdx, int stepCursor, int stepSize);
@@ -389,8 +486,8 @@ public:
     bool stepDuplicate(int instrument);
     bool stepRecordNotes(int instrument, int stepCursor, int stepSize);
     void stepClearPart(int instrument, int stepCursor, int stepSize);
+    void stepChangeGate(int instrument, int subIdx, int step, int delta);
 
-    StepSeqValue* stepGetSequence(int instrument);
     const char* getSequenceName() {
         return sequenceName_;
     }
@@ -414,6 +511,12 @@ private:
     void processSubTrack(int instrument);
     void emitTrackNoteOff(uint8_t instrument);
     void emitStepCellNotes(int instrument, const StepSeqValue &cell, int8_t extraTrp);
+    void tickSeqPending(uint16_t deltaAbsTicks);
+    void scheduleSeqPending(uint16_t whenTicks, uint8_t note, uint8_t vel, uint8_t tag);
+    void cancelSeqPendingNoteOff(uint8_t tag, uint8_t note);
+    void purgeSeqPendingTrack(uint8_t tag, bool emitOff);
+    void fireSeqEvent(int instrument, const SeqEvent &ev, bool fillOn, uint16_t barPos);
+    bool evalTrigCond(SeqTrackExtra &tr, const SeqEvent &ev, bool fillOn, uint8_t &lastStepCond, uint8_t &lastStepCondCode, uint8_t &lastStepCondRes);
     uint8_t applyTrackPitch(uint8_t instrument, uint8_t rawNote, int8_t extraTrp) const;
     void notifyTrackLoopWrap(uint8_t track);
     // Vector Motion Recording & Polymetric Loops (implemented in SequencerMotion.cpp, 0 bytes DTCMRAM)
@@ -443,7 +546,8 @@ private:
     void loadStateVersion1(uint8_t* buffer);
     void loadStateVersion2(uint8_t* buffer);
     uint32_t loadStateVersion3(uint8_t* buffer);
-    void loadStateVersion4(uint8_t* buffer);
+    uint32_t loadStateVersion4(uint8_t* buffer);
+    void loadStateVersion5(uint8_t* buffer);
     void applySceneNow(uint8_t idx, bool synthOnly = false);
     bool recordNotesToSlot(int seqSlot, int uidIdx, bool isSub, int stepCursor, int stepSize);
     void clearPartInSlot(int seqSlot, int uidIdx, int stepCursor, int stepSize);

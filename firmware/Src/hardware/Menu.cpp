@@ -70,8 +70,29 @@ const struct MenuItem allMenus[]  = {
                 MENU_MIXER,
                 "Mixer",
                 MENUTYPE_WITHSUBMENU,
-                3,
-                { MENU_MIXER_LOAD_SELECT, MENU_MIXER_SAVE_SELECT, MENU_DEFAULT_MIXER }
+                4,
+                { MENU_MIXER_LOAD_SELECT, MENU_MIXER_SAVE_SELECT, MENU_DEFAULT_MIXER, MENU_PERF }
+        },
+        {
+                MENU_PERF,
+                "Perf",
+                MENUTYPE_WITHSUBMENU,
+                2,
+                { MENU_PERF_LOAD_SELECT, MENU_PERF_SAVE_ENTER_NAME }
+        },
+        {
+                MENU_PERF_LOAD_SELECT,
+                "Load",
+                MENUTYPE_SETTINGS,
+                1,
+                {MENU_DONE}
+        },
+        {
+                MENU_PERF_SAVE_ENTER_NAME,
+                "Save",
+                MENUTYPE_ENTERNAME,
+                12,
+                {MENU_DONE}
         },
         {
                 MENU_MIXER_SAVE_SELECT,
